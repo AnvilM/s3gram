@@ -1,0 +1,71 @@
+# nginx template: the image renders it with envsubst; NGINX_ENVSUBST_FILTER=GATEWAY_ limits substitution to
+# GATEWAY_* variables, so the nginx variables below stay intact.
+# Upstream host names are resolved once, when nginx starts.
+
+map $http_origin $cors_origin {
+    default "";
+    "~^(${GATEWAY_CORS_ALLOWED_ORIGINS_REGEX})$" $http_origin;
+}
+
+map "$request_method:$http_origin:$http_access_control_request_method" $cors_preflight {
+    default 0;
+    "~^OPTIONS:.+:.+$" 1;
+}
+
+server {
+    listen 8080;
+    server_name _;
+
+    add_header Access-Control-Allow-Origin   $cors_origin always;
+    add_header Access-Control-Allow-Methods  "${GATEWAY_CORS_ALLOWED_METHODS}" always;
+    add_header Access-Control-Allow-Headers  "${GATEWAY_CORS_ALLOWED_HEADERS}" always;
+    add_header Access-Control-Expose-Headers "${GATEWAY_CORS_EXPOSE_HEADERS}" always;
+    add_header Access-Control-Max-Age        "${GATEWAY_CORS_MAX_AGE}" always;
+    add_header Vary                          Origin always;
+
+    if ($cors_preflight) {
+        return 204;
+    }
+
+    client_max_body_size 1m;
+    limit_req_status 429;
+    proxy_read_timeout ${GATEWAY_PROXY_TIMEOUT};
+    proxy_send_timeout ${GATEWAY_PROXY_TIMEOUT};
+
+    error_page 401 = @e401;
+    error_page 403 = @e403;
+    error_page 404 = @e404;
+    error_page 413 = @e413;
+    error_page 429 = @e429;
+    error_page 500 = @e500;
+    error_page 502 503 504 = @e502;
+
+    location @e401 { default_type application/json; return 401 '{"error":{"code":"unauthorized","message":"authentication required"}}'; }
+    location @e403 { default_type application/json; return 403 '{"error":{"code":"forbidden","message":"forbidden"}}'; }
+    location @e404 { default_type application/json; return 404 '{"error":{"code":"not_found","message":"not found"}}'; }
+    location @e429 { default_type application/json; return 429 '{"error":{"code":"rate_limited","message":"too many requests"}}'; }
+    location @e413 { default_type application/json; return 413 '{"error":{"code":"payload_too_large","message":"payload too large"}}'; }
+    location @e500 { default_type application/json; return 500 '{"error":{"code":"internal","message":"internal error"}}'; }
+    location @e502 { default_type application/json; return 502 '{"error":{"code":"upstream_unavailable","message":"upstream unavailable"}}'; }
+
+    # Reachable only from inside the gateway container (container healthcheck); from outside it is 404.
+    location = /healthz {
+        access_log off;
+        if ($remote_addr !~ "^(127\.0\.0\.1|::1)$") {
+            return 404;
+        }
+        default_type application/json;
+        return 200 '{"status":"ok"}';
+    }
+
+    # ---- internal endpoints are not reachable from outside ----
+    # INV GWY-3
+    location ^~ /internal/ { return 404; }
+
+    # Every location below overwrites X-Owner-Id through one of the snippets/hdr_*.conf files
+    # (hdr_anon, hdr_master): a value sent by a client never reaches a service. INV GWY-1
+
+    # ---- everything else ----
+    # INV GWY-3
+    location / { return 404; }
+}
