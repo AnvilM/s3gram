@@ -9,7 +9,7 @@ Run, build and env instructions for people: `README.md`.
 
 ```
 AGENTS.md                      this file
-docs/project.md                what the system is for: scope, services, data flows, recovery
+docs/project.md                what the system is for: scope, services, data flows
 docs/shared.md                 conventions common to all services (errors, identity headers, outbox, clients, copied code)
 docs/service-template.md       template of SERVICE.md
 docs/decision-template.md      template of a decision file
@@ -27,13 +27,12 @@ env/<env>.example/<name>.env   per-service configuration templates (copied to th
 
 | Service | Port | DB | ID | Calls | Role |
 |---|---|---|---|---|---|
-| gateway | 8080 | none | GWY | iam, s3, recovery, tgpool, blobstore (routing) | the only published service; nginx, routing, S3 endpoint, trusted identity headers |
+| gateway | 8080 | none | GWY | iam, s3, tgpool, blobstore (routing) | the only published service; nginx, routing, S3 endpoint, trusted identity headers |
 | template | 8081 | yes | TPL | none | skeleton of a service: copy it to create a new one |
 | tgpool | 8082 | yes | TGP | none | the only service that talks to Telegram |
-| blobstore | 8083 | yes | BLB | tgpool, recovery | blobs: chunking, encryption, stored files and their copies by pool, replicator, packing, scrub |
+| blobstore | 8083 | yes | BLB | tgpool | blobs: chunking, encryption, stored files and their copies by pool, replicator, packing, scrub |
 | s3 | 8084 | yes | OBJ | blobstore | S3 protocol and the catalog of buckets and objects |
 | iam | 8085 | yes | IAM | none | access keys, SigV4 verification, master token, coarse permissions |
-| recovery | 8086 | yes | RCV | tgpool | snapshots of the databases into Telegram, restore |
 
 ## Reading order
 

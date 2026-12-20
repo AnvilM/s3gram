@@ -11,14 +11,14 @@ import (
 )
 
 // Writer is the one place that changes the rows of the registry and rebuilds
-// the snapshot after a change. Every writer of the registry shares one Writer,
+// the view after a change. Every writer of the registry shares one Writer,
 // so that two changes never interleave with the rebuilds that follow them.
 type Writer struct {
 	repo   *repo.Repo
 	reg    *registry.Registry
 	sealer *keys.Sealer
 
-	// mu serializes every registry write with the snapshot rebuild that follows it.
+	// mu serializes every registry write with the view rebuild that follows it.
 	mu sync.Mutex
 }
 
@@ -27,7 +27,7 @@ func NewWriter(r *repo.Repo, reg *registry.Registry, sealer *keys.Sealer) *Write
 	return &Writer{repo: r, reg: reg, sealer: sealer}
 }
 
-// Reload rebuilds the registry snapshot from the database. It is the first
+// Reload rebuilds the registry view from the database. It is the first
 // step after startup and after every change made outside Admin and Health.
 func (w *Writer) Reload(ctx context.Context) error {
 	w.mu.Lock()
@@ -35,7 +35,7 @@ func (w *Writer) Reload(ctx context.Context) error {
 	return w.reload(ctx)
 }
 
-// reload rebuilds the snapshot; the caller holds mu.
+// reload rebuilds the view; the caller holds mu.
 func (w *Writer) reload(ctx context.Context) error {
 	bots, err := w.repo.ListBots(ctx)
 	if err != nil {
@@ -49,16 +49,16 @@ func (w *Writer) reload(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	snap, err := registry.Build(bots, chats, links, w.sealer)
+	view, err := registry.Build(bots, chats, links, w.sealer)
 	if err != nil {
-		return fmt.Errorf("build registry snapshot: %w", err)
+		return fmt.Errorf("build registry view: %w", err)
 	}
-	w.reg.Replace(snap)
+	w.reg.Replace(view)
 	return nil
 }
 
 // deriveChat writes the health that the links of a chat give it; the caller
-// holds mu and rebuilds the snapshot afterwards.
+// holds mu and rebuilds the view afterwards.
 func (w *Writer) deriveChat(ctx context.Context, chatID int64) error {
 	links, err := w.repo.ListChatLinks(ctx, chatID)
 	if err != nil {

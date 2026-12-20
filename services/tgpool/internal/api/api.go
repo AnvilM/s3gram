@@ -19,9 +19,6 @@ import (
 // maxJSONBody bounds the JSON bodies of the API.
 const maxJSONBody = 4096
 
-// maxRegistryBody bounds a registry document that is imported.
-const maxRegistryBody = 8 << 20
-
 type handler struct {
 	svc      *service.Service
 	admin    *service.Admin
@@ -39,13 +36,6 @@ func New(svc *service.Service, admin *service.Admin) http.Handler {
 	mux.HandleFunc("POST /internal/v1/files/read", httpx.Handle(a.readFile))
 	mux.HandleFunc("POST /internal/v1/files/delete", httpx.Handle(a.deleteFile))
 	mux.HandleFunc("GET /internal/v1/pool/health", httpx.Handle(a.poolHealth))
-	mux.HandleFunc("GET /internal/v1/control/targets", httpx.Handle(a.controlTargets))
-	mux.HandleFunc("POST /internal/v1/control/files", httpx.Handle(a.putControlFile))
-	mux.HandleFunc("POST /internal/v1/control/pin", httpx.Handle(a.pin))
-	mux.HandleFunc("POST /internal/v1/control/unpin", httpx.Handle(a.unpin))
-	mux.HandleFunc("GET /internal/v1/control/pinned", httpx.Handle(a.pinned))
-	mux.HandleFunc("GET /internal/v1/registry", httpx.Handle(a.exportRegistry))
-	mux.HandleFunc("PUT /internal/v1/registry", httpx.Handle(a.importRegistry))
 	a.registerAdmin(mux)
 	mux.Handle("/", httpx.NotFoundHandler())
 	return mux
@@ -71,15 +61,6 @@ type copyRequest struct {
 	Size   int64           `json:"size"`
 	Pool   string          `json:"pool"`
 	Avoid  []avoidPair     `json:"avoid"`
-}
-
-type controlTargetsResponse struct {
-	Items []driver.ControlTarget `json:"items"`
-}
-
-type pinnedResponse struct {
-	Items    []driver.PinnedFile    `json:"items"`
-	Failures []driver.PinnedFailure `json:"failures"`
 }
 
 type storedResponse struct {
@@ -133,47 +114,6 @@ func (a *handler) copyFile(w http.ResponseWriter, r *http.Request) error {
 	return nil
 }
 
-func (a *handler) controlTargets(w http.ResponseWriter, r *http.Request) error {
-	items := a.svc.ControlTargets()
-	if items == nil {
-		items = []driver.ControlTarget{}
-	}
-	httpx.WriteJSON(w, http.StatusOK, controlTargetsResponse{Items: items})
-	return nil
-}
-
-func (a *handler) putControlFile(w http.ResponseWriter, r *http.Request) error {
-	chatID, err := strconv.ParseInt(r.URL.Query().Get("chat_id"), 10, 64)
-	if err != nil {
-		var problems httpx.Problems
-		problems.Add("chat_id", "required, a control chat id")
-		return problems.Err()
-	}
-	st, err := a.svc.PutControl(r.Context(), chatID, r.Body, r.ContentLength)
-	if err != nil {
-		return err
-	}
-	httpx.WriteJSON(w, http.StatusCreated, storedResponse{Location: st.Location, Size: st.Size})
-	return nil
-}
-
-func (a *handler) exportRegistry(w http.ResponseWriter, r *http.Request) error {
-	httpx.WriteJSON(w, http.StatusOK, a.admin.ExportRegistry())
-	return nil
-}
-
-func (a *handler) importRegistry(w http.ResponseWriter, r *http.Request) error {
-	var doc registry.Document
-	if err := httpx.DecodeJSON(w, r, &doc, maxRegistryBody); err != nil {
-		return err
-	}
-	if err := a.admin.ImportRegistry(r.Context(), doc); err != nil {
-		return err
-	}
-	httpx.WriteNoContent(w)
-	return nil
-}
-
 func (a *handler) readFile(w http.ResponseWriter, r *http.Request) error {
 	var req readRequest
 	if err := httpx.DecodeJSON(w, r, &req, maxJSONBody); err != nil {
@@ -220,36 +160,6 @@ func (a *handler) deleteFile(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	httpx.WriteNoContent(w)
-	return nil
-}
-
-func (a *handler) pin(w http.ResponseWriter, r *http.Request) error {
-	var req locationRequest
-	if err := httpx.DecodeJSON(w, r, &req, maxJSONBody); err != nil {
-		return err
-	}
-	if err := a.svc.Pin(r.Context(), req.Location); err != nil {
-		return err
-	}
-	httpx.WriteNoContent(w)
-	return nil
-}
-
-func (a *handler) unpin(w http.ResponseWriter, r *http.Request) error {
-	var req locationRequest
-	if err := httpx.DecodeJSON(w, r, &req, maxJSONBody); err != nil {
-		return err
-	}
-	if err := a.svc.Unpin(r.Context(), req.Location); err != nil {
-		return err
-	}
-	httpx.WriteNoContent(w)
-	return nil
-}
-
-func (a *handler) pinned(w http.ResponseWriter, r *http.Request) error {
-	items, failures := a.svc.Pinned(r.Context())
-	httpx.WriteJSON(w, http.StatusOK, pinnedResponse{Items: items, Failures: failures})
 	return nil
 }
 

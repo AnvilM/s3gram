@@ -27,36 +27,6 @@ type Pair struct {
 	ChatID int64
 }
 
-// ControlTarget is a pair that holds recovery snapshots: a control chat and the bot that acts in it.
-type ControlTarget struct {
-	// ChatID is the control chat.
-	ChatID int64 `json:"chat_id"`
-	// BotID is the bot that stores, pins and reads documents in the chat.
-	BotID int64 `json:"bot_id"`
-}
-
-// PinnedFile is the document pinned in one control target.
-type PinnedFile struct {
-	// ChatID is the control chat.
-	ChatID int64 `json:"chat_id"`
-	// BotID is the bot that reads the chat; the file id of the location belongs to it.
-	BotID int64 `json:"bot_id"`
-	// Location is where the pinned document is stored.
-	Location Location `json:"location"`
-	// Size is the size of the pinned document in bytes.
-	Size int64 `json:"size"`
-}
-
-// PinnedFailure is a control target whose pinned document could not be looked up.
-type PinnedFailure struct {
-	// ChatID is the control chat.
-	ChatID int64 `json:"chat_id"`
-	// BotID is the bot that tried.
-	BotID int64 `json:"bot_id"`
-	// Reason says in a word why: unavailable or error. It never holds a token or an address.
-	Reason string `json:"reason"`
-}
-
 // Purpose says why a file is uploaded; it decides which links may carry the upload.
 type Purpose string
 
@@ -93,8 +63,6 @@ type Member struct {
 	CanPost bool
 	// CanDelete is the right to delete messages of others.
 	CanDelete bool
-	// CanPin is the right to pin messages.
-	CanPin bool
 }
 
 var (
@@ -130,23 +98,11 @@ type Driver interface {
 	// reach, avoiding avoid as Put does. size and the file unique id of src must equal those of the forwarded document.
 	// It answers ErrNotFound when the source message is gone and ErrCannotForward when forwarding cannot work.
 	Copy(ctx context.Context, src Location, size int64, pool string, avoid []Pair) (Location, error)
-	// ControlTargets lists the control targets that can take a document now, in chat id order.
-	ControlTargets() []ControlTarget
-	// PutControl stores the file in the control chat chatID, with the bot of its target, without pinning it.
-	// It answers ErrUnavailable when the chat has no target.
-	PutControl(ctx context.Context, chatID int64, path string, size int64) (Location, error)
 	// Read returns Length bytes of the file starting at offset. A negative length
 	// means up to the end; a length beyond the end is clamped.
 	Read(ctx context.Context, loc Location, offset, length int64) (Stream, error)
 	// Delete removes the file. It succeeds without effect when the chat is unreadable or no bot can act in it.
 	Delete(ctx context.Context, loc Location) error
-	// Pin marks a control file as the pinned one, with the bot and in the chat of its location.
-	Pin(ctx context.Context, loc Location) error
-	// Unpin clears the pin when it names loc. It succeeds without effect when the chat is unreadable or no bot can act in it.
-	Unpin(ctx context.Context, loc Location) error
-	// Pinned looks up the most recently pinned document of every control target. A target with nothing pinned is
-	// left out; a target that cannot be looked up is listed in the failures. One target never fails the call.
-	Pinned(ctx context.Context) ([]PinnedFile, []PinnedFailure)
 	// GetMe asks Telegram who owns token. It answers ErrBotRejected when Telegram refuses the token.
 	GetMe(ctx context.Context, token string) (BotInfo, error)
 	// ChatMember asks Telegram for the membership of the bot botID in the chat, with token of that bot. It answers

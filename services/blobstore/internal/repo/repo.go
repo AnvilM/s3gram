@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -299,25 +298,23 @@ type StoredFile struct {
 	Location Location
 }
 
-// PurgeChunks deletes the chunks of up to limit blobs that were marked deleted
-// before the instant before and still have chunks, in one statement. It returns
-// the number of blobs it cleared. The blob rows stay as tombstones.
-func (r *Repo) PurgeChunks(ctx context.Context, before time.Time, limit int) (int, error) {
-	// INV BLB-8: only a blob marked deleted before the start of the last successful snapshot is selected.
+// PurgeChunks deletes the chunks of up to limit blobs that are marked deleted
+// and still have chunks, in one statement. It returns the number of blobs it
+// cleared. The blob rows stay as tombstones.
+func (r *Repo) PurgeChunks(ctx context.Context, limit int) (int, error) {
 	var blobs int
 	err := r.pool.QueryRow(ctx, `
 WITH picked AS (
     SELECT b.id
     FROM blobs b
     WHERE b.state = $1
-      AND b.deleted_at < $2
       AND EXISTS (SELECT 1 FROM chunks c WHERE c.blob_id = b.id)
     ORDER BY b.deleted_at, b.id
-    LIMIT $3
+    LIMIT $2
 ), removed AS (
     DELETE FROM chunks WHERE blob_id IN (SELECT id FROM picked) RETURNING blob_id
 )
-SELECT count(DISTINCT blob_id) FROM removed`, StateDeleted, before, limit).Scan(&blobs)
+SELECT count(DISTINCT blob_id) FROM removed`, StateDeleted, limit).Scan(&blobs)
 	if err != nil {
 		return 0, fmt.Errorf("purge chunks: %w", err)
 	}

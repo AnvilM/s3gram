@@ -26,7 +26,7 @@ type Telegram interface {
 
 // Sink takes the outcome of a probe round.
 type Sink interface {
-	// Apply stores the observations and rebuilds the registry snapshot.
+	// Apply stores the observations and rebuilds the registry view.
 	Apply(ctx context.Context, o registry.Observation) error
 }
 
@@ -69,21 +69,21 @@ func (p *Prober) Run(ctx context.Context) {
 // Round probes every bot that is not deleted and every link whose bot is not dead, and returns when
 // the outcome is stored.
 func (p *Prober) Round(ctx context.Context) error {
-	snap := p.reg.Load()
+	view := p.reg.Load()
 	var bots []int64
-	for _, b := range snap.Bots() {
+	for _, b := range view.Bots() {
 		if b.DeletedAt == nil {
 			bots = append(bots, b.ID)
 		}
 	}
 	var pairs []driver.Pair
-	for _, l := range snap.Links() {
+	for _, l := range view.Links() {
 		pairs = append(pairs, driver.Pair{BotID: l.BotID, ChatID: l.ChatID})
 	}
 	return p.probe(ctx, bots, pairs)
 }
 
-// ProbeLinks probes the given links and their bots, for a link that was just created or restored.
+// ProbeLinks probes the given links and their bots, for a link that was just created or changed.
 func (p *Prober) ProbeLinks(ctx context.Context, pairs []driver.Pair) error {
 	var bots []int64
 	for _, pr := range pairs {
@@ -97,14 +97,14 @@ func (p *Prober) ProbeLinks(ctx context.Context, pairs []driver.Pair) error {
 func (p *Prober) probe(ctx context.Context, botIDs []int64, pairs []driver.Pair) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	snap := p.reg.Load()
+	view := p.reg.Load()
 	var obs registry.Observation
 
 	// refused holds the bots that Telegram refused in this round, accepted the ones it accepted.
 	refused := make(map[int64]bool)
 	accepted := make(map[int64]bool)
 	for _, id := range botIDs {
-		token, ok := snap.Token(id)
+		token, ok := view.Token(id)
 		if !ok {
 			continue
 		}
@@ -125,11 +125,11 @@ func (p *Prober) probe(ctx context.Context, botIDs []int64, pairs []driver.Pair)
 	}
 
 	for _, pr := range pairs {
-		bot, ok := snap.Bot(pr.BotID)
+		bot, ok := view.Bot(pr.BotID)
 		if !ok || bot.DeletedAt != nil || refused[pr.BotID] || (bot.Health == registry.HealthDead && !accepted[pr.BotID]) {
 			continue
 		}
-		token, ok := snap.Token(pr.BotID)
+		token, ok := view.Token(pr.BotID)
 		if !ok {
 			continue
 		}
@@ -157,11 +157,11 @@ func (p *Prober) probe(ctx context.Context, botIDs []int64, pairs []driver.Pair)
 // linkObservation judges the membership of a bot: an administrator or the creator that may post is healthy,
 // an administrator that may not post and any other status make the link dead.
 func linkObservation(pr driver.Pair, m driver.Member) registry.LinkObservation {
-	o := registry.LinkObservation{BotID: pr.BotID, ChatID: pr.ChatID, CanPost: m.CanPost, CanDelete: m.CanDelete, CanPin: m.CanPin}
+	o := registry.LinkObservation{BotID: pr.BotID, ChatID: pr.ChatID, CanPost: m.CanPost, CanDelete: m.CanDelete}
 	switch {
 	case m.Status != "creator" && m.Status != "administrator":
 		o.Health, o.Reason = registry.HealthDead, cmp.Or(m.Status, "unknown_status")
-		o.CanPost, o.CanDelete, o.CanPin = false, false, false
+		o.CanPost, o.CanDelete = false, false
 	case !m.CanPost:
 		o.Health, o.Reason = registry.HealthDead, registry.ReasonNoPostRight
 	default:

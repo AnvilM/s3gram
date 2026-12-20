@@ -19,9 +19,6 @@ const maxTextLen = 64
 
 var roleRE = regexp.MustCompile(`^[a-z][a-z0-9_]{0,31}$`)
 
-// RoleControl is the reserved role of the chats that hold recovery snapshots.
-const RoleControl = "control"
-
 // Duty is what a bot may do in a chat through a link. The purpose of a send is one of the duties.
 type Duty string
 
@@ -30,12 +27,10 @@ const (
 	DutyIngest Duty = "ingest"
 	// DutyReplicate lets the bot upload or forward extra copies into the chat.
 	DutyReplicate Duty = "replicate"
-	// DutyControl lets the bot store, pin and read recovery snapshots in the chat.
-	DutyControl Duty = "control"
 )
 
 // dutyOrder is the canonical order of the duties of a link.
-var dutyOrder = []Duty{DutyIngest, DutyReplicate, DutyControl}
+var dutyOrder = []Duty{DutyIngest, DutyReplicate}
 
 // Administrative states, set only by the owner.
 const (
@@ -105,7 +100,7 @@ type Chat struct {
 	Label string `json:"label"`
 	// Domain names the failure domain of the chat, typically the Telegram account that owns it; empty means unknown.
 	Domain string `json:"domain"`
-	// Role names the pool the chat belongs to; RoleControl is reserved for recovery snapshots.
+	// Role names the pool the chat belongs to.
 	Role string `json:"role"`
 	// AdminState is active, disabled or draining.
 	AdminState string `json:"admin_state"`
@@ -141,8 +136,6 @@ type Link struct {
 	CanPost bool `json:"can_post"`
 	// CanDelete is the right to delete messages, as last observed by a probe.
 	CanDelete bool `json:"can_delete"`
-	// CanPin is the right to pin messages, as last observed by a probe.
-	CanPin bool `json:"can_pin"`
 	// CheckedAt is when the rights were last observed; nil when never.
 	CheckedAt *time.Time `json:"checked_at"`
 }
@@ -201,29 +194,21 @@ func ValidateLinkState(p *httpx.Problems, field, state string) {
 	}
 }
 
-// ValidateDuties adds a problem unless duties are valid for a link to a chat of the given role: a chat
-// of the role control accepts exactly the duty control, any other chat a non-empty subset of ingest and replicate.
-func ValidateDuties(p *httpx.Problems, field, role string, duties []Duty) {
+// ValidateDuties adds a problem unless duties is a non-empty list of distinct duties of a link: ingest and replicate.
+func ValidateDuties(p *httpx.Problems, field string, duties []Duty) {
 	if len(duties) == 0 {
 		p.Add(field, "must not be empty")
 		return
 	}
-	allowed := []Duty{DutyIngest, DutyReplicate}
-	if role == RoleControl {
-		allowed = []Duty{DutyControl}
-	}
 	seen := make(map[Duty]bool, len(duties))
 	for _, d := range duties {
 		switch {
-		case !slices.Contains(allowed, d):
-			p.Addf(field, "duty %q is not allowed for a chat of role %q", string(d), role)
+		case d != DutyIngest && d != DutyReplicate:
+			p.Addf(field, "duty %q is not allowed", string(d))
 		case seen[d]:
 			p.Addf(field, "duty %q is listed twice", string(d))
 		}
 		seen[d] = true
-	}
-	if role == RoleControl && len(duties) != 1 {
-		p.Add(field, "a control chat accepts exactly the duty control")
 	}
 }
 

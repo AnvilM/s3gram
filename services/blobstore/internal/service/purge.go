@@ -6,24 +6,21 @@ import (
 	"log/slog"
 	"time"
 
-	"project/blobstore/internal/clients/recovery"
 	"project/blobstore/internal/clients/tgpool"
 	"project/blobstore/internal/repo"
 )
 
-// Purger physically deletes the stored files of deleted blobs once the last
-// successful snapshot does not need them.
+// Purger physically deletes the stored files of deleted blobs.
 type Purger struct {
 	repo  *repo.Repo
 	tg    *tgpool.Client
-	rec   *recovery.Client
 	batch int
 	log   *slog.Logger
 }
 
 // NewPurger creates a Purger that handles up to batch blobs per round.
-func NewPurger(r *repo.Repo, tg *tgpool.Client, rec *recovery.Client, batch int, log *slog.Logger) *Purger {
-	return &Purger{repo: r, tg: tg, rec: rec, batch: batch, log: log}
+func NewPurger(r *repo.Repo, tg *tgpool.Client, batch int, log *slog.Logger) *Purger {
+	return &Purger{repo: r, tg: tg, batch: batch, log: log}
 }
 
 // Run purges every interval until ctx ends.
@@ -40,20 +37,12 @@ func (p *Purger) Run(ctx context.Context, interval time.Duration) {
 	}
 }
 
-// round runs one purge: the chunk rows of the blobs the snapshot gate releases,
-// then every stored file whose group has no chunk left. A round that stops in
-// the middle is finished by the next one, because the group query finds every
-// group without chunks.
+// round runs one purge: the chunk rows of the deleted blobs, then every stored
+// file whose group has no chunk left. A round that stops in the middle is
+// finished by the next one, because the group query finds every group without
+// chunks.
 func (p *Purger) round(ctx context.Context) {
-	started, err := p.rec.LastSuccessStart(ctx)
-	if err != nil {
-		// With no known successful snapshot nothing is deleted.
-		if !errors.Is(err, recovery.ErrNoSnapshot) {
-			p.log.WarnContext(ctx, "purge paused: last snapshot unknown", "err", err)
-		}
-		return
-	}
-	blobs, err := p.repo.PurgeChunks(ctx, started, p.batch)
+	blobs, err := p.repo.PurgeChunks(ctx, p.batch)
 	if err != nil {
 		p.log.ErrorContext(ctx, "purge chunks failed", "err", err)
 		return

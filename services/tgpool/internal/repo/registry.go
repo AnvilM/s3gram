@@ -14,7 +14,7 @@ import (
 const (
 	botColumns  = `id, label, domain, username, token_sealed, admin_state, health, health_reason, health_since, created_at, updated_at, deleted_at`
 	chatColumns = `id, label, domain, role, admin_state, health, health_reason, health_since, created_at, updated_at, deleted_at`
-	linkColumns = `bot_id, chat_id, duties, admin_state, health, health_reason, can_post, can_delete, can_pin, checked_at`
+	linkColumns = `bot_id, chat_id, duties, admin_state, health, health_reason, can_post, can_delete, checked_at`
 )
 
 // scanner is a pgx.Row or a pgx.Rows positioned on a row.
@@ -40,7 +40,7 @@ func scanLink(s scanner) (registry.Link, error) {
 	var l registry.Link
 	var duties []string
 	err := s.Scan(&l.BotID, &l.ChatID, &duties, &l.AdminState, &l.Health, &l.HealthReason,
-		&l.CanPost, &l.CanDelete, &l.CanPin, &l.CheckedAt)
+		&l.CanPost, &l.CanDelete, &l.CheckedAt)
 	if err != nil {
 		return l, err
 	}
@@ -357,12 +357,12 @@ func (q *Queries) ObserveLink(ctx context.Context, o registry.LinkObservation) e
 UPDATE links
 SET health = $3, health_reason = $4,
     health_since = CASE WHEN health = $3 THEN health_since ELSE now() END,
-    updated_at = CASE WHEN health = $3 AND health_reason = $4 AND can_post = $5 AND can_delete = $6 AND can_pin = $7
+    updated_at = CASE WHEN health = $3 AND health_reason = $4 AND can_post = $5 AND can_delete = $6
                       THEN updated_at ELSE now() END,
-    can_post = $5, can_delete = $6, can_pin = $7,
+    can_post = $5, can_delete = $6,
     checked_at = now()
 WHERE bot_id = $1 AND chat_id = $2`,
-		o.BotID, o.ChatID, o.Health, o.Reason, o.CanPost, o.CanDelete, o.CanPin)
+		o.BotID, o.ChatID, o.Health, o.Reason, o.CanPost, o.CanDelete)
 	if err != nil {
 		return fmt.Errorf("observe link %d:%d: %w", o.BotID, o.ChatID, err)
 	}

@@ -40,7 +40,7 @@ services:
   blobstore:
     build: { context: ./services/blobstore, dockerfile: Dockerfile.dev }
     env_file: [./env/dev/blobstore.env]
-    depends_on: { postgres: { condition: service_healthy }, tgpool: { condition: service_healthy }, recovery: { condition: service_healthy } }
+    depends_on: { postgres: { condition: service_healthy }, tgpool: { condition: service_healthy } }
     volumes: ["./services/blobstore:/app", "go_mod_cache:/go/pkg/mod", "go_build_cache:/root/.cache/go-build"]
     healthcheck:
       test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8083/healthz >/dev/null"]
@@ -59,18 +59,6 @@ services:
       timeout: 3s
       retries: 30
 
-  recovery:
-    build: { context: ./services/recovery, dockerfile: Dockerfile.dev }
-    env_file: [./env/dev/recovery.env]
-    depends_on: { postgres: { condition: service_healthy }, tgpool: { condition: service_healthy } }
-    stop_grace_period: 6m
-    volumes: ["./services/recovery:/app", "go_mod_cache:/go/pkg/mod", "go_build_cache:/root/.cache/go-build", "recovery_data:/data"]
-    healthcheck:
-      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8086/healthz >/dev/null"]
-      interval: 3s
-      timeout: 3s
-      retries: 30
-
   iam:
     build: { context: ./services/iam, dockerfile: Dockerfile.dev }
     env_file: [./env/dev/iam.env]
@@ -85,7 +73,7 @@ services:
   gateway:
     build: { context: ./services/gateway, dockerfile: Dockerfile.dev }
     env_file: [./env/dev/gateway.env]
-    depends_on: { iam: { condition: service_healthy }, s3: { condition: service_healthy }, recovery: { condition: service_healthy }, tgpool: { condition: service_healthy }, blobstore: { condition: service_healthy } }
+    depends_on: { iam: { condition: service_healthy }, s3: { condition: service_healthy }, tgpool: { condition: service_healthy }, blobstore: { condition: service_healthy } }
     ports: ["${GATEWAY_HOST_PORT}:8080", "${GATEWAY_S3_HOST_PORT}:8090"]
     volumes:
       - ./services/gateway/default.conf.template:/etc/nginx/templates/default.conf.template:ro
@@ -99,6 +87,5 @@ services:
 volumes:
   pg_data:
   tgpool_data:
-  recovery_data:
   go_mod_cache:
   go_build_cache:

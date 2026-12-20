@@ -48,8 +48,6 @@ type LinkObservation struct {
 	CanPost bool
 	// CanDelete is the observed right to delete messages.
 	CanDelete bool
-	// CanPin is the observed right to pin messages.
-	CanPin bool
 }
 
 // Observation is the outcome of one probe round. A call that failed for a

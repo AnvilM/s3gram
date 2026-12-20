@@ -25,9 +25,6 @@ const (
 	opDelete     = "deleteMessage"
 	opSend       = "sendDocument"
 	opForward    = "forwardMessage"
-	opPin        = "pinChatMessage"
-	opUnpin      = "unpinChatMessage"
-	opPinnedGet  = "getChat"
 	opGetMe      = "getMe"
 	opChatMember = "getChatMember"
 )
@@ -106,10 +103,7 @@ func New(cfg Config, reg *registry.Registry, health HealthSink, log *slog.Logger
 
 // Put uploads a file through the pair that the registry selects for opts.
 func (d *Driver) Put(ctx context.Context, path string, size int64, opts driver.PutOptions) (driver.Location, error) {
-	q := registry.Query{Purpose: registry.Duty(opts.Purpose), Pool: opts.Pool, Avoid: opts.Avoid}
-	return d.send(ctx, path, size, func(ctx context.Context) (registry.Target, error) {
-		return d.reg.Select(ctx, q)
-	})
+	return d.send(ctx, path, size, registry.Query{Purpose: registry.Duty(opts.Purpose), Pool: opts.Pool, Avoid: opts.Avoid})
 }
 
 // Copy forwards the message of src into the pair that the registry selects: a link with the duty replicate in
@@ -171,29 +165,11 @@ func (d *Driver) dropForwarded(ctx context.Context, token string, chatID, messag
 	}
 }
 
-// ControlTargets lists the control targets that can take a document now.
-func (d *Driver) ControlTargets() []driver.ControlTarget {
-	return d.reg.Load().ControlTargets()
-}
-
-// PutControl uploads a file to the control chat chatID with the bot of its control target. The target is
-// resolved again on every attempt, so a bot that died meanwhile is replaced by another bot of the chat.
-func (d *Driver) PutControl(ctx context.Context, chatID int64, path string, size int64) (driver.Location, error) {
-	return d.send(ctx, path, size, func(ctx context.Context) (registry.Target, error) {
-		for _, t := range d.reg.Load().ControlTargets() {
-			if t.ChatID == chatID {
-				return registry.Target{BotID: t.BotID, ChatID: t.ChatID}, d.reg.Acquire(ctx, driver.Pair{BotID: t.BotID, ChatID: t.ChatID})
-			}
-		}
-		return registry.Target{}, fmt.Errorf("control chat %d: %w", chatID, registry.ErrNoTarget)
-	})
-}
-
 // token returns the token of a bot for a call about its files. A bot id that
 // was never registered is driver.ErrNotFound; a bot that is deleted or dead is driver.ErrUnavailable.
 func (d *Driver) token(botID int64) (string, error) {
-	snap := d.reg.Load()
-	bot, known := snap.Bot(botID)
+	view := d.reg.Load()
+	bot, known := view.Bot(botID)
 	if !known {
 		return "", driver.ErrNotFound
 	}
@@ -201,19 +177,19 @@ func (d *Driver) token(botID int64) (string, error) {
 	if bot.Unreadable() {
 		return "", fmt.Errorf("%w: bot %d is unreadable", driver.ErrUnavailable, botID)
 	}
-	token, ok := snap.Token(botID)
+	token, ok := view.Token(botID)
 	if !ok {
 		return "", fmt.Errorf("%w: bot %d has no token", driver.ErrUnavailable, botID)
 	}
 	return token, nil
 }
 
-// send uploads the file through the target that pick returns, choosing again on every attempt and
+// send uploads the file through the target that the registry selects for q, choosing again on every attempt and
 // after every permanent answer.
-func (d *Driver) send(ctx context.Context, path string, size int64, pick func(context.Context) (registry.Target, error)) (driver.Location, error) {
+func (d *Driver) send(ctx context.Context, path string, size int64, q registry.Query) (driver.Location, error) {
 	var loc driver.Location
 	err := d.retry(ctx, opSend, modeRepick, func() (driver.Pair, error) {
-		t, err := pick(ctx)
+		t, err := d.reg.Select(ctx, q)
 		if err != nil {
 			return driver.Pair{}, err
 		}
@@ -334,7 +310,7 @@ func (d *Driver) open(ctx context.Context, botID int64, token, filePath string, 
 // another bot that may delete in the chat when that one is not usable. It does
 // nothing, and succeeds, when the chat is unreadable or no bot can act in it.
 func (d *Driver) Delete(ctx context.Context, loc driver.Location) error {
-	botID, ok := d.reg.Load().Actor(loc.BotID, loc.ChatID, func(l registry.Link) bool { return l.CanDelete })
+	botID, ok := d.reg.Load().Actor(loc.BotID, loc.ChatID)
 	if !ok {
 		d.log.Warn("delete skipped: no bot can act in the chat", "bot_id", loc.BotID, "chat_id", loc.ChatID)
 		return nil
@@ -347,107 +323,6 @@ func (d *Driver) Delete(ctx context.Context, loc driver.Location) error {
 	return d.retry(ctx, opDelete, modeFixed, func() (driver.Pair, error) {
 		return driver.Pair{BotID: botID, ChatID: loc.ChatID}, d.api.callJSON(ctx, token, "deleteMessage", params, nil)
 	})
-}
-
-// Pin pins a control message with the bot and in the chat of its location.
-func (d *Driver) Pin(ctx context.Context, loc driver.Location) error {
-	return d.pinCall(ctx, opPin, loc.BotID, loc)
-}
-
-// Unpin unpins a control message in the chat of its location, with the bot that holds it or, when that one is
-// not usable, with another bot that may pin in the chat. It does nothing, and succeeds, when the chat is
-// unreadable or no bot can act in it.
-func (d *Driver) Unpin(ctx context.Context, loc driver.Location) error {
-	botID, ok := d.reg.Load().Actor(loc.BotID, loc.ChatID, func(l registry.Link) bool { return l.CanPin })
-	if !ok {
-		d.log.Warn("unpin skipped: no bot can act in the chat", "bot_id", loc.BotID, "chat_id", loc.ChatID)
-		return nil
-	}
-	return d.pinCall(ctx, opUnpin, botID, loc)
-}
-
-func (d *Driver) pinCall(ctx context.Context, method string, botID int64, loc driver.Location) error {
-	token, err := d.token(botID)
-	if err != nil {
-		return err
-	}
-	params := map[string]any{
-		"chat_id":              loc.ChatID,
-		"message_id":           loc.MessageID,
-		"disable_notification": true,
-	}
-	return d.retry(ctx, method, modeFixed, func() (driver.Pair, error) {
-		return driver.Pair{BotID: botID, ChatID: loc.ChatID}, d.api.callJSON(ctx, token, method, params, nil)
-	})
-}
-
-// Pinned reads the most recently pinned message of every control target with getChat. A target with nothing
-// pinned is left out and a target that fails is reported in the failures; neither fails the call.
-func (d *Driver) Pinned(ctx context.Context) ([]driver.PinnedFile, []driver.PinnedFailure) {
-	files := []driver.PinnedFile{}
-	failures := []driver.PinnedFailure{}
-	for _, t := range d.reg.Load().ControlTargets() {
-		f, err := d.pinnedOf(ctx, t)
-		switch {
-		case err == nil:
-			files = append(files, f)
-		case errors.Is(err, driver.ErrNotFound):
-		default:
-			reason := "error"
-			if errors.Is(err, driver.ErrUnavailable) {
-				reason = "unavailable"
-			}
-			d.log.Warn("pinned lookup failed", "bot_id", t.BotID, "chat_id", t.ChatID, "err", err)
-			failures = append(failures, driver.PinnedFailure{ChatID: t.ChatID, BotID: t.BotID, Reason: reason})
-		}
-	}
-	return files, failures
-}
-
-// pinnedOf reads the pinned document of one control target. Nothing pinned, or a pinned message that is not a
-// document, is driver.ErrNotFound.
-func (d *Driver) pinnedOf(ctx context.Context, t driver.ControlTarget) (driver.PinnedFile, error) {
-	botID := t.BotID
-	token, err := d.token(botID)
-	if err != nil {
-		return driver.PinnedFile{}, err
-	}
-	var chat struct {
-		PinnedMessage *message `json:"pinned_message"`
-	}
-	err = d.retry(ctx, opPinnedGet, modeFixed, func() (driver.Pair, error) {
-		return driver.Pair{BotID: botID, ChatID: t.ChatID}, d.api.callJSON(ctx, token, "getChat", map[string]int64{"chat_id": t.ChatID}, &chat)
-	})
-	if err != nil {
-		return driver.PinnedFile{}, err
-	}
-	msg := chat.PinnedMessage
-	if msg == nil || msg.Document == nil {
-		return driver.PinnedFile{}, driver.ErrNotFound
-	}
-	chatID := msg.Chat.ID
-	if chatID == 0 {
-		chatID = t.ChatID
-	}
-	loc := driver.Location{
-		BotID:        botID,
-		ChatID:       chatID,
-		MessageID:    msg.MessageID,
-		FileID:       msg.Document.FileID,
-		FileUniqueID: msg.Document.FileUniqueID,
-	}
-	size := msg.Document.FileSize
-	if size <= 0 {
-		var fi fileInfo
-		err := d.retry(ctx, opGetFile, modeFixed, func() (driver.Pair, error) {
-			return driver.Pair{BotID: botID}, d.api.callJSON(ctx, token, "getFile", map[string]string{"file_id": loc.FileID}, &fi)
-		})
-		if err != nil {
-			return driver.PinnedFile{}, err
-		}
-		size = fi.FileSize
-	}
-	return driver.PinnedFile{ChatID: t.ChatID, BotID: botID, Location: loc, Size: size}, nil
 }
 
 // GetMe asks Telegram who owns token.
@@ -485,11 +360,10 @@ func memberOf(m chatMember) driver.Member {
 	out := driver.Member{Status: m.Status}
 	switch m.Status {
 	case "creator":
-		out.CanPost, out.CanDelete, out.CanPin = true, true, true
+		out.CanPost, out.CanDelete = true, true
 	case "administrator":
 		out.CanPost = m.CanPostMessages == nil || *m.CanPostMessages
 		out.CanDelete = isTrue(m.CanDeleteMessages)
-		out.CanPin = isTrue(m.CanPinMessages) || isTrue(m.CanEditMessages)
 	}
 	return out
 }

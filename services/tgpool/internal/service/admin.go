@@ -30,7 +30,7 @@ type LinkProber interface {
 }
 
 // Admin changes the registry on behalf of the owner. Every change is written to
-// the database first and then becomes visible by a rebuild of the registry snapshot.
+// the database first and then becomes visible by a rebuild of the registry view.
 type Admin struct {
 	*Writer
 	checker BotChecker
@@ -101,7 +101,7 @@ type PatchChatInput struct {
 
 // PutLinkInput is the body that creates or changes a link.
 type PutLinkInput struct {
-	// Duties are what the bot may do in the chat; see the validation rules of the chat role.
+	// Duties are what the bot may do in the chat: ingest, replicate or both.
 	Duties []registry.Duty `json:"duties"`
 	// AdminState is active or disabled; absent means active for a new link and unchanged for an existing one.
 	AdminState *string `json:"admin_state"`
@@ -109,12 +109,12 @@ type PutLinkInput struct {
 
 // Overview returns the registry with its warnings. Deleted bots and chats are left out unless includeDeleted is set.
 func (a *Admin) Overview(includeDeleted bool) Overview {
-	snap := a.reg.Load()
+	view := a.reg.Load()
 	out := Overview{
-		Bots:     make([]registry.Bot, 0, len(snap.Bots())),
-		Chats:    make([]registry.Chat, 0, len(snap.Chats())),
-		Links:    snap.Links(),
-		Warnings: snap.Warnings(),
+		Bots:     make([]registry.Bot, 0, len(view.Bots())),
+		Chats:    make([]registry.Chat, 0, len(view.Chats())),
+		Links:    view.Links(),
+		Warnings: view.Warnings(),
 	}
 	if out.Links == nil {
 		out.Links = []registry.Link{}
@@ -122,12 +122,12 @@ func (a *Admin) Overview(includeDeleted bool) Overview {
 	if out.Warnings == nil {
 		out.Warnings = []string{}
 	}
-	for _, b := range snap.Bots() {
+	for _, b := range view.Bots() {
 		if includeDeleted || b.DeletedAt == nil {
 			out.Bots = append(out.Bots, b)
 		}
 	}
-	for _, c := range snap.Chats() {
+	for _, c := range view.Chats() {
 		if includeDeleted || c.DeletedAt == nil {
 			out.Chats = append(out.Chats, c)
 		}
@@ -432,7 +432,7 @@ func (a *Admin) PutLink(ctx context.Context, botID, chatID int64, in PutLinkInpu
 	return out, nil
 }
 
-// putLink writes the link and rebuilds the snapshot.
+// putLink writes the link and rebuilds the view.
 func (a *Admin) putLink(ctx context.Context, botID, chatID int64, in PutLinkInput) (registry.Link, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -451,7 +451,7 @@ func (a *Admin) putLink(ctx context.Context, botID, chatID int64, in PutLinkInpu
 		return registry.Link{}, httpx.NotFound("chat not found")
 	}
 	var p httpx.Problems
-	registry.ValidateDuties(&p, "duties", chat.Role, in.Duties)
+	registry.ValidateDuties(&p, "duties", in.Duties)
 	if in.AdminState != nil {
 		registry.ValidateLinkState(&p, "admin_state", *in.AdminState)
 	}
@@ -510,14 +510,11 @@ func (a *Admin) Plan(purpose, pool string, avoid []driver.Pair) (registry.Target
 	var p httpx.Problems
 	duty := registry.Duty(purpose)
 	switch duty {
-	case registry.DutyIngest, registry.DutyReplicate, registry.DutyControl:
+	case registry.DutyIngest, registry.DutyReplicate:
 	default:
-		p.Add("purpose", "must be ingest, replicate or control")
+		p.Add("purpose", "must be ingest or replicate")
 	}
 	registry.ValidateRole(&p, "pool", pool)
-	if duty == registry.DutyControl && pool != registry.RoleControl {
-		p.Add("pool", "must be control for the purpose control")
-	}
 	if err := p.Err(); err != nil {
 		return registry.Target{}, err
 	}

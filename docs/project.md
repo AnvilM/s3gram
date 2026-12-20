@@ -9,10 +9,9 @@ The facts about a service live in its `services/<name>/SERVICE.md`; this documen
 - Any S3 client or SDK works against it unchanged: `aws` CLI, boto3, AWS SDKs, rclone, restic, s3fs.
 - The bytes of every object are stored as files in Telegram chats, written and read by Telegram bots through the regular (cloud) Bot API.
 - Postgres holds the only index of what is stored where; Telegram holds the data.
-- A recovery snapshot of that index and of the pool registry is kept in pinned messages of every control chat in Telegram, so a total loss of the host is survivable.
 
 ## Status
-- All services exist: `gateway`, `template`, `tgpool`, `blobstore`, `s3`, `iam` and `recovery`.
+- All services exist: `gateway`, `template`, `tgpool`, `blobstore`, `s3` and `iam`.
 - The split into services is fixed; the internals of each service are in its `SERVICE.md`.
 
 ## Scope and non-goals
@@ -29,12 +28,10 @@ The system talks to the cloud Bot API at `https://api.telegram.org`; there is no
 - Upload: `sendDocument` with a multipart body; a file of up to 50 MB.
 - Download: `getFile` returns a `file_path`; the bytes are fetched from `https://api.telegram.org/file/bot<token>/<file_path>`; a bot can download files of up to 20 MB only.
 - A `file_path` stays valid for at least one hour; it is not stored, `getFile` is called for each download.
-- The download limit decides the size of everything the system stores: a stored file (chunk or snapshot part) is kept below 19 MiB, under both readings of "20 MB".
+- The download limit decides the size of everything the system stores: a stored file (a chunk or a pack) is kept below 19 MiB, under both readings of "20 MB".
 - Whether the download endpoint honours `Range` is not verified (see [Open points](#open-points)); the design works either way.
 - A `file_id` belongs to the bot that received it; another bot cannot use it.
 - A bot cannot list or read the history of a chat; it only learns a message's `file_id` at upload time.
-- `getChat` returns the most recently pinned message of a chat, including its document; this is what makes the recovery snapshot discoverable with nothing but a bot token and a chat id.
-- Pinning needs the `can_pin_messages` administrator right in a group or supergroup and `can_edit_messages` in a channel.
 - Sending is rate limited: about 1 message per second per chat, at most 20 messages per minute per (bot, chat) pair (measured by the owner), about 30 messages per second per bot; an exceeded limit is `429` with `retry_after`. The limits of the chosen chat type are measured, not assumed.
 - `forwardMessage` returns the new message; its `document` is assumed to carry a `file_id` that belongs to the forwarding bot, which makes a forward a copy that moves no bytes through the host (BD-0010).
 - `chat not found` is returned both for a chat that was deleted and for a bot that is not a member of the chat, so one answer cannot tell the two apart.
@@ -60,7 +57,6 @@ The port, the database and the invariant ID prefix of each service are in the ta
 | s3 | S3 protocol and the catalog of buckets and objects |
 | blobstore | blobs: chunking, encryption, stored files and their copies by pool, replicator, packing, scrub |
 | tgpool | the only service that talks to Telegram; owns the registry of bots, chats and links |
-| recovery | snapshots of the databases into Telegram, restore |
 
 ### gateway
 - The only published service: an nginx reverse proxy with the S3 entry point and the admin routes. Its facts are in [gateway](../services/gateway/SERVICE.md).
@@ -77,9 +73,6 @@ The port, the database and the invariant ID prefix of each service are in the ta
 ### tgpool
 - The only service that talks to Telegram; everything else sees "put, get range, delete a file".
 - Owns the registry of bots, chats and links that the owner manages at runtime through `/admin/v1/pool`, and chooses the pair every send goes through (BD-0008). Its facts are in [tgpool](../services/tgpool/SERVICE.md); the registry is described in [pool registry](../services/tgpool/docs/pool-registry.md).
-
-### recovery
-- Produces recovery snapshots of the databases into Telegram, restores them, and tells `blobstore` when the last successful snapshot started. Its facts are in [recovery](../services/recovery/SERVICE.md).
 
 ## Data model
 Concepts only; columns are defined by migrations.
@@ -133,46 +126,13 @@ Concepts only; columns are defined by migrations.
 ### Delete object
 1. `s3` drops the manifest, lowers reference counts, writes outbox rows for blobs that reach zero.
 2. The outbox worker tells `blobstore` to delete the blob; `blobstore` marks it `deleted` and drops its wrapped key.
-3. Physical deletion of the Telegram messages happens when the purge gate allows it.
-
-## Recovery
-The database index is the only way to find data in Telegram, so it is protected explicitly.
-
-### What a snapshot is
-- A logical dump of every service database that holds state, plus the registry document of `tgpool` (bots, chats and links, tokens only sealed), all sealed with a key derived from the master key.
-- The snapshot is stored independently in every control chat: its own parts and its own manifest, pinned in that chat. The loss of a control chat or of its bot leaves the others usable (BD-0011).
-- Parts, manifests, the registry stream, sealing and retention: [snapshot format](../services/recovery/docs/snapshot-format.md).
-
-### Dump order and the purge gate
-- Databases are dumped one after another, not at one instant; `s3` is dumped first and `blobstore` after it.
-- Because blobs are written before they are referenced, a `blobstore` dump taken after it contains every blob that an earlier `s3` dump references.
-- A blob deleted after a snapshot must still exist in Telegram if that snapshot is ever restored.
-- Therefore `blobstore` physically deletes a blob from Telegram only when it was marked deleted before the start of the last successful snapshot (BD-0005).
-- If snapshots stop succeeding, physical deletion pauses; no data is lost, storage in Telegram only grows.
-
-### Recovery point
-- Objects committed after the last snapshot are lost from the index after a restore; their chunks remain in Telegram as unreferenced ciphertext.
-- The snapshot interval is the recovery point objective and is configurable; default is hourly, plus on demand and at shutdown.
-
-### Restore procedure
-- A one-off command of `recovery` loads a snapshot into empty databases on a clean host; the steps are in [restore](../services/recovery/docs/restore.md).
-- `tgpool` starts with an empty registry seeded from the bootstrap variables, which name at least one control bot and its control chat.
-- The command takes the newest pinned manifest that downloads completely, falling back to older or other control targets, imports the registry document into `tgpool`, then loads the databases.
-- Bots and chats that died or appeared after the snapshot need no special handling: probes find the dead ones, the new ones are registered again through the admin API.
-- The purge gate starts from the restored snapshot.
-
-### Secrets the owner must keep outside the system
-- The master key; without it neither data nor snapshots can be decrypted.
-- The token of at least one control bot.
-- The id of at least one control chat.
-- Nothing else is required: the tokens of data bots are in the registry document of the snapshot, sealed with the master key, and access keys are restored from the snapshot.
+3. Physical deletion of the Telegram messages is done by the purge of `blobstore`.
 
 ## One-time Telegram setup
-- Create the bots with BotFather: at least one for the control chat, and the bots that will store data.
-- Create private channels or groups: chats for data, optionally chats for mirror copies, and at least one control chat.
-- Add every bot as an administrator of the chats it will act in; every bot needs the rights to post and to delete messages, and a bot of a control chat also the right to pin messages.
-- Put the token of a control bot and the id of the control chat into `TGPOOL_BOOTSTRAP_BOT_TOKENS` and `TGPOOL_BOOTSTRAP_CHATS` (`<chat id>:control`). A first start seeds an empty registry from them and links every bootstrap bot to every bootstrap chat.
-- Register the other bots, chats and links through `/admin/v1/pool` with the master token; the roles and duties are described in [pool registry](../services/tgpool/docs/pool-registry.md).
+- Create the bots with BotFather.
+- Create private channels or groups: chats for data and, optionally, chats for mirror copies.
+- Add every bot as an administrator of the chats it will act in; every bot needs the rights to post and to delete messages.
+- Register the bots, chats and links through `/admin/v1/pool` with the master token (`setup-pool.sh` does it); the roles and duties are described in [pool registry](../services/tgpool/docs/pool-registry.md).
 - Nothing else: no server, no `api_id`, no `logOut`.
 
 ## Failure behavior across services
@@ -181,7 +141,7 @@ The database index is the only way to find data in Telegram, so it is protected 
 - `blobstore` unavailable: `s3` answers `503`; listing and head requests, which need only the catalog, keep working.
 - A bot or chat is lost: reads use the copies that remain; after the grace period the replicator makes replacement copies in the same pools. When no copy is readable, reads answer `503`, never `404`.
 - `iam` unavailable: the gateway answers `500`; there is no unauthenticated fallback.
-- Postgres lost: restore from the snapshot; see [Recovery](#recovery).
+- Postgres lost: the index of what is stored where is lost and the data in Telegram cannot be found.
 - Master key lost: all data is unreadable; there is no escrow.
 
 ## S3 API scope
@@ -201,5 +161,4 @@ The database index is the only way to find data in Telegram, so it is protected 
 - Verify that `forwardMessage` keeps `file_unique_id` and the size of the document; when it does not, every copy falls back to resending.
 - Verify which rights fields `getChatMember` returns for a bot that is an administrator of a channel, and of a group or supergroup.
 - Verify the `403` and `400` description strings that the health classification matches against real answers.
-- Verify that `getChat` of the chosen control chat type returns the pinned document and that the same bot can read it.
 - Using a messenger as bulk storage can conflict with its terms of service and the account can be limited; copies in a second chat or account lower the impact but do not remove it.

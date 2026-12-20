@@ -21,7 +21,7 @@ It can also scrub the stored files in the background.
 - Does not choose the (bot, chat) of a file: it names the pool a copy belongs to and the pairs that `tgpool` must avoid, so that copies lie apart.
 - Does not know why an entity is unreadable: it learns from `tgpool` which bots and chats are unreadable or draining and classifies its files by that (BLB-14, BLB-15).
 - Brings every file group to one counted copy per copy slot with the replicator, forwarding when `tgpool` can and resending otherwise (BD-0010, BD-0012).
-- Removes the stored files of a deleted blob from `tgpool` only when the last successful snapshot started after the deletion (BLB-8); until then a deleted blob keeps its chunk rows and its files, only the wrapped key is gone.
+- Removes the stored files of a deleted blob from `tgpool` with the purge: first the chunk rows of the blob, then the files of every group that no chunk refers to; the wrapped key is dropped when the blob is deleted.
 - A stored file shared by packed blobs is removed only after the last of its chunks is purged (BLB-11).
 - After the purge a deleted blob stays as a tombstone row without chunks.
 - Never sees an object, only blobs; one object is a list of blobs held by `s3`.
@@ -37,7 +37,6 @@ It can also scrub the stored files in the background.
 
 ## Dependencies
 - Calls: `tgpool`, to put a sealed chunk file into a pool, forward a stored file into a pool, read a byte range of a file, delete a file nobody refers to and fetch the pool health.
-- Calls: `recovery`, for the start time of the last successful snapshot, which gates the purge.
 - Called by: `s3`.
 - `BLOBSTORE_MASTER_KEY` is the master key of the whole system; without it no blob can be decrypted.
 - `BLOBSTORE_MAX_STORED_FILE_BYTES` is at most `TGPOOL_MAX_FILE_BYTES`, because `tgpool` refuses a larger file.
@@ -50,7 +49,6 @@ It can also scrub the stored files in the background.
 - BLB-5: a read verifies every frame before its plaintext is written to the caller.
 - BLB-6: an existing blob id is never overwritten.
 - BLB-7: the master key and data keys never reach a log or an error text.
-- BLB-8: a blob is physically deleted from Telegram only when it was marked deleted before the start of the last successful snapshot; with no successful snapshot nothing is deleted (BD-0005).
 - BLB-9: every copy of a stored file is byte-identical to the first file of its group; a resent copy is verified while it is sent, and a forwarded copy is checked by size and file unique id and by the next scrub pass.
 - BLB-10: the scrub reads one stored file at a time, only ciphertext, and does not repair.
 - BLB-11: a stored file and its group are deleted only while no chunk refers to the group.
@@ -60,7 +58,6 @@ It can also scrub the stored files in the background.
 - BLB-15: unreadability of an entity never changes the `state` of a stored file; only a verification failure marks a file `bad`.
 
 ## Failure behavior
-- `recovery` unreachable, or no snapshot has succeeded yet -> the purge pauses and nothing is deleted from Telegram; reads and writes are unaffected.
 - The first copy cannot be stored (no target in the first pool, `tgpool` down) -> `503 upstream_unavailable`; the blob is marked `deleted`.
 - A pool of a later slot has no target, or a forward and a resend fail -> the group is tried again after five minutes; writes and reads are unaffected.
 - A forward is impossible or its result does not match -> the copy is resent through a readable source.
@@ -88,7 +85,7 @@ It can also scrub the stored files in the background.
 - Delete of an unknown or already deleted blob -> `204`.
 - The service stops during a write -> the blob stays `writing` and is never readable; the caller removes it by deleting its id.
 - Database unavailable at start -> the service does not start; while it runs, `/healthz` answers `503` when the database fails.
-- A master key that is not 32 bytes of base64, a chunk size outside 1 MiB..19 MiB, `chunk size + header + tags` above the stored file limit, a pack limit above the chunk size, no copy pool, a copy pool named `control` or with an invalid name, or a scrub rate too low to read one stored file within the transfer timeout -> the service does not start.
+- A master key that is not 32 bytes of base64, a chunk size outside 1 MiB..19 MiB, `chunk size + header + tags` above the stored file limit, a pack limit above the chunk size, no copy pool, a copy pool with an invalid name, or a scrub rate too low to read one stored file within the transfer timeout -> the service does not start.
 - `CHANGE_ME` in the master key or the database URL -> the service does not start.
 
 ## Code map
@@ -100,7 +97,7 @@ It can also scrub the stored files in the background.
 - `internal/service/store.go`: upload of the first copy of a stored file, locations of tgpool and of the catalog.
 - `internal/service/packer.go`: the packer, group commit of small blobs into packs.
 - `internal/service/read.go`: read path, chunk planning, the choice of a copy, error mapping.
-- `internal/service/purge.go`: the purge worker and the snapshot gate.
+- `internal/service/purge.go`: the purge worker.
 - `internal/service/scrub.go`: the scrub worker, verification of stored files.
 - `internal/service/replicate.go`: the replicator, slot matching, forward and resend, removal of bad files.
 - `internal/service/poolhealth.go`: the health watcher, the classification of locations, the scheduling of repair for unhealthy entities.
@@ -111,7 +108,6 @@ It can also scrub the stored files in the background.
 - `internal/repo/repo.go`, `internal/repo/scrub.go`, `internal/repo/repair.go`, `internal/repo/usage.go`, `internal/repo/db.go`: queries, the scrub state, the repair schedule, the usage counts, pool, migrations.
 - `internal/migrations/0001_init.sql`: the schema.
 - `internal/clients/tgpool/client.go`: client of `tgpool`, retries, error mapping.
-- `internal/clients/recovery/client.go`: client of `recovery`, the last snapshot start, retries.
 - `internal/platform/*`: copied shared code, see [../../docs/shared.md](../../docs/shared.md#copied-code).
 
 ## Topics

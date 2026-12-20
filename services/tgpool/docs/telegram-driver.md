@@ -7,7 +7,7 @@ How `tgpool` uses the Bot API. The facts about Telegram it relies on are in [../
 
 ## Bots and chats
 - Bots, chats and links come from the registry, not from configuration; the registry and the rules of target selection are in [pool-registry.md](pool-registry.md).
-- A bot id is the digits before the first `:` of its token. The token of a bot is read from the registry snapshot by bot id.
+- A bot id is the digits before the first `:` of its token. The token of a bot is read from the registry view by bot id.
 - Chats are opaque integer ids. The chat type is not a code input; limits are configuration.
 - A bot acts only in the chats it is linked to; there is no assumption that every bot is a member of every chat.
 
@@ -32,9 +32,8 @@ How `tgpool` uses the Bot API. The facts about Telegram it relies on are in [../
 - When no link is free the call waits for the earliest availability, bounded by the request context.
 - Three limits apply, all in memory: minimum spacing per bot, minimum spacing per chat, and a sliding one-minute window per (bot, chat) pair.
 - The send slot of the chosen pair is reserved when the target is chosen.
-- Control uploads wait on the same limits for the pair of their control target.
 - A `429` blocks the whole bot until `retry_after` has passed.
-- The limiter state is kept apart from the registry snapshot, so it survives every rebuild of it.
+- The limiter state is kept apart from the registry view, so it survives every rebuild of it.
 - A read or a delete uses the bot of the location, and no send slot.
 - All limits are configuration; the values of a chosen chat type are measured, not assumed.
 

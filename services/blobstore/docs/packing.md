@@ -40,5 +40,5 @@ A stored file costs one Telegram message; packing gives many small blobs one mes
 
 ## Removal
 - A pack is deleted when no chunk refers to its group (BLB-11).
-- The chunks of the blobs in one pack are purged separately, each when its own blob passes the snapshot gate.
+- The chunks of the blobs in one pack are purged separately, each when its own blob is purged.
 - Until a blob is purged its bytes stay in the pack; the dropped wrapped key makes them unreadable.

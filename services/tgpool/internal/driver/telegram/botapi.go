@@ -67,8 +67,6 @@ type chatMember struct {
 	Status            string `json:"status"`
 	CanPostMessages   *bool  `json:"can_post_messages"`
 	CanDeleteMessages *bool  `json:"can_delete_messages"`
-	CanPinMessages    *bool  `json:"can_pin_messages"`
-	CanEditMessages   *bool  `json:"can_edit_messages"`
 }
 
 type fileInfo struct {

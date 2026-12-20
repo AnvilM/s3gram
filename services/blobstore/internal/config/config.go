@@ -20,9 +20,6 @@ const (
 	hardMaxStoredFileBytes = 19999999
 	minChunkSize           = 1 << 20
 	maxChunkSize           = 19 << 20
-
-	// controlPool is the reserved pool of recovery snapshots; no copy slot may use it.
-	controlPool = "control"
 )
 
 // poolNameRE is the form of a pool name: the role of the chats of the pool.
@@ -65,8 +62,6 @@ type Config struct {
 	ScrubPassInterval   time.Duration
 	// PackMaxBlobBytes is the largest blob that is packed with others into one stored file; 0 disables packing.
 	PackMaxBlobBytes int
-	// RecoveryURL is the base URL of recovery, which tells when the last snapshot started.
-	RecoveryURL string
 	// PurgeInterval is the time between purge rounds; PurgeBatch is the number of blobs one round clears.
 	PurgeInterval time.Duration
 	PurgeBatch    int
@@ -96,7 +91,6 @@ func Load() (Config, error) {
 		PoolHealthInterval:      r.DurationOr("BLOBSTORE_POOL_HEALTH_INTERVAL", 30*time.Second),
 		ScrubBytesPerSecond:     r.Int64Or("BLOBSTORE_SCRUB_BYTES_PER_SECOND", 1048576),
 		ScrubPassInterval:       r.DurationOr("BLOBSTORE_SCRUB_PASS_INTERVAL", 24*time.Hour),
-		RecoveryURL:             strings.TrimRight(r.String("BLOBSTORE_RECOVERY_URL"), "/"),
 		PurgeInterval:           r.DurationOr("BLOBSTORE_PURGE_INTERVAL", time.Minute),
 		PurgeBatch:              r.IntOr("BLOBSTORE_PURGE_BATCH", 100),
 	}
@@ -112,9 +106,6 @@ func Load() (Config, error) {
 	}
 	if u, err := url.Parse(c.TgpoolURL); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 		errs = append(errs, errors.New("BLOBSTORE_TGPOOL_URL must be an http or https URL"))
-	}
-	if u, err := url.Parse(c.RecoveryURL); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-		errs = append(errs, errors.New("BLOBSTORE_RECOVERY_URL must be an http or https URL"))
 	}
 	if c.PurgeInterval <= 0 {
 		errs = append(errs, errors.New("BLOBSTORE_PURGE_INTERVAL must be positive"))
@@ -162,8 +153,8 @@ func Load() (Config, error) {
 		errs = append(errs, errors.New("BLOBSTORE_COPY_POOLS must name at least one pool"))
 	}
 	for _, name := range copyPools {
-		if !poolNameRE.MatchString(name) || name == controlPool {
-			errs = append(errs, fmt.Errorf("BLOBSTORE_COPY_POOLS entry %q must be a lower-case role name other than %s", name, controlPool))
+		if !poolNameRE.MatchString(name) {
+			errs = append(errs, fmt.Errorf("BLOBSTORE_COPY_POOLS entry %q must be a lower-case role name", name))
 		}
 	}
 	c.CopyPools = copyPools

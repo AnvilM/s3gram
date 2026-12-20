@@ -12,7 +12,6 @@ import (
 	"syscall"
 
 	"project/blobstore/internal/api"
-	"project/blobstore/internal/clients/recovery"
 	"project/blobstore/internal/clients/tgpool"
 	"project/blobstore/internal/config"
 	"project/blobstore/internal/keys"
@@ -72,7 +71,7 @@ func run() error {
 		MaxStoredFileBytes:  cfg.MaxStoredFileBytes,
 	}, logger)
 	replicator := service.NewReplicator(store, tg, poolHealth, cfg.CopyPools, cfg.ReplicateInterval, cfg.ReplicateConcurrency, cfg.ReplicateBytesPerSecond, logger)
-	purger := service.NewPurger(store, tg, recovery.New(cfg.RecoveryURL, cfg.UpstreamTimeout), cfg.PurgeBatch, logger)
+	purger := service.NewPurger(store, tg, cfg.PurgeBatch, logger)
 
 	handler := httpx.Chain(api.New(svc),
 		httpx.RequestID,

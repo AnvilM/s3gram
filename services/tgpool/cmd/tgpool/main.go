@@ -83,14 +83,11 @@ func run() error {
 
 	probe := prober.New(reg, drv, health, cfg.ProbeInterval, logger)
 	admin := service.NewAdmin(writer, drv, probe, logger)
-	if _, err := admin.Seed(ctx, seedBots(cfg.Bootstrap), seedChats(cfg.Bootstrap)); err != nil {
-		return fmt.Errorf("seed registry: %w", err)
-	}
 	if err := admin.Reload(ctx); err != nil {
 		return fmt.Errorf("load registry: %w", err)
 	}
 
-	// The first round probes what the seed has just stored.
+	// The first round probes the registry that was just loaded.
 	go probe.Run(ctx)
 
 	svc := service.New(drv, store, cfg.TmpDir(), cfg.MaxFileBytes, logger)
@@ -102,8 +99,8 @@ func run() error {
 	)
 	srv := httpx.NewServer(cfg.ListenAddr, handler, cfg.ReadHeaderTimeout)
 
-	snap := reg.Load()
-	logger.Info("tgpool starting", "addr", cfg.ListenAddr, "bots", len(snap.Bots()), "chats", len(snap.Chats()), "links", len(snap.Links()))
+	view := reg.Load()
+	logger.Info("tgpool starting", "addr", cfg.ListenAddr, "bots", len(view.Bots()), "chats", len(view.Chats()), "links", len(view.Links()))
 	return httpx.Run(ctx, logger, srv)
 }
 
@@ -120,20 +117,4 @@ func newDriver(cfg config.Config, reg *registry.Registry, health telegram.Health
 		CacheDir:        cfg.CacheDir(),
 		TmpDir:          cfg.TmpDir(),
 	}, reg, health, logger)
-}
-
-func seedBots(b config.Bootstrap) []service.SeedBot {
-	out := make([]service.SeedBot, len(b.Bots))
-	for i, bot := range b.Bots {
-		out[i] = service.SeedBot{ID: bot.ID, Token: bot.Token}
-	}
-	return out
-}
-
-func seedChats(b config.Bootstrap) []service.SeedChat {
-	out := make([]service.SeedChat, len(b.Chats))
-	for i, chat := range b.Chats {
-		out[i] = service.SeedChat{ID: chat.ID, Role: chat.Role}
-	}
-	return out
 }

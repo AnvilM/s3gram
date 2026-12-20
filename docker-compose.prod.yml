@@ -42,7 +42,7 @@ services:
     build: { context: ./services/blobstore, dockerfile: Dockerfile.prod }
     restart: unless-stopped
     env_file: [./env/prod/blobstore.env]
-    depends_on: { postgres: { condition: service_healthy }, tgpool: { condition: service_healthy }, recovery: { condition: service_healthy } }
+    depends_on: { postgres: { condition: service_healthy }, tgpool: { condition: service_healthy } }
     healthcheck:
       test: ["CMD", "/app/blobstore", "healthcheck"]
       interval: 5s
@@ -56,19 +56,6 @@ services:
     depends_on: { postgres: { condition: service_healthy }, blobstore: { condition: service_healthy } }
     healthcheck:
       test: ["CMD", "/app/s3", "healthcheck"]
-      interval: 5s
-      timeout: 3s
-      retries: 20
-
-  recovery:
-    build: { context: ./services/recovery, dockerfile: Dockerfile.prod }
-    restart: unless-stopped
-    env_file: [./env/prod/recovery.env]
-    depends_on: { postgres: { condition: service_healthy }, tgpool: { condition: service_healthy } }
-    stop_grace_period: 6m
-    volumes: ["recovery_data:/data"]
-    healthcheck:
-      test: ["CMD", "/app/recovery", "healthcheck"]
       interval: 5s
       timeout: 3s
       retries: 20
@@ -88,7 +75,7 @@ services:
     build: { context: ./services/gateway, dockerfile: Dockerfile.prod }
     restart: unless-stopped
     env_file: [./env/prod/gateway.env]
-    depends_on: { iam: { condition: service_healthy }, s3: { condition: service_healthy }, recovery: { condition: service_healthy }, tgpool: { condition: service_healthy }, blobstore: { condition: service_healthy } }
+    depends_on: { iam: { condition: service_healthy }, s3: { condition: service_healthy }, tgpool: { condition: service_healthy }, blobstore: { condition: service_healthy } }
     ports: ["${GATEWAY_HOST_PORT}:8080", "${GATEWAY_S3_HOST_PORT}:8090"]
     healthcheck:
       test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8080/healthz >/dev/null"]
@@ -99,4 +86,3 @@ services:
 volumes:
   pg_data:
   tgpool_data:
-  recovery_data:

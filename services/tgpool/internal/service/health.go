@@ -84,7 +84,7 @@ func (h *Health) RecomputeChatHealth(ctx context.Context, chatID int64) error {
 }
 
 // Apply writes the outcome of a probe round in one transaction, derives the health of the chats whose links
-// were observed and rebuilds the snapshot once. An observation of a bot or link that is gone is ignored.
+// were observed and rebuilds the view once. An observation of a bot or link that is gone is ignored.
 func (h *Health) Apply(ctx context.Context, o registry.Observation) error {
 	if len(o.Bots) == 0 && len(o.Links) == 0 {
 		return nil

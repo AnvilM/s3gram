@@ -39,8 +39,8 @@ How a blob and its stored files are created, read, checked and removed. Copies a
 - A `bad` file is not read again; the replicator deletes it after the group is complete.
 
 ## Purge
-- The purge runs every `BLOBSTORE_PURGE_INTERVAL`, handles up to `BLOBSTORE_PURGE_BATCH` blobs per round and asks `recovery` when the last successful snapshot started.
-- Only the chunks of blobs deleted before that instant are removed (BLB-8) (BD-0005); with no known snapshot nothing is removed.
+- The purge runs every `BLOBSTORE_PURGE_INTERVAL` and handles up to `BLOBSTORE_PURGE_BATCH` blobs per round.
+- The chunks of every blob marked deleted are removed; the blob row stays as a tombstone.
 - A file group is deleted, with all its stored files, only when no chunk refers to it (BLB-11).
 - A group shared by packed blobs therefore lives until the chunk of its last blob is purged.
 - A file that `tgpool` fails to delete is logged and its rows are removed anyway.

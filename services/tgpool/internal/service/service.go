@@ -11,7 +11,6 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
-	"slices"
 
 	"project/tgpool/internal/driver"
 	"project/tgpool/internal/platform/httpx"
@@ -45,9 +44,16 @@ type Stored struct {
 
 // Put stores one file in a pair chosen by opts.
 func (s *Service) Put(ctx context.Context, body io.Reader, contentLength int64, opts driver.PutOptions) (Stored, error) {
-	return s.put(ctx, body, contentLength, func(ctx context.Context, path string, size int64) (driver.Location, error) {
-		return s.drv.Put(ctx, path, size, opts)
-	})
+	path, size, err := s.spool(body, contentLength)
+	if err != nil {
+		return Stored{}, err
+	}
+	defer os.Remove(path)
+	loc, err := s.drv.Put(ctx, path, size, opts)
+	if err != nil {
+		return Stored{}, s.mapErr("put", err)
+	}
+	return Stored{Location: loc, Size: size}, nil
 }
 
 // CopyRequest asks for a copy of a stored file made by forwarding.
@@ -89,34 +95,6 @@ func (s *Service) Copy(ctx context.Context, req CopyRequest) (Stored, error) {
 		return Stored{}, s.mapErr("copy", err)
 	}
 	return Stored{Location: loc, Size: req.Size}, nil
-}
-
-// ControlTargets lists the control targets that can take a document now.
-func (s *Service) ControlTargets() []driver.ControlTarget {
-	return s.drv.ControlTargets()
-}
-
-// PutControl stores one file in the control chat chatID, which must be a control target, without pinning it.
-func (s *Service) PutControl(ctx context.Context, chatID int64, body io.Reader, contentLength int64) (Stored, error) {
-	if !slices.ContainsFunc(s.drv.ControlTargets(), func(t driver.ControlTarget) bool { return t.ChatID == chatID }) {
-		return Stored{}, httpx.ValidationFailed(httpx.Problem{Field: "chat_id", Problem: "is not a control target"})
-	}
-	return s.put(ctx, body, contentLength, func(ctx context.Context, path string, size int64) (driver.Location, error) {
-		return s.drv.PutControl(ctx, chatID, path, size)
-	})
-}
-
-func (s *Service) put(ctx context.Context, body io.Reader, contentLength int64, store func(context.Context, string, int64) (driver.Location, error)) (Stored, error) {
-	path, size, err := s.spool(body, contentLength)
-	if err != nil {
-		return Stored{}, err
-	}
-	defer os.Remove(path)
-	loc, err := store(ctx, path, size)
-	if err != nil {
-		return Stored{}, s.mapErr("put", err)
-	}
-	return Stored{Location: loc, Size: size}, nil
 }
 
 // spool copies the body into a temp file while counting its bytes.
@@ -190,33 +168,6 @@ func (s *Service) Delete(ctx context.Context, loc driver.Location) error {
 		s.log.Warn("delete failed", "err", err)
 	}
 	return nil
-}
-
-// Pin marks a control file as the pinned one.
-func (s *Service) Pin(ctx context.Context, loc driver.Location) error {
-	if err := validateLocation(loc); err != nil {
-		return err
-	}
-	if err := s.drv.Pin(ctx, loc); err != nil {
-		return s.mapErr("pin", err)
-	}
-	return nil
-}
-
-// Unpin clears the pin when it names loc.
-func (s *Service) Unpin(ctx context.Context, loc driver.Location) error {
-	if err := validateLocation(loc); err != nil {
-		return err
-	}
-	if err := s.drv.Unpin(ctx, loc); err != nil {
-		return s.mapErr("unpin", err)
-	}
-	return nil
-}
-
-// Pinned looks up the pinned document of every control target; see driver.Driver.
-func (s *Service) Pinned(ctx context.Context) ([]driver.PinnedFile, []driver.PinnedFailure) {
-	return s.drv.Pinned(ctx)
 }
 
 // Health reports whether the database answers and the driver can work.

@@ -9,7 +9,7 @@ How `tgpool` learns which bots, chats and links work, and what it does with that
 - Every bot, chat and link has `admin_state`, set only by the owner, and `health`, set only by `tgpool`. Neither changes the other (TGP-13).
 - `health` is `pending` (not probed yet), `ok` (the last probe or call succeeded) or `dead` (a permanent answer was seen and no probe has succeeded since); a dead entity carries a reason.
 - Deletion is a tombstone; a deleted entity keeps resolving as unreadable.
-- Derived flags are never stored; they are methods of the registry snapshot.
+- Derived flags are never stored; they are methods of the registry view.
 - Usable: not deleted, `admin_state` active and health `ok`. For a link: active and `ok`.
 - Unreadable: a bot or a chat that is deleted or dead.
 - A location is readable when its bot and its chat are both not unreadable.
@@ -45,15 +45,15 @@ How `tgpool` learns which bots, chats and links work, and what it does with that
 - Rounds never overlap; a requested round waits for the running one.
 - For every bot that is not deleted it calls `getMe`. Success sets `ok` and stores the username; `401` sets `dead`; a transient failure changes nothing.
 - For every link whose bot is not dead it calls `getChatMember` for the bot itself, through that bot.
-- Status `creator` or `administrator` sets the link `ok` and records the rights: posting is allowed unless forbidden explicitly, deleting needs the delete right, pinning needs the pin right or the edit right.
+- Status `creator` or `administrator` sets the link `ok` and records the rights: posting is allowed unless forbidden explicitly, deleting needs the delete right.
 - An administrator that may not post makes the link dead with reason `no_post_right`.
 - Any other status (`member`, `restricted`, `left`, `kicked`) makes the link dead with the status as the reason.
 - `chat not found` makes the link dead with reason `chat_not_found`; `403` makes it dead with reason `forbidden`.
 - A probe that succeeds revives a dead entity without the owner's help.
-- Creating or changing a link probes it at once, best effort; the seed of an empty registry is probed by the first round.
+- Creating or changing a link probes it at once, best effort; the registry loaded at start is probed by the first round.
 
 ## Effects
 - Selection requires health `ok`, so a new entity is usable only after its first successful probe.
-- A read or a pin of a location whose bot is deleted or dead answers `503 upstream_unavailable`; only a bot id that was never registered answers `404 not_found` (TGP-14).
-- Delete and unpin use the bot of the location while it is usable. Otherwise they use the usable bot with the lowest id that has a healthy link to the chat with the needed right. When the chat is unreadable or no such bot exists, the call is logged and succeeds.
+- A read of a location whose bot is deleted or dead answers `503 upstream_unavailable`; only a bot id that was never registered answers `404 not_found` (TGP-14).
+- Delete uses the bot of the location while it is usable. Otherwise it uses the usable bot with the lowest id that has a healthy link to the chat with the right to delete. When the chat is unreadable or no such bot exists, the call is logged and succeeds.
 - The overview lists every dead bot, chat and link as a warning.

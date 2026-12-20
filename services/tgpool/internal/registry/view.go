@@ -38,10 +38,10 @@ func (c Chat) Unreadable() bool { return c.DeletedAt != nil || c.Health == Healt
 // Usable reports whether new sends may go through the link: it is active and healthy.
 func (l Link) Usable() bool { return l.AdminState == StateActive && l.Health == HealthOK }
 
-// Snapshot is an immutable view of the registry. It is built once from the
+// View is an immutable view of the registry. It is built once from the
 // repository and never changes; every registry write builds a new one. The
 // slices and maps it returns are shared and must not be modified.
-type Snapshot struct {
+type View struct {
 	bots     map[int64]Bot
 	chats    map[int64]Chat
 	links    map[driver.Pair]Link
@@ -51,11 +51,11 @@ type Snapshot struct {
 	linkList []Link
 }
 
-// Build makes a Snapshot of the rows of the registry, tombstones included. It
+// Build makes a View of the rows of the registry, tombstones included. It
 // opens the sealed token of every bot that is not deleted; the tokens live in
-// the Snapshot, in memory only.
-func Build(bots []Bot, chats []Chat, links []Link, sealer *keys.Sealer) (*Snapshot, error) {
-	s := &Snapshot{
+// the View, in memory only.
+func Build(bots []Bot, chats []Chat, links []Link, sealer *keys.Sealer) (*View, error) {
+	s := &View{
 		bots:   make(map[int64]Bot, len(bots)),
 		chats:  make(map[int64]Chat, len(chats)),
 		links:  make(map[driver.Pair]Link, len(links)),
@@ -90,41 +90,41 @@ func Build(bots []Bot, chats []Chat, links []Link, sealer *keys.Sealer) (*Snapsh
 }
 
 // Bots returns every bot, tombstones included, in id order.
-func (s *Snapshot) Bots() []Bot { return s.botList }
+func (s *View) Bots() []Bot { return s.botList }
 
 // Chats returns every chat, tombstones included, in id order.
-func (s *Snapshot) Chats() []Chat { return s.chatList }
+func (s *View) Chats() []Chat { return s.chatList }
 
 // Links returns every link in (bot id, chat id) order.
-func (s *Snapshot) Links() []Link { return s.linkList }
+func (s *View) Links() []Link { return s.linkList }
 
 // Bot returns a bot, a tombstone included.
-func (s *Snapshot) Bot(id int64) (Bot, bool) {
+func (s *View) Bot(id int64) (Bot, bool) {
 	b, ok := s.bots[id]
 	return b, ok
 }
 
 // Chat returns a chat, a tombstone included.
-func (s *Snapshot) Chat(id int64) (Chat, bool) {
+func (s *View) Chat(id int64) (Chat, bool) {
 	c, ok := s.chats[id]
 	return c, ok
 }
 
 // Link returns the link of a pair.
-func (s *Snapshot) Link(botID, chatID int64) (Link, bool) {
+func (s *View) Link(botID, chatID int64) (Link, bool) {
 	l, ok := s.links[driver.Pair{BotID: botID, ChatID: chatID}]
 	return l, ok
 }
 
 // Token returns the token of a bot that is not deleted. Callers use it to build one request and never keep or log it.
-func (s *Snapshot) Token(botID int64) (string, bool) {
+func (s *View) Token(botID int64) (string, bool) {
 	t, ok := s.tokens[botID]
 	return t, ok
 }
 
 // Readable reports whether the file at a location can be read: its bot and its
 // chat are known and neither is unreadable.
-func (s *Snapshot) Readable(botID, chatID int64) bool {
+func (s *View) Readable(botID, chatID int64) bool {
 	bot, okBot := s.bots[botID]
 	chat, okChat := s.chats[chatID]
 	return okBot && okChat && !bot.Unreadable() && !chat.Unreadable()
@@ -132,7 +132,7 @@ func (s *Snapshot) Readable(botID, chatID int64) bool {
 
 // Counts reports whether the file at a location counts as a healthy copy: it
 // is readable and neither its bot nor its chat is draining.
-func (s *Snapshot) Counts(botID, chatID int64) bool {
+func (s *View) Counts(botID, chatID int64) bool {
 	return s.Readable(botID, chatID) &&
 		s.bots[botID].AdminState != StateDraining &&
 		s.chats[chatID].AdminState != StateDraining
@@ -140,7 +140,7 @@ func (s *Snapshot) Counts(botID, chatID int64) bool {
 
 // Forwardable reports whether a chat can serve as the source of a forward: some
 // link of the chat is healthy and its bot is usable.
-func (s *Snapshot) Forwardable(chatID int64) bool {
+func (s *View) Forwardable(chatID int64) bool {
 	for _, l := range s.linkList {
 		if l.ChatID == chatID && l.Health == HealthOK && s.bots[l.BotID].Usable() {
 			return true
@@ -151,7 +151,7 @@ func (s *Snapshot) Forwardable(chatID int64) bool {
 
 // Adoptable reports whether the file at a location is lost to its own bot but
 // can still be copied: its chat is readable and forwardable and its bot is not.
-func (s *Snapshot) Adoptable(botID, chatID int64) bool {
+func (s *View) Adoptable(botID, chatID int64) bool {
 	bot, okBot := s.bots[botID]
 	chat, okChat := s.chats[chatID]
 	return okBot && okChat && bot.Unreadable() && !chat.Unreadable() && s.Forwardable(chatID)
@@ -160,9 +160,8 @@ func (s *Snapshot) Adoptable(botID, chatID int64) bool {
 // Actor chooses the bot that acts on a stored message of a chat, for example to
 // delete it. The bot that holds the message does it when it is usable. Otherwise
 // it is the usable bot with the lowest id that has a healthy link to the chat
-// with the right that right asks for. A chat that is deleted, dead or unknown
-// has no actor.
-func (s *Snapshot) Actor(botID, chatID int64, right func(Link) bool) (int64, bool) {
+// with the right to delete. A chat that is deleted, dead or unknown has no actor.
+func (s *View) Actor(botID, chatID int64) (int64, bool) {
 	chat, ok := s.chats[chatID]
 	if !ok || chat.Unreadable() {
 		return 0, false
@@ -171,7 +170,7 @@ func (s *Snapshot) Actor(botID, chatID int64, right func(Link) bool) (int64, boo
 		return botID, true
 	}
 	for _, l := range s.linkList {
-		if l.ChatID == chatID && l.Health == HealthOK && right(l) && s.bots[l.BotID].Usable() {
+		if l.ChatID == chatID && l.Health == HealthOK && l.CanDelete && s.bots[l.BotID].Usable() {
 			return l.BotID, true
 		}
 	}
@@ -193,7 +192,7 @@ type PoolHealth struct {
 }
 
 // PoolHealth computes the sets of PoolHealth. Every list is in id order and none is nil.
-func (s *Snapshot) PoolHealth() PoolHealth {
+func (s *View) PoolHealth() PoolHealth {
 	out := PoolHealth{
 		UnreadableBots:   []int64{},
 		UnreadableChats:  []int64{},
@@ -223,60 +222,16 @@ func (s *Snapshot) PoolHealth() PoolHealth {
 	return out
 }
 
-// ControlTarget is a pair that holds recovery snapshots: a control chat and the bot that acts in it.
-type ControlTarget = driver.ControlTarget
-
-// ControlTargets returns one target per control chat that can take a snapshot
-// now, in chat id order. The bot of a chat is the eligible bot with the lowest
-// id. A link that was not probed yet is eligible, so that a restore can start
-// before the first probe finishes.
-func (s *Snapshot) ControlTargets() []ControlTarget {
-	chosen := make(map[int64]int64)
-	for _, l := range s.linkList {
-		chat := s.chats[l.ChatID]
-		if chat.Role != RoleControl || !l.HasDuty(DutyControl) || !controlEligible(s.bots[l.BotID], chat, l) {
-			continue
-		}
-		if _, ok := chosen[l.ChatID]; !ok {
-			chosen[l.ChatID] = l.BotID
-		}
-	}
-	out := make([]ControlTarget, 0, len(chosen))
-	for chatID, botID := range chosen {
-		out = append(out, ControlTarget{ChatID: chatID, BotID: botID})
-	}
-	slices.SortFunc(out, func(a, b ControlTarget) int { return cmp.Compare(a.ChatID, b.ChatID) })
-	return out
-}
-
-// controlEligible reports whether a link can carry control documents: bot, chat
-// and link exist, are active and not dead, and a link that was probed holds the posting and pinning rights.
-func controlEligible(bot Bot, chat Chat, l Link) bool {
-	if bot.DeletedAt != nil || chat.DeletedAt != nil {
-		return false
-	}
-	if bot.AdminState != StateActive || chat.AdminState != StateActive || l.AdminState != StateActive {
-		return false
-	}
-	if bot.Health == HealthDead || chat.Health == HealthDead || l.Health == HealthDead {
-		return false
-	}
-	return l.Health != HealthOK || (l.CanPost && l.CanPin)
-}
-
 // poolDuty is a duty exercised in the chats of one role.
 type poolDuty struct {
 	role string
 	duty Duty
 }
 
-// Warnings lists what the owner should fix: no control target, every bot, chat and link that is dead
-// (tombstones left out), and every pool that has links for a duty but none that is usable for it.
-func (s *Snapshot) Warnings() []string {
+// Warnings lists what the owner should fix: every bot, chat and link that is dead (tombstones left out),
+// and every pool that has links for a duty but none that is usable for it.
+func (s *View) Warnings() []string {
 	var out []string
-	if len(s.ControlTargets()) == 0 {
-		out = append(out, "no control target")
-	}
 	for _, b := range s.botList {
 		if b.DeletedAt == nil && b.Health == HealthDead {
 			out = append(out, fmt.Sprintf("bot %d is dead: %s", b.ID, b.HealthReason))
@@ -321,9 +276,9 @@ func (s *Snapshot) Warnings() []string {
 
 // Query describes a send for Select.
 type Query struct {
-	// Purpose is the duty the link must carry: ingest, replicate or control.
+	// Purpose is the duty the link must carry: ingest or replicate.
 	Purpose Duty
-	// Pool is the role of the chat; control for the purpose control.
+	// Pool is the role of the chat.
 	Pool string
 	// Avoid lists pairs whose chat is never used and whose bot and domains are avoided while another choice exists.
 	Avoid []driver.Pair
@@ -348,7 +303,7 @@ type avoidSets struct {
 	domains map[string]bool
 }
 
-func (s *Snapshot) avoided(avoid []driver.Pair) avoidSets {
+func (s *View) avoided(avoid []driver.Pair) avoidSets {
 	av := avoidSets{
 		chats:   make(map[int64]bool),
 		bots:    make(map[int64]bool),
@@ -368,7 +323,7 @@ func (s *Snapshot) avoided(avoid []driver.Pair) avoidSets {
 }
 
 // candidates returns the links that can carry the send, in (bot id, chat id) order.
-func (s *Snapshot) candidates(q Query) []Link {
+func (s *View) candidates(q Query) []Link {
 	var out []Link
 	for _, l := range s.linkList {
 		bot, chat := s.bots[l.BotID], s.chats[l.ChatID]
@@ -390,7 +345,7 @@ func (s *Snapshot) candidates(q Query) []Link {
 // tier returns the first non-empty tier of the candidates of q and its links,
 // or 0 and nothing. Tier 1 avoids the bots and the domains of the avoid list,
 // tier 2 only the bots, tier 3 neither; a chat of the avoid list is in no tier.
-func (s *Snapshot) tier(q Query) (int, []Link) {
+func (s *View) tier(q Query) (int, []Link) {
 	av := s.avoided(q.Avoid)
 	var all, noBot, noBotNoDomain []Link
 	for _, l := range s.candidates(q) {
@@ -418,9 +373,9 @@ func (s *Snapshot) tier(q Query) (int, []Link) {
 	return 0, nil
 }
 
-// Registry holds the current Snapshot and the send limits, and selects the pair of a send.
+// Registry holds the current View and the send limits, and selects the pair of a send.
 type Registry struct {
-	snap    atomic.Pointer[Snapshot]
+	view    atomic.Pointer[View]
 	limiter *pool.Pool
 
 	// mu serializes the choice of a send slot, so that two sends never reserve the same one.
@@ -428,18 +383,18 @@ type Registry struct {
 	rotation map[string]int
 }
 
-// New creates a Registry with an empty Snapshot. The limiter keeps its state across Replace.
+// New creates a Registry with an empty View. The limiter keeps its state across Replace.
 func New(limiter *pool.Pool) *Registry {
 	r := &Registry{limiter: limiter, rotation: make(map[string]int)}
-	r.snap.Store(&Snapshot{})
+	r.view.Store(&View{})
 	return r
 }
 
-// Load returns the current Snapshot.
-func (r *Registry) Load() *Snapshot { return r.snap.Load() }
+// Load returns the current View.
+func (r *Registry) Load() *View { return r.view.Load() }
 
-// Replace makes s the current Snapshot.
-func (r *Registry) Replace(s *Snapshot) { r.snap.Store(s) }
+// Replace makes s the current View.
+func (r *Registry) Replace(s *View) { r.view.Store(s) }
 
 // Block stops all sends of a bot for d, for example after a 429 answer.
 func (r *Registry) Block(botID int64, d time.Duration) { r.limiter.Block(botID, d) }
@@ -453,7 +408,7 @@ func rotationKey(q Query) string { return string(q.Purpose) + "/" + q.Pool }
 // may change meanwhile. It answers ErrNoTarget when no tier has a link.
 func (r *Registry) Select(ctx context.Context, q Query) (Target, error) {
 	for {
-		tier, links := r.snap.Load().tier(q)
+		tier, links := r.view.Load().tier(q)
 		if len(links) == 0 {
 			return Target{}, ErrNoTarget
 		}
@@ -497,7 +452,7 @@ func (r *Registry) take(q Query, tier int, links []Link) (Target, time.Duration,
 // Plan answers what Select would choose now, without reserving a send slot or
 // moving the rotation. When no link is free it names the first one in rotation order.
 func (r *Registry) Plan(q Query) (Target, error) {
-	tier, links := r.snap.Load().tier(q)
+	tier, links := r.view.Load().tier(q)
 	if len(links) == 0 {
 		return Target{}, ErrNoTarget
 	}
@@ -514,23 +469,4 @@ func (r *Registry) Plan(q Query) (Target, error) {
 	}
 	l := links[start]
 	return Target{BotID: l.BotID, ChatID: l.ChatID, Tier: tier}, nil
-}
-
-// Acquire reserves a send slot on a given pair, waiting for its limits, bounded by ctx.
-// It does not look at the state of the pair: the caller chose it.
-func (r *Registry) Acquire(ctx context.Context, pair driver.Pair) error {
-	for {
-		r.mu.Lock()
-		now := time.Now()
-		at := r.limiter.Available(pair, now)
-		if !at.After(now) {
-			r.limiter.Reserve(pair, now)
-			r.mu.Unlock()
-			return nil
-		}
-		r.mu.Unlock()
-		if err := driver.Sleep(ctx, at.Sub(now)); err != nil {
-			return err
-		}
-	}
 }

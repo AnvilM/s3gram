@@ -57,8 +57,6 @@ Services are independent, so some code is copied, not shared. A change to a copi
 
 - `internal/platform/{envcfg,httpx,health}` is present in services with an HTTP server of their own. Copies may differ by service-specific files.
 - `internal/clients/<service>` is copied into each caller of that service.
-- `internal/clients/tgpool` is present in `blobstore` and `recovery`.
+- `internal/clients/tgpool` is present in `blobstore`.
 - `internal/clients/blobstore` is present in `s3`.
-- `internal/clients/recovery` is present in `blobstore`.
-- `internal/sealed` (the chunk file format) is present in `blobstore` and `recovery`.
-- Find copies with `find services -path '*/internal/platform/httpx/errors.go'` and `find services -path '*/internal/clients/<service>/client.go'` (adjust the path), for example `find services -path '*/internal/sealed/sealed.go'`.
+- Find copies with `find services -path '*/internal/platform/httpx/errors.go'` and `find services -path '*/internal/clients/<service>/client.go'` (adjust the path).

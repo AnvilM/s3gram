@@ -7,13 +7,11 @@ import (
 	"fmt"
 	"net/url"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"time"
 
 	"project/tgpool/internal/keys"
 	"project/tgpool/internal/platform/envcfg"
-	"project/tgpool/internal/registry"
 )
 
 // hardMaxFileBytes is the largest allowed stored file: a bot downloads files below 20 MB only.
@@ -41,33 +39,7 @@ type Config struct {
 	CacheMaxBytes int64
 	// ProbeInterval is the time between probe rounds over the bots and links of the registry.
 	ProbeInterval time.Duration
-	// Bootstrap seeds an empty registry.
-	Bootstrap Bootstrap
-	Telegram  Telegram
-}
-
-// Bootstrap is the seed of an empty registry: the bots and chats of a first start or of a restore.
-type Bootstrap struct {
-	// Bots are the entries of TGPOOL_BOOTSTRAP_BOT_TOKENS.
-	Bots []BootstrapBot
-	// Chats are the entries of TGPOOL_BOOTSTRAP_CHATS.
-	Chats []BootstrapChat
-}
-
-// BootstrapBot is a bot of the seed.
-type BootstrapBot struct {
-	// ID is the digits before the first colon of the token.
-	ID int64
-	// Token is secret.
-	Token string
-}
-
-// BootstrapChat is a chat of the seed.
-type BootstrapChat struct {
-	// ID is the Telegram chat id.
-	ID int64
-	// Role is the role of the chat; see the registry model.
-	Role string
+	Telegram      Telegram
 }
 
 // Telegram is the configuration of the Bot API access.
@@ -107,11 +79,9 @@ func Load() (Config, error) {
 		ProbeInterval:     r.DurationOr("TGPOOL_PROBE_INTERVAL", time.Minute),
 	}
 	masterKey := r.String("TGPOOL_MASTER_KEY")
-	var bootstrapErrs, telegramErrs []error
-	c.Bootstrap, bootstrapErrs = loadBootstrap(r)
+	var telegramErrs []error
 	c.Telegram, telegramErrs = loadTelegram(r)
-	errs := append([]error{}, bootstrapErrs...)
-	errs = append(errs, telegramErrs...)
+	errs := append([]error{}, telegramErrs...)
 	errs = append(errs, r.Err())
 
 	if c.DBMaxConns <= 0 {
@@ -153,50 +123,6 @@ func Load() (Config, error) {
 		return Config{}, err
 	}
 	return c, nil
-}
-
-// loadBootstrap reads the seed variables. Its errors never quote a token.
-// A token that still holds the CHANGE_ME placeholder is an error.
-func loadBootstrap(r *envcfg.Reader) (Bootstrap, []error) {
-	var b Bootstrap
-	var errs []error
-
-	seenBots := make(map[int64]bool)
-	for i, token := range splitList(r.StringOr("TGPOOL_BOOTSTRAP_BOT_TOKENS", "")) {
-		if strings.Contains(token, "CHANGE_ME") {
-			errs = append(errs, fmt.Errorf("TGPOOL_BOOTSTRAP_BOT_TOKENS entry %d contains CHANGE_ME", i+1))
-			continue
-		}
-		id, ok := registry.BotID(token)
-		if !ok {
-			errs = append(errs, fmt.Errorf("TGPOOL_BOOTSTRAP_BOT_TOKENS entry %d: expected <bot id>:<secret>", i+1))
-			continue
-		}
-		if seenBots[id] {
-			errs = append(errs, fmt.Errorf("TGPOOL_BOOTSTRAP_BOT_TOKENS entry %d: duplicate bot id %d", i+1, id))
-			continue
-		}
-		seenBots[id] = true
-		b.Bots = append(b.Bots, BootstrapBot{ID: id, Token: token})
-	}
-
-	seenChats := make(map[int64]bool)
-	for i, item := range splitList(r.StringOr("TGPOOL_BOOTSTRAP_CHATS", "")) {
-		idText, role, ok := strings.Cut(item, ":")
-		id, err := strconv.ParseInt(strings.TrimSpace(idText), 10, 64)
-		role = strings.TrimSpace(role)
-		if !ok || err != nil || id == 0 || !registry.ValidRole(role) {
-			errs = append(errs, fmt.Errorf("TGPOOL_BOOTSTRAP_CHATS entry %d: expected <chat id>:<role> with a non-zero id and a valid role", i+1))
-			continue
-		}
-		if seenChats[id] {
-			errs = append(errs, fmt.Errorf("TGPOOL_BOOTSTRAP_CHATS entry %d: duplicate chat id %d", i+1, id))
-			continue
-		}
-		seenChats[id] = true
-		b.Chats = append(b.Chats, BootstrapChat{ID: id, Role: role})
-	}
-	return b, errs
 }
 
 // loadTelegram reads the Telegram variables.
@@ -241,14 +167,4 @@ func loadTelegram(r *envcfg.Reader) (Telegram, []error) {
 		errs = append(errs, errors.New("TGPOOL_TRANSFER_TIMEOUT must be positive"))
 	}
 	return t, errs
-}
-
-func splitList(s string) []string {
-	var out []string
-	for _, part := range strings.Split(s, ",") {
-		if part = strings.TrimSpace(part); part != "" {
-			out = append(out, part)
-		}
-	}
-	return out
 }
