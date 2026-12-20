@@ -9,35 +9,20 @@ import (
 	"project/blobstore/internal/repo"
 )
 
-// putFile uploads a stored file to tgpool and then uploads it again until the
-// group has Replicas files, each time asking tgpool to avoid the (bot, chat)
-// pairs that already hold a copy. The first upload must succeed; a failed
-// extra upload is logged and left for the scrub to repair. The locations are
-// returned in upload order.
-func (s *Service) putFile(ctx context.Context, file []byte) ([]tgpool.Location, error) {
-	var (
-		locs []tgpool.Location
-		used []tgpool.Pair
-	)
+// putFile uploads a stored file to tgpool once, for the first copy pool. It is the only copy a write makes;
+// every further copy comes from the replicator.
+func (s *Service) putFile(ctx context.Context, file []byte) (tgpool.Location, error) {
 	// INV BLB-2: only sealed chunk files are handed to tgpool; plaintext never leaves the process.
-	for len(locs) < s.replicas {
-		// INV BLB-9: every replica is uploaded from the same bytes as the first file.
-		stored, err := s.tg.Put(ctx, bytes.NewReader(file), used)
-		if err == nil && stored.Size != int64(len(file)) {
-			s.dropFile(ctx, stored.Location)
-			err = fmt.Errorf("tgpool stored %d bytes, sent %d", stored.Size, len(file))
-		}
-		if err != nil {
-			if len(locs) == 0 {
-				return nil, err
-			}
-			s.log.WarnContext(ctx, "upload of an extra replica failed", "replica", len(locs)+1, "replicas", s.replicas, "err", err)
-			break
-		}
-		locs = append(locs, stored.Location)
-		used = append(used, tgpool.Pair{BotID: stored.Location.BotID, ChatID: stored.Location.ChatID})
+	// INV BLB-13: only the first copy is stored inside a write.
+	stored, err := s.tg.Put(ctx, bytes.NewReader(file), tgpool.PutOptions{Purpose: tgpool.PurposeIngest, Pool: s.pools[0]})
+	if err != nil {
+		return tgpool.Location{}, err
 	}
-	return locs, nil
+	if stored.Size != int64(len(file)) {
+		s.dropFile(ctx, stored.Location)
+		return tgpool.Location{}, fmt.Errorf("tgpool stored %d bytes, sent %d", stored.Size, len(file))
+	}
+	return stored.Location, nil
 }
 
 // dropFile deletes a file that no row refers to, so that nothing else would find it.
@@ -47,20 +32,20 @@ func (s *Service) dropFile(ctx context.Context, loc tgpool.Location) {
 	}
 }
 
-// dropFiles deletes every file of a group that was never recorded.
-func (s *Service) dropFiles(ctx context.Context, locs []tgpool.Location) {
-	for _, l := range locs {
-		s.dropFile(ctx, l)
+// newGroup builds the group of a stored file that putFile uploaded. When the copy slots are more than one,
+// the group is due for the replicator at once.
+func (s *Service) newGroup(size int64, loc tgpool.Location, chunks []repo.NewChunk) repo.NewGroup {
+	return repo.NewGroup{
+		Size:      size,
+		Files:     []repo.NewFile{{Location: fromTG(loc), Pool: s.pools[0]}},
+		Chunks:    chunks,
+		RepairNow: len(s.pools) > 1,
 	}
 }
 
-// fromTG converts the locations tgpool gave into the rows of the catalog.
-func fromTG(locs []tgpool.Location) []repo.Location {
-	out := make([]repo.Location, len(locs))
-	for i, l := range locs {
-		out[i] = repo.Location{BotID: l.BotID, ChatID: l.ChatID, MessageID: l.MessageID, FileID: l.FileID, FileUniqueID: l.FileUniqueID}
-	}
-	return out
+// fromTG converts the location tgpool gave into the row of the catalog.
+func fromTG(l tgpool.Location) repo.Location {
+	return repo.Location{BotID: l.BotID, ChatID: l.ChatID, MessageID: l.MessageID, FileID: l.FileID, FileUniqueID: l.FileUniqueID}
 }
 
 // toTG converts a location of the catalog into the one tgpool expects.

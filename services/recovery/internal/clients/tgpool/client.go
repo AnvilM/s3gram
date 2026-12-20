@@ -1,5 +1,5 @@
-// Package tgpool is the client of the tgpool service: put a control file, pin
-// and unpin it, find the pinned file, read and delete a file.
+// Package tgpool is the client of the tgpool service: list the control targets, put a control file into one,
+// pin and unpin it, find the pinned files, read and delete a file, export and import the registry document.
 package tgpool
 
 import (
@@ -29,6 +29,9 @@ const (
 // ErrNotFound reports that tgpool has no such file.
 var ErrNotFound = errors.New("tgpool: file not found")
 
+// ErrInvalid reports that tgpool refused a request as invalid, for example a registry document it cannot import.
+var ErrInvalid = errors.New("tgpool: request refused as invalid")
+
 // Location identifies one stored file; tgpool gives it out and expects it back.
 type Location struct {
 	BotID        int64  `json:"bot_id"`
@@ -36,6 +39,27 @@ type Location struct {
 	MessageID    int64  `json:"message_id"`
 	FileID       string `json:"file_id"`
 	FileUniqueID string `json:"file_unique_id"`
+}
+
+// Target is a control target: a control chat and the bot that acts in it.
+type Target struct {
+	ChatID int64 `json:"chat_id"`
+	BotID  int64 `json:"bot_id"`
+}
+
+// Pinned is the document pinned in one control target.
+type Pinned struct {
+	ChatID   int64    `json:"chat_id"`
+	BotID    int64    `json:"bot_id"`
+	Location Location `json:"location"`
+	Size     int64    `json:"size"`
+}
+
+// PinnedFailure is a control target whose pinned document tgpool could not look up.
+type PinnedFailure struct {
+	ChatID int64  `json:"chat_id"`
+	BotID  int64  `json:"bot_id"`
+	Reason string `json:"reason"`
 }
 
 // Stored is the answer of PutControl.
@@ -75,13 +99,34 @@ func New(baseURL string, timeout, transfer time.Duration) *Client {
 	}
 }
 
-// PutControl uploads one stored file to the control chat. It is not retried and
-// does not pin the file.
-func (c *Client) PutControl(ctx context.Context, body io.Reader) (Stored, error) {
+// ControlTargets lists the control targets that can take a document now. It is idempotent and retried.
+func (c *Client) ControlTargets(ctx context.Context) ([]Target, error) {
+	ctx, cancel := context.WithTimeout(ctx, c.timeout)
+	defer cancel()
+	resp, err := c.call(ctx, "targets", http.MethodGet, "/internal/v1/control/targets", nil)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, statusError(ctx, "targets", resp)
+	}
+	var out struct {
+		Items []Target `json:"items"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, maxJSONBody)).Decode(&out); err != nil {
+		return nil, fmt.Errorf("decode targets answer: %w", err)
+	}
+	return out.Items, nil
+}
+
+// PutControl uploads one stored file to the control chat chatID. It is not retried and does not pin the file.
+func (c *Client) PutControl(ctx context.Context, chatID int64, body io.Reader) (Stored, error) {
 	ctx, cancel := context.WithTimeout(ctx, c.transfer)
 	defer cancel()
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.base+"/internal/v1/control/files", body)
+	target := fmt.Sprintf("%s/internal/v1/control/files?chat_id=%d", c.base, chatID)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, target, body)
 	if err != nil {
 		return Stored{}, fmt.Errorf("build put request: %w", err)
 	}
@@ -118,24 +163,68 @@ func (c *Client) Delete(ctx context.Context, loc Location) error {
 	return c.locationCall(ctx, "delete", "/internal/v1/files/delete", loc)
 }
 
-// Pinned returns the location and size of the file pinned in the control chat. It is idempotent and retried;
-// a control chat with nothing pinned is ErrNotFound.
-func (c *Client) Pinned(ctx context.Context) (Stored, error) {
+// Pinned returns the document pinned in every control target and the targets that could not be looked up.
+// A target with nothing pinned is in neither list. It is idempotent and retried.
+func (c *Client) Pinned(ctx context.Context) ([]Pinned, []PinnedFailure, error) {
 	ctx, cancel := context.WithTimeout(ctx, c.timeout)
 	defer cancel()
 	resp, err := c.call(ctx, "pinned", http.MethodGet, "/internal/v1/control/pinned", nil)
 	if err != nil {
-		return Stored{}, err
+		return nil, nil, err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return Stored{}, statusError(ctx, "pinned", resp)
+		return nil, nil, statusError(ctx, "pinned", resp)
 	}
-	var out Stored
+	var out struct {
+		Items    []Pinned        `json:"items"`
+		Failures []PinnedFailure `json:"failures"`
+	}
 	if err := json.NewDecoder(io.LimitReader(resp.Body, maxJSONBody)).Decode(&out); err != nil {
-		return Stored{}, fmt.Errorf("decode pinned answer: %w", err)
+		return nil, nil, fmt.Errorf("decode pinned answer: %w", err)
 	}
-	return out, nil
+	return out.Items, out.Failures, nil
+}
+
+// ExportRegistry opens the registry document of tgpool. Opening is retried; a failure while the body is read is
+// not. The caller closes the body, which also ends the transfer timeout.
+func (c *Client) ExportRegistry(ctx context.Context) (io.ReadCloser, error) {
+	ctx, cancel := context.WithTimeout(ctx, c.transfer)
+	resp, err := c.call(ctx, "export registry", http.MethodGet, "/internal/v1/registry", nil)
+	if err != nil {
+		cancel()
+		return nil, err
+	}
+	if resp.StatusCode != http.StatusOK {
+		defer cancel()
+		defer resp.Body.Close()
+		return nil, statusError(ctx, "export registry", resp)
+	}
+	return &readBody{ReadCloser: resp.Body, cancel: cancel}, nil
+}
+
+// ImportRegistry hands a registry document to tgpool, which applies it as an upsert and probes its entities.
+// It is not retried. A document that tgpool refuses is ErrInvalid.
+func (c *Client) ImportRegistry(ctx context.Context, body io.Reader) error {
+	ctx, cancel := context.WithTimeout(ctx, c.transfer)
+	defer cancel()
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodPut, c.base+"/internal/v1/registry", body)
+	if err != nil {
+		return fmt.Errorf("build import request: %w", err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	setRequestID(ctx, req)
+
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return unavailable(ctx, "import registry", cleanErr(err))
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusNoContent {
+		return statusError(ctx, "import registry", resp)
+	}
+	return nil
 }
 
 // Read opens the whole stored file at loc. Opening is retried; a failure while the body is read is not.
@@ -230,6 +319,8 @@ func statusError(ctx context.Context, op string, resp *http.Response) error {
 	switch {
 	case resp.StatusCode == http.StatusNotFound:
 		return ErrNotFound
+	case resp.StatusCode == http.StatusUnprocessableEntity || resp.StatusCode == http.StatusRequestEntityTooLarge:
+		return ErrInvalid
 	case resp.StatusCode >= 500:
 		return unavailable(ctx, op, fmt.Errorf("status %d", resp.StatusCode))
 	default:

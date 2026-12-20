@@ -36,12 +36,13 @@ type Snapshot struct {
 	Trigger    string
 	// Databases holds the names and schema versions of the dumped databases.
 	Databases json.RawMessage
-	// Parts holds the locations of every uploaded file of the snapshot.
+	// Parts holds the locations of every uploaded part, one record per part per control target.
 	Parts json.RawMessage
-	// ManifestLocation is the tgpool location of the manifest, nil until it was uploaded.
-	ManifestLocation json.RawMessage
-	Error            string
-	Purged           bool
+	// ManifestLocations holds the tgpool location of the pinned manifest of every control target
+	// that stores the snapshot; it is empty until the snapshot succeeded.
+	ManifestLocations json.RawMessage
+	Error             string
+	Purged            bool
 }
 
 // Repo is the PostgreSQL access layer.
@@ -55,12 +56,12 @@ func New(pool *pgxpool.Pool) *Repo { return &Repo{pool: pool} }
 // Ping checks the database connection.
 func (r *Repo) Ping(ctx context.Context) error { return r.pool.Ping(ctx) }
 
-const columns = `id::text, started_at, finished_at, status, trigger, databases, parts, manifest_location, error, purged`
+const columns = `id::text, started_at, finished_at, status, trigger, databases, parts, manifest_locations, error, purged`
 
 func scan(row pgx.Row) (Snapshot, error) {
 	var s Snapshot
 	err := row.Scan(&s.ID, &s.StartedAt, &s.FinishedAt, &s.Status, &s.Trigger,
-		&s.Databases, &s.Parts, &s.ManifestLocation, &s.Error, &s.Purged)
+		&s.Databases, &s.Parts, &s.ManifestLocations, &s.Error, &s.Purged)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Snapshot{}, ErrNotFound
 	}
@@ -113,12 +114,12 @@ func (r *Repo) FailRunning(ctx context.Context) (int64, error) {
 	return tag.RowsAffected(), nil
 }
 
-// MarkSucceeded records the result of a snapshot whose manifest was uploaded and pinned.
-func (r *Repo) MarkSucceeded(ctx context.Context, id string, databases, parts, manifestLocation json.RawMessage) error {
+// MarkSucceeded records the result of a snapshot that holds a pinned manifest in at least one control target.
+func (r *Repo) MarkSucceeded(ctx context.Context, id string, databases, parts, manifestLocations json.RawMessage) error {
 	tag, err := r.pool.Exec(ctx,
-		`UPDATE snapshots SET status = 'succeeded', finished_at = now(), databases = $2, parts = $3, manifest_location = $4, error = ''
+		`UPDATE snapshots SET status = 'succeeded', finished_at = now(), databases = $2, parts = $3, manifest_locations = $4, error = ''
 		 WHERE id = $1::uuid AND status = 'running'`,
-		id, []byte(databases), []byte(parts), []byte(manifestLocation))
+		id, []byte(databases), []byte(parts), []byte(manifestLocations))
 	if err != nil {
 		return fmt.Errorf("mark snapshot succeeded: %w", err)
 	}
@@ -196,15 +197,15 @@ func (r *Repo) MarkPurged(ctx context.Context, id string) error {
 	return nil
 }
 
-// UpsertRestored stores the restored snapshot as succeeded with the times and locations of its manifest.
+// UpsertRestored stores the restored snapshot as succeeded with its times and the locations of its manifests.
 func (r *Repo) UpsertRestored(ctx context.Context, s Snapshot) error {
 	_, err := r.pool.Exec(ctx,
-		`INSERT INTO snapshots (id, started_at, finished_at, status, trigger, databases, parts, manifest_location)
+		`INSERT INTO snapshots (id, started_at, finished_at, status, trigger, databases, parts, manifest_locations)
 		 VALUES ($1::uuid, $2, $3, 'succeeded', 'restore', $4, $5, $6)
 		 ON CONFLICT (id) DO UPDATE SET started_at = EXCLUDED.started_at, finished_at = EXCLUDED.finished_at,
 		   status = 'succeeded', trigger = 'restore', databases = EXCLUDED.databases, parts = EXCLUDED.parts,
-		   manifest_location = EXCLUDED.manifest_location, error = '', purged = false`,
-		s.ID, s.StartedAt, s.FinishedAt, []byte(s.Databases), []byte(s.Parts), []byte(s.ManifestLocation))
+		   manifest_locations = EXCLUDED.manifest_locations, error = '', purged = false`,
+		s.ID, s.StartedAt, s.FinishedAt, []byte(s.Databases), []byte(s.Parts), []byte(s.ManifestLocations))
 	if err != nil {
 		return fmt.Errorf("upsert restored snapshot: %w", err)
 	}

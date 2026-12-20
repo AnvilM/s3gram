@@ -35,28 +35,32 @@ func (s *Service) retain(ctx context.Context) {
 	}
 }
 
-// remove unpins and deletes the manifest of a snapshot, then deletes its parts. The manifest goes first,
-// so that a pinned manifest never refers to deleted parts.
+// remove unpins and deletes the manifest of every control target of a snapshot, then deletes all its parts.
+// The manifests go first, so that a pinned manifest never refers to deleted parts. Unpin and delete are best
+// effort in tgpool, so a target that died does not hold retention back; any other failure leaves the snapshot
+// to the next round.
 func (s *Service) remove(ctx context.Context, snap repo.Snapshot) error {
 	var parts []manifest.PartRecord
 	if err := json.Unmarshal(snap.Parts, &parts); err != nil {
 		return fmt.Errorf("decode parts: %w", err)
 	}
-	if len(snap.ManifestLocation) > 0 && string(snap.ManifestLocation) != "null" {
-		var loc tgpool.Location
-		if err := json.Unmarshal(snap.ManifestLocation, &loc); err != nil {
-			return fmt.Errorf("decode manifest location: %w", err)
+	var manifests []tgpool.Location
+	if len(snap.ManifestLocations) > 0 {
+		if err := json.Unmarshal(snap.ManifestLocations, &manifests); err != nil {
+			return fmt.Errorf("decode manifest locations: %w", err)
 		}
+	}
+	for _, loc := range manifests {
 		if err := s.tg.Unpin(ctx, loc); err != nil {
-			return fmt.Errorf("unpin manifest: %w", err)
+			return fmt.Errorf("unpin manifest in chat %d: %w", loc.ChatID, err)
 		}
 		if err := s.tg.Delete(ctx, loc); err != nil {
-			return fmt.Errorf("delete manifest: %w", err)
+			return fmt.Errorf("delete manifest in chat %d: %w", loc.ChatID, err)
 		}
 	}
 	for _, p := range parts {
 		if err := s.tg.Delete(ctx, p.Location); err != nil {
-			return fmt.Errorf("delete part %d of %s: %w", p.Index, p.Database, err)
+			return fmt.Errorf("delete part %d of %s in chat %d: %w", p.Index, p.Database, p.Location.ChatID, err)
 		}
 	}
 	return nil

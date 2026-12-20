@@ -140,13 +140,13 @@ func (p *packer) flush(ctx context.Context, batch []*packItem) {
 
 // record uploads the pack and inserts its group; a file that was uploaded but not recorded is deleted.
 func (p *packer) record(ctx context.Context, pack []byte, chunks []repo.NewChunk) error {
-	locs, err := p.svc.putFile(ctx, pack)
+	loc, err := p.svc.putFile(ctx, pack)
 	if err != nil {
 		return err
 	}
-	err = p.svc.repo.InsertGroup(ctx, repo.NewGroup{Size: int64(len(pack)), Files: fromTG(locs), Chunks: chunks})
+	err = p.svc.repo.InsertGroup(ctx, p.svc.newGroup(int64(len(pack)), loc, chunks))
 	if err != nil {
-		p.svc.dropFiles(ctx, locs)
+		p.svc.dropFile(ctx, loc)
 		return err
 	}
 	return nil

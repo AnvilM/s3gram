@@ -1,6 +1,7 @@
 package restore
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -8,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"slices"
 	"time"
 
 	"project/recovery/internal/clients/tgpool"
@@ -21,32 +23,70 @@ const (
 	attemptPause = 2 * time.Second
 )
 
-// fetchManifest reads the pinned manifest and opens it.
-func (r *restorer) fetchManifest(ctx context.Context) (manifest.Manifest, tgpool.Location, error) {
+// candidate is a snapshot that a control target holds: its opened manifest and the place of the manifest.
+type candidate struct {
+	m        manifest.Manifest
+	location tgpool.Location
+}
+
+// fetchCandidates reads the pinned manifest of every control target, opens each with the snapshot key and
+// discards the ones that cannot be read or do not open. The rest are sorted by start time, newest first, and by
+// chat id among equal start times. It fails when no candidate is left.
+func (r *restorer) fetchCandidates(ctx context.Context) ([]candidate, error) {
 	limit := sealed.StoredSize(manifest.MaxPartPlaintext)
 	var (
-		pinned tgpool.Stored
-		stored []byte
+		pinned   []tgpool.Pinned
+		failures []tgpool.PinnedFailure
 	)
-	err := retry(ctx, r.log, "read the pinned manifest", func() error {
+	err := retry(ctx, r.log, "list the pinned manifests", func() error {
 		var err error
-		if pinned, err = r.tg.Pinned(ctx); err != nil {
-			return err
-		}
-		if pinned.Size > limit {
-			return fmt.Errorf("%w: the pinned file is larger than a manifest", sealed.ErrCorrupt)
-		}
-		stored, err = r.download(ctx, pinned.Location, limit, -1)
+		pinned, failures, err = r.tg.Pinned(ctx)
 		return err
 	})
 	if err != nil {
-		return manifest.Manifest{}, tgpool.Location{}, fmt.Errorf("read the pinned manifest: %w", err)
+		return nil, fmt.Errorf("list the pinned manifests: %w", err)
+	}
+	for _, f := range failures {
+		r.log.WarnContext(ctx, "control target could not be looked up", "chat_id", f.ChatID, "bot_id", f.BotID, "reason", f.Reason)
+	}
+
+	var out []candidate
+	for _, p := range pinned {
+		c, err := r.openCandidate(ctx, p, limit)
+		if err != nil {
+			r.log.WarnContext(ctx, "pinned manifest discarded", "chat_id", p.ChatID, "err", err)
+			continue
+		}
+		out = append(out, c)
+	}
+	if len(out) == 0 {
+		return nil, fmt.Errorf("no control target holds a manifest that opens (%d pinned, %d targets failed)", len(pinned), len(failures))
+	}
+	slices.SortStableFunc(out, func(a, b candidate) int {
+		return cmp.Or(b.m.StartedAt.Compare(a.m.StartedAt), cmp.Compare(a.location.ChatID, b.location.ChatID))
+	})
+	return out, nil
+}
+
+// openCandidate downloads and opens the manifest pinned in one control target.
+func (r *restorer) openCandidate(ctx context.Context, p tgpool.Pinned, limit int64) (candidate, error) {
+	if p.Size > limit {
+		return candidate{}, fmt.Errorf("%w: the pinned file is larger than a manifest", sealed.ErrCorrupt)
+	}
+	var stored []byte
+	err := retry(ctx, r.log, fmt.Sprintf("read the pinned manifest of chat %d", p.ChatID), func() error {
+		var err error
+		stored, err = r.download(ctx, p.Location, limit, -1)
+		return err
+	})
+	if err != nil {
+		return candidate{}, fmt.Errorf("read the pinned manifest: %w", err)
 	}
 	m, err := manifest.Open(r.key, stored)
 	if err != nil {
-		return manifest.Manifest{}, tgpool.Location{}, err
+		return candidate{}, err
 	}
-	return m, pinned.Location, nil
+	return candidate{m: m, location: p.Location}, nil
 }
 
 // fetchPart reads one part of a dump and verifies its size and its SHA-256 against the manifest.

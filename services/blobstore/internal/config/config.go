@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"regexp"
 	"strings"
 	"time"
 
@@ -19,7 +20,13 @@ const (
 	hardMaxStoredFileBytes = 19999999
 	minChunkSize           = 1 << 20
 	maxChunkSize           = 19 << 20
+
+	// controlPool is the reserved pool of recovery snapshots; no copy slot may use it.
+	controlPool = "control"
 )
+
+// poolNameRE is the form of a pool name: the role of the chats of the pool.
+var poolNameRE = regexp.MustCompile(`^[a-z][a-z0-9_]{0,31}$`)
 
 // Config is the blobstore configuration.
 type Config struct {
@@ -42,8 +49,17 @@ type Config struct {
 	// MaxStoredFileBytes is the largest stored file.
 	MaxStoredFileBytes  int64
 	MaxConcurrentWrites int
-	// Replicas is the number of copies of every stored file, at least 1.
-	Replicas int
+	// CopyPools names the pool of each copy slot of a stored file, in order; the first is the pool of the first copy.
+	CopyPools []string
+	// RepairGrace is the wait before the copies of a bot or chat that became unreadable are replaced.
+	RepairGrace time.Duration
+	// ReplicateInterval is the poll interval of the replicator; ReplicateConcurrency is the number of groups it repairs at the same time.
+	ReplicateInterval    time.Duration
+	ReplicateConcurrency int
+	// ReplicateBytesPerSecond throttles the resend path of the replicator.
+	ReplicateBytesPerSecond int64
+	// PoolHealthInterval is the time between fetches of the pool health from tgpool.
+	PoolHealthInterval time.Duration
 	// ScrubBytesPerSecond is the read rate of the scrub; 0 disables it. ScrubPassInterval is the time from the start of one pass to the start of the next.
 	ScrubBytesPerSecond int64
 	ScrubPassInterval   time.Duration
@@ -60,26 +76,31 @@ type Config struct {
 func Load() (Config, error) {
 	r := envcfg.New()
 	c := Config{
-		Common:              r.Common(),
-		ListenAddr:          r.String("BLOBSTORE_LISTEN_ADDR"),
-		DatabaseURL:         r.String("BLOBSTORE_DATABASE_URL"),
-		DBMaxConns:          r.Int("BLOBSTORE_DB_MAX_CONNS"),
-		RunMigrations:       r.Bool("BLOBSTORE_RUN_MIGRATIONS"),
-		ReadHeaderTimeout:   r.Duration("BLOBSTORE_READ_HEADER_TIMEOUT"),
-		TgpoolURL:           strings.TrimRight(r.String("BLOBSTORE_TGPOOL_URL"), "/"),
-		UpstreamTimeout:     r.DurationOr("BLOBSTORE_UPSTREAM_TIMEOUT", 30*time.Second),
-		TransferTimeout:     r.DurationOr("BLOBSTORE_TRANSFER_TIMEOUT", 10*time.Minute),
-		ChunkSize:           r.IntOr("BLOBSTORE_CHUNK_SIZE", 16777216),
-		MaxStoredFileBytes:  r.Int64Or("BLOBSTORE_MAX_STORED_FILE_BYTES", 19990000),
-		MaxConcurrentWrites: r.IntOr("BLOBSTORE_MAX_CONCURRENT_WRITES", 4),
-		Replicas:            r.IntOr("BLOBSTORE_REPLICAS", 1),
-		PackMaxBlobBytes:    r.IntOr("BLOBSTORE_PACK_MAX_BLOB_BYTES", 262144),
-		ScrubBytesPerSecond: r.Int64Or("BLOBSTORE_SCRUB_BYTES_PER_SECOND", 1048576),
-		ScrubPassInterval:   r.DurationOr("BLOBSTORE_SCRUB_PASS_INTERVAL", 24*time.Hour),
-		RecoveryURL:         strings.TrimRight(r.String("BLOBSTORE_RECOVERY_URL"), "/"),
-		PurgeInterval:       r.DurationOr("BLOBSTORE_PURGE_INTERVAL", time.Minute),
-		PurgeBatch:          r.IntOr("BLOBSTORE_PURGE_BATCH", 100),
+		Common:                  r.Common(),
+		ListenAddr:              r.String("BLOBSTORE_LISTEN_ADDR"),
+		DatabaseURL:             r.String("BLOBSTORE_DATABASE_URL"),
+		DBMaxConns:              r.Int("BLOBSTORE_DB_MAX_CONNS"),
+		RunMigrations:           r.Bool("BLOBSTORE_RUN_MIGRATIONS"),
+		ReadHeaderTimeout:       r.Duration("BLOBSTORE_READ_HEADER_TIMEOUT"),
+		TgpoolURL:               strings.TrimRight(r.String("BLOBSTORE_TGPOOL_URL"), "/"),
+		UpstreamTimeout:         r.DurationOr("BLOBSTORE_UPSTREAM_TIMEOUT", 30*time.Second),
+		TransferTimeout:         r.DurationOr("BLOBSTORE_TRANSFER_TIMEOUT", 10*time.Minute),
+		ChunkSize:               r.IntOr("BLOBSTORE_CHUNK_SIZE", 16777216),
+		MaxStoredFileBytes:      r.Int64Or("BLOBSTORE_MAX_STORED_FILE_BYTES", 19990000),
+		MaxConcurrentWrites:     r.IntOr("BLOBSTORE_MAX_CONCURRENT_WRITES", 4),
+		PackMaxBlobBytes:        r.IntOr("BLOBSTORE_PACK_MAX_BLOB_BYTES", 262144),
+		RepairGrace:             r.DurationOr("BLOBSTORE_REPAIR_GRACE", 10*time.Minute),
+		ReplicateInterval:       r.DurationOr("BLOBSTORE_REPLICATE_INTERVAL", 10*time.Second),
+		ReplicateConcurrency:    r.IntOr("BLOBSTORE_REPLICATE_CONCURRENCY", 2),
+		ReplicateBytesPerSecond: r.Int64Or("BLOBSTORE_REPLICATE_BYTES_PER_SECOND", 4194304),
+		PoolHealthInterval:      r.DurationOr("BLOBSTORE_POOL_HEALTH_INTERVAL", 30*time.Second),
+		ScrubBytesPerSecond:     r.Int64Or("BLOBSTORE_SCRUB_BYTES_PER_SECOND", 1048576),
+		ScrubPassInterval:       r.DurationOr("BLOBSTORE_SCRUB_PASS_INTERVAL", 24*time.Hour),
+		RecoveryURL:             strings.TrimRight(r.String("BLOBSTORE_RECOVERY_URL"), "/"),
+		PurgeInterval:           r.DurationOr("BLOBSTORE_PURGE_INTERVAL", time.Minute),
+		PurgeBatch:              r.IntOr("BLOBSTORE_PURGE_BATCH", 100),
 	}
+	copyPools := splitList(r.StringOr("BLOBSTORE_COPY_POOLS", "data"))
 	masterKey := r.String("BLOBSTORE_MASTER_KEY")
 	if err := r.Err(); err != nil {
 		return Config{}, err
@@ -113,6 +134,21 @@ func Load() (Config, error) {
 	if c.PackMaxBlobBytes < 0 || c.PackMaxBlobBytes > c.ChunkSize {
 		errs = append(errs, errors.New("BLOBSTORE_PACK_MAX_BLOB_BYTES must be between 0 and BLOBSTORE_CHUNK_SIZE"))
 	}
+	if c.RepairGrace <= 0 {
+		errs = append(errs, errors.New("BLOBSTORE_REPAIR_GRACE must be positive"))
+	}
+	if c.ReplicateInterval <= 0 {
+		errs = append(errs, errors.New("BLOBSTORE_REPLICATE_INTERVAL must be positive"))
+	}
+	if c.ReplicateConcurrency <= 0 {
+		errs = append(errs, errors.New("BLOBSTORE_REPLICATE_CONCURRENCY must be positive"))
+	}
+	if c.ReplicateBytesPerSecond <= 0 {
+		errs = append(errs, errors.New("BLOBSTORE_REPLICATE_BYTES_PER_SECOND must be positive"))
+	}
+	if c.PoolHealthInterval <= 0 {
+		errs = append(errs, errors.New("BLOBSTORE_POOL_HEALTH_INTERVAL must be positive"))
+	}
 	if c.ScrubBytesPerSecond < 0 {
 		errs = append(errs, errors.New("BLOBSTORE_SCRUB_BYTES_PER_SECOND must not be negative"))
 	}
@@ -122,9 +158,15 @@ func Load() (Config, error) {
 	if c.ScrubPassInterval <= 0 {
 		errs = append(errs, errors.New("BLOBSTORE_SCRUB_PASS_INTERVAL must be positive"))
 	}
-	if c.Replicas < 1 {
-		errs = append(errs, errors.New("BLOBSTORE_REPLICAS must be at least 1"))
+	if len(copyPools) == 0 {
+		errs = append(errs, errors.New("BLOBSTORE_COPY_POOLS must name at least one pool"))
 	}
+	for _, name := range copyPools {
+		if !poolNameRE.MatchString(name) || name == controlPool {
+			errs = append(errs, fmt.Errorf("BLOBSTORE_COPY_POOLS entry %q must be a lower-case role name other than %s", name, controlPool))
+		}
+	}
+	c.CopyPools = copyPools
 
 	// INV BLB-1: a stored file stays below the 20,000,000 bytes a bot can download.
 	if c.MaxStoredFileBytes <= 0 || c.MaxStoredFileBytes > hardMaxStoredFileBytes {
@@ -154,4 +196,15 @@ func Load() (Config, error) {
 		return Config{}, err
 	}
 	return c, nil
+}
+
+// splitList splits a comma-separated list and drops blank entries.
+func splitList(s string) []string {
+	var out []string
+	for _, part := range strings.Split(s, ",") {
+		if part = strings.TrimSpace(part); part != "" {
+			out = append(out, part)
+		}
+	}
+	return out
 }

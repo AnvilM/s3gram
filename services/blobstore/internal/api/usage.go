@@ -1,0 +1,51 @@
+package api
+
+import (
+	"net/http"
+
+	"project/blobstore/internal/platform/httpx"
+)
+
+// requireMaster refuses a request whose trusted identity header is not "master".
+func requireMaster(r *http.Request) error {
+	switch r.Header.Get("X-Owner-Id") {
+	case "":
+		return httpx.Unauthorized("authentication required")
+	case "master":
+		return nil
+	}
+	return httpx.Forbidden("forbidden")
+}
+
+// usageFile counts the ok stored files of one bot, chat and copy pool.
+type usageFile struct {
+	BotID  int64  `json:"bot_id"`
+	ChatID int64  `json:"chat_id"`
+	Pool   string `json:"pool"`
+	Files  int64  `json:"files"`
+	Bytes  int64  `json:"bytes"`
+}
+
+// usageResponse is the answer of GET /admin/v1/storage/usage. Bytes are the sizes of the file groups of the
+// counted files.
+type usageResponse struct {
+	Files               []usageFile `json:"files"`
+	BadFiles            int64       `json:"bad_files"`
+	GroupsPendingRepair int64       `json:"groups_pending_repair"`
+}
+
+func (a *handler) usage(w http.ResponseWriter, r *http.Request) error {
+	if err := requireMaster(r); err != nil {
+		return err
+	}
+	u, err := a.svc.Usage(r.Context())
+	if err != nil {
+		return err
+	}
+	out := usageResponse{Files: make([]usageFile, 0, len(u.Files)), BadFiles: u.BadFiles, GroupsPendingRepair: u.GroupsPendingRepair}
+	for _, f := range u.Files {
+		out.Files = append(out.Files, usageFile{BotID: f.BotID, ChatID: f.ChatID, Pool: f.Pool, Files: f.Files, Bytes: f.Bytes})
+	}
+	httpx.WriteJSON(w, http.StatusOK, out)
+	return nil
+}

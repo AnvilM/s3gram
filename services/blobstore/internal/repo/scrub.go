@@ -106,15 +106,15 @@ ORDER BY group_offset`, groupID)
 	return out, nil
 }
 
-// AddReplica records a new file of a group in the state ok. It reports false
-// and records nothing when no chunk refers to the group any more, because the
-// purge may have removed it meanwhile.
-func (r *Repo) AddReplica(ctx context.Context, groupID int64, l Location) (bool, error) {
+// AddReplica records a new file of a group in the state ok, stored for the
+// given copy pool. It reports false and records nothing when no chunk refers
+// to the group any more, because the purge may have removed it meanwhile.
+func (r *Repo) AddReplica(ctx context.Context, groupID int64, pool string, l Location) (bool, error) {
 	tag, err := r.pool.Exec(ctx, `
-INSERT INTO stored_files (group_id, bot_id, chat_id, message_id, file_id, file_unique_id, state)
-SELECT $1, $2, $3, $4, $5, $6, 'ok'
+INSERT INTO stored_files (group_id, bot_id, chat_id, message_id, file_id, file_unique_id, pool, state)
+SELECT $1, $2, $3, $4, $5, $6, $7, 'ok'
 WHERE EXISTS (SELECT 1 FROM chunks WHERE group_id = $1)`,
-		groupID, l.BotID, l.ChatID, l.MessageID, l.FileID, l.FileUniqueID)
+		groupID, l.BotID, l.ChatID, l.MessageID, l.FileID, l.FileUniqueID, pool)
 	if err != nil {
 		return false, fmt.Errorf("insert replica: %w", err)
 	}

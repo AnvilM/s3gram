@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -107,6 +108,9 @@ func (s *Service) readFailure(ctx context.Context, id uuid.UUID, err error) erro
 	switch {
 	case errors.As(err, &apiErr):
 		return err
+	case errors.Is(err, errNoReadableFile):
+		s.log.WarnContext(ctx, "no readable copy of a chunk", "blob_id", id)
+		return httpx.UpstreamUnavailable(http.StatusServiceUnavailable, "no readable copy of the data")
 	case errors.Is(err, sealed.ErrCorrupt), errors.Is(err, tgpool.ErrNotFound), errors.Is(err, tgpool.ErrLength):
 		s.log.ErrorContext(ctx, "blob data is corrupt", "blob_id", id, "err", err)
 		return dataCorrupted()
@@ -116,14 +120,33 @@ func (s *Service) readFailure(ctx context.Context, id uuid.UUID, err error) erro
 	}
 }
 
-// openChunk opens the plaintext of a chunk range from one of the files of its
+// errNoReadableFile means that every ok file of a chunk is behind a bot or chat that tgpool cannot use. It says
+// nothing about the files themselves.
+var errNoReadableFile = errors.New("no ok file of the chunk is readable")
+
+// readableFiles keeps the files whose bot and chat can be read from.
+func (s *Service) readableFiles(files []repo.File) []repo.File {
+	out := make([]repo.File, 0, len(files))
+	for _, f := range files {
+		if s.health.Readable(f.Location) {
+			out = append(out, f)
+		}
+	}
+	return out
+}
+
+// openChunk opens the plaintext of a chunk range from one of the readable files of its
 // group and verifies the first frame, so that a bad file is seen before a byte
 // is delivered. It starts at a rotating file; a missing file, a failed
 // verification or a failed call moves on to the next one. A file that is
 // missing or fails verification is marked bad, a failed call says nothing
-// about the file.
+// about the file. When no file is readable the answer is a failure of the
+// backend, not of the data.
 func (s *Service) openChunk(ctx context.Context, id uuid.UUID, dataKey []byte, p chunkPlan) (*sealed.FrameReader, io.Closer, repo.File, error) {
-	files := p.ref.Files
+	files := s.readableFiles(p.ref.Files)
+	if len(files) == 0 {
+		return nil, nil, repo.File{}, errNoReadableFile
+	}
 	start := int(s.rotation.Add(1) % uint64(len(files)))
 	var failure error
 	for i := range files {
@@ -153,11 +176,16 @@ func isFileFault(err error) bool {
 	return errors.Is(err, sealed.ErrCorrupt) || errors.Is(err, tgpool.ErrNotFound) || errors.Is(err, tgpool.ErrLength)
 }
 
-// markBad records that a stored file is missing or damaged; the scrub repairs the group.
+// markBad records that a stored file is missing or damaged and makes its group due for repair.
 func (s *Service) markBad(ctx context.Context, id uuid.UUID, f repo.File, cause error) {
 	s.log.ErrorContext(ctx, "stored file is bad", "blob_id", id, "file_id", f.ID, "err", cause)
-	if err := s.repo.MarkFileBad(context.WithoutCancel(ctx), f.ID); err != nil {
+	ctx = context.WithoutCancel(ctx)
+	if err := s.repo.MarkFileBad(ctx, f.ID); err != nil {
 		s.log.ErrorContext(ctx, "mark stored file bad failed", "file_id", f.ID, "err", err)
+		return
+	}
+	if err := s.repo.ScheduleRepairOfFile(ctx, f.ID, time.Now().UTC()); err != nil {
+		s.log.ErrorContext(ctx, "schedule repair failed", "file_id", f.ID, "err", err)
 	}
 }
 

@@ -99,6 +99,24 @@ server {
         proxy_pass http://recovery:8086;
     }
 
+    # ---- pool registry (tgpool admin routes) ----
+    # INV GWY-4
+    location ^~ /admin/v1/pool {
+        auth_request /_auth_master;
+        include snippets/proxy_common.conf;
+        include snippets/hdr_master.conf;
+        proxy_pass http://tgpool:8082;
+    }
+
+    # ---- storage usage (blobstore admin routes) ----
+    # INV GWY-4
+    location ^~ /admin/v1/storage {
+        auth_request /_auth_master;
+        include snippets/proxy_common.conf;
+        include snippets/hdr_master.conf;
+        proxy_pass http://blobstore:8083;
+    }
+
     # ---- everything else ----
     # INV GWY-3
     location / { return 404; }

@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"regexp"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -27,7 +28,11 @@ const MaxPartPlaintext = 19 << 20
 
 var databaseName = regexp.MustCompile(`^[a-z][a-z0-9_]{0,62}$`)
 
-// Manifest describes one snapshot. It holds no bot token and no secret.
+// RegistryName is the name of the registry stream of a snapshot; no dumped database may have it.
+const RegistryName = "registry"
+
+// Manifest describes one snapshot as stored in one control target: every location in it is in that target's chat.
+// It holds no bot token and no secret.
 type Manifest struct {
 	FormatVersion int    `json:"format_version"`
 	SnapshotID    string `json:"snapshot_id"`
@@ -35,6 +40,9 @@ type Manifest struct {
 	StartedAt time.Time  `json:"started_at"`
 	CreatedAt time.Time  `json:"created_at"`
 	Databases []Database `json:"databases"`
+	// Registry is the registry document of tgpool, sealed like a dump. It is not a database: it is not restored
+	// with pg_restore. Its name is RegistryName and its schema version is the format version of the document.
+	Registry Database `json:"registry"`
 }
 
 // Database is one dumped database, in dump order.
@@ -80,10 +88,10 @@ func (m Manifest) DatabaseRecords() []DatabaseRecord {
 	return out
 }
 
-// PartRecords returns the parts column of the snapshot row.
+// PartRecords returns the parts column of the snapshot row: the parts of every dump and of the registry stream.
 func (m Manifest) PartRecords() []PartRecord {
 	out := []PartRecord{}
-	for _, d := range m.Databases {
+	for _, d := range append(slices.Clone(m.Databases), m.Registry) {
 		for _, p := range d.Parts {
 			out = append(out, PartRecord{Database: d.Name, Index: p.Index, Location: p.Location, StoredSize: p.StoredSize})
 		}
@@ -154,9 +162,21 @@ func (m Manifest) validate(snapshot uuid.UUID) error {
 			return fmt.Errorf("database name %q is not valid or is listed twice", d.Name)
 		}
 		seen[d.Name] = true
+		if d.Name == RegistryName {
+			return fmt.Errorf("database name %q is reserved for the registry", d.Name)
+		}
 		if err := d.validate(); err != nil {
 			return fmt.Errorf("database %s: %w", d.Name, err)
 		}
+	}
+	if m.Registry.Name != RegistryName {
+		return fmt.Errorf("registry stream is named %q", m.Registry.Name)
+	}
+	if m.Registry.SchemaVersion < 1 {
+		return errors.New("registry format version is not valid")
+	}
+	if err := m.Registry.validate(); err != nil {
+		return fmt.Errorf("registry: %w", err)
 	}
 	return nil
 }

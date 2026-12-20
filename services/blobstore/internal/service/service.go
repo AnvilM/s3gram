@@ -34,8 +34,8 @@ type Options struct {
 	ChunkSize int
 	// MaxConcurrentWrites bounds the writes that run at once.
 	MaxConcurrentWrites int
-	// Replicas is the number of copies of every stored file.
-	Replicas int
+	// CopyPools names the pool of each copy slot of a stored file, in order; the first is the pool of the synchronous first copy.
+	CopyPools []string
 	// PackMaxBlobBytes is the largest blob that is packed with others into one stored file; 0 disables packing.
 	PackMaxBlobBytes int
 	// MaxStoredFileBytes is the largest stored file, which bounds a pack.
@@ -47,24 +47,26 @@ type Service struct {
 	repo      *repo.Repo
 	keys      *keys.Wrapper
 	tg        *tgpool.Client
+	health    *PoolHealth
 	chunkSize int
-	replicas  int
+	pools     []string
 	packMax   int
 	packer    *packer
 	writes    chan struct{}
-	// rotation spreads reads over the replicas of a group.
+	// rotation spreads reads over the copies of a group.
 	rotation atomic.Uint64
 	log      *slog.Logger
 }
 
 // New creates a Service.
-func New(r *repo.Repo, k *keys.Wrapper, tg *tgpool.Client, opts Options, log *slog.Logger) *Service {
+func New(r *repo.Repo, k *keys.Wrapper, tg *tgpool.Client, health *PoolHealth, opts Options, log *slog.Logger) *Service {
 	s := &Service{
 		repo:      r,
 		keys:      k,
 		tg:        tg,
+		health:    health,
 		chunkSize: opts.ChunkSize,
-		replicas:  opts.Replicas,
+		pools:     opts.CopyPools,
 		packMax:   opts.PackMaxBlobBytes,
 		writes:    make(chan struct{}, opts.MaxConcurrentWrites),
 		log:       log,
@@ -209,23 +211,19 @@ func (s *Service) storeChunk(ctx context.Context, id uuid.UUID, dataKey []byte, 
 		return fmt.Errorf("seal chunk %d: %w", index, err)
 	}
 	sum := sha256.Sum256(file)
-	locs, err := s.putFile(ctx, file)
+	loc, err := s.putFile(ctx, file)
 	if err != nil {
 		return fmt.Errorf("chunk %d: %w", index, err)
 	}
-	err = s.repo.InsertGroup(ctx, repo.NewGroup{
-		Size:  int64(len(file)),
-		Files: fromTG(locs),
-		Chunks: []repo.NewChunk{{
-			BlobID:           id,
-			Index:            index,
-			PlaintextSize:    len(plaintext),
-			StoredSize:       len(file),
-			CiphertextSHA256: sum[:],
-		}},
-	})
+	err = s.repo.InsertGroup(ctx, s.newGroup(int64(len(file)), loc, []repo.NewChunk{{
+		BlobID:           id,
+		Index:            index,
+		PlaintextSize:    len(plaintext),
+		StoredSize:       len(file),
+		CiphertextSHA256: sum[:],
+	}}))
 	if err != nil {
-		s.dropFiles(ctx, locs)
+		s.dropFile(ctx, loc)
 		return fmt.Errorf("record chunk %d: %w", index, err)
 	}
 	return nil

@@ -1,11 +1,7 @@
-// Package pool selects the (bot, chat) pair of an upload and enforces the
-// Telegram send limits in memory.
+// Package pool enforces the Telegram send limits in memory.
 package pool
 
 import (
-	"context"
-	"errors"
-	"slices"
 	"sync"
 	"time"
 
@@ -18,8 +14,8 @@ type Limits struct {
 	BotInterval time.Duration
 	// ChatInterval is the minimum spacing between two sends into one chat.
 	ChatInterval time.Duration
-	// ChatPerMinute is the number of sends into one chat in any sliding minute.
-	ChatPerMinute int
+	// PairPerMinute is the number of sends through one (bot, chat) pair in any sliding minute.
+	PairPerMinute int
 }
 
 type botState struct {
@@ -29,97 +25,48 @@ type botState struct {
 
 type chatState struct {
 	lastSend time.Time
-	window   []time.Time
 }
 
-// Pool rotates over the (bot, chat) pairs of the data chats.
+type pairState struct {
+	window []time.Time
+}
+
+// Pool is the in-memory limiter of the send limits. It knows nothing of the
+// registry: it keeps the state of every bot, chat and pair it was asked about,
+// so its state survives a rebuild of the registry.
 type Pool struct {
 	mu     sync.Mutex
 	limits Limits
-	pairs  []driver.Pair
-	next   int
 	bots   map[int64]*botState
 	chats  map[int64]*chatState
+	pairs  map[driver.Pair]*pairState
 }
 
-// New builds a pool over every combination of the bots and the data chats.
-func New(botIDs, chatIDs []int64, limits Limits) *Pool {
-	p := &Pool{
+// New creates a Pool with the given limits.
+func New(limits Limits) *Pool {
+	return &Pool{
 		limits: limits,
 		bots:   make(map[int64]*botState),
 		chats:  make(map[int64]*chatState),
-	}
-	for _, c := range chatIDs {
-		for _, b := range botIDs {
-			p.pairs = append(p.pairs, driver.Pair{BotID: b, ChatID: c})
-		}
-	}
-	return p
-}
-
-// Acquire reserves a send slot on the first pair, in rotation order, that is
-// not excluded and whose limits allow a send now; otherwise it waits for the
-// earliest slot. When every pair is excluded the excluded ones are used.
-func (p *Pool) Acquire(ctx context.Context, exclude []driver.Pair) (driver.Pair, error) {
-	n := len(p.pairs)
-	if n == 0 {
-		return driver.Pair{}, errors.New("no send targets configured")
-	}
-	allowed := make([]bool, n)
-	found := false
-	for i, pr := range p.pairs {
-		allowed[i] = !slices.Contains(exclude, pr)
-		found = found || allowed[i]
-	}
-	if !found {
-		for i := range allowed {
-			allowed[i] = true
-		}
-	}
-	for {
-		p.mu.Lock()
-		now := time.Now()
-		wait := time.Duration(-1)
-		for i := 0; i < n; i++ {
-			idx := (p.next + i) % n
-			if !allowed[idx] {
-				continue
-			}
-			pr := p.pairs[idx]
-			at := p.availableLocked(pr, now)
-			if !at.After(now) {
-				p.reserveLocked(pr, now)
-				p.next = (idx + 1) % n
-				p.mu.Unlock()
-				return pr, nil
-			}
-			if d := at.Sub(now); wait < 0 || d < wait {
-				wait = d
-			}
-		}
-		p.mu.Unlock()
-		if err := driver.Sleep(ctx, wait); err != nil {
-			return driver.Pair{}, err
-		}
+		pairs:  make(map[driver.Pair]*pairState),
 	}
 }
 
-// AcquireFixed reserves a send slot on one given pair, waiting for its limits.
-func (p *Pool) AcquireFixed(ctx context.Context, pr driver.Pair) (driver.Pair, error) {
-	for {
-		p.mu.Lock()
-		now := time.Now()
-		at := p.availableLocked(pr, now)
-		if !at.After(now) {
-			p.reserveLocked(pr, now)
-			p.mu.Unlock()
-			return pr, nil
-		}
-		p.mu.Unlock()
-		if err := driver.Sleep(ctx, at.Sub(now)); err != nil {
-			return driver.Pair{}, err
-		}
-	}
+// Available returns the earliest time a send through pair is allowed.
+func (p *Pool) Available(pair driver.Pair, now time.Time) time.Time {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.availableLocked(pair, now)
+}
+
+// Reserve records a send through pair at now.
+func (p *Pool) Reserve(pair driver.Pair, now time.Time) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.botLocked(pair.BotID).lastSend = now
+	p.chatLocked(pair.ChatID).lastSend = now
+	pr := p.pairLocked(pair)
+	pr.window = append(pr.window, now)
 }
 
 // Block stops all sends of a bot for d, for example after a 429 answer.
@@ -132,11 +79,12 @@ func (p *Pool) Block(botID int64, d time.Duration) {
 	}
 }
 
-// availableLocked returns the earliest time a send on pr is allowed.
-func (p *Pool) availableLocked(pr driver.Pair, now time.Time) time.Time {
-	// INV TGP-5: the bot spacing, the chat spacing, the per-minute window and a 429 block all gate a send.
-	b := p.botLocked(pr.BotID)
-	c := p.chatLocked(pr.ChatID)
+// availableLocked returns the earliest time a send through pair is allowed.
+func (p *Pool) availableLocked(pair driver.Pair, now time.Time) time.Time {
+	// INV TGP-5: the bot spacing, the chat spacing, the per-pair window per minute and a 429 block all gate a send.
+	b := p.botLocked(pair.BotID)
+	c := p.chatLocked(pair.ChatID)
+	pr := p.pairLocked(pair)
 	at := b.blockedUntil
 	if t := b.lastSend.Add(p.limits.BotInterval); t.After(at) {
 		at = t
@@ -146,24 +94,16 @@ func (p *Pool) availableLocked(pr driver.Pair, now time.Time) time.Time {
 	}
 	cut := now.Add(-time.Minute)
 	drop := 0
-	for drop < len(c.window) && !c.window[drop].After(cut) {
+	for drop < len(pr.window) && !pr.window[drop].After(cut) {
 		drop++
 	}
-	c.window = c.window[drop:]
-	if k := p.limits.ChatPerMinute; k > 0 && len(c.window) >= k {
-		if t := c.window[len(c.window)-k].Add(time.Minute); t.After(at) {
+	pr.window = pr.window[drop:]
+	if k := p.limits.PairPerMinute; k > 0 && len(pr.window) >= k {
+		if t := pr.window[len(pr.window)-k].Add(time.Minute); t.After(at) {
 			at = t
 		}
 	}
 	return at
-}
-
-func (p *Pool) reserveLocked(pr driver.Pair, now time.Time) {
-	b := p.botLocked(pr.BotID)
-	c := p.chatLocked(pr.ChatID)
-	b.lastSend = now
-	c.lastSend = now
-	c.window = append(c.window, now)
 }
 
 func (p *Pool) botLocked(id int64) *botState {
@@ -182,4 +122,13 @@ func (p *Pool) chatLocked(id int64) *chatState {
 		p.chats[id] = c
 	}
 	return c
+}
+
+func (p *Pool) pairLocked(pair driver.Pair) *pairState {
+	s, ok := p.pairs[pair]
+	if !ok {
+		s = &pairState{}
+		p.pairs[pair] = s
+	}
+	return s
 }

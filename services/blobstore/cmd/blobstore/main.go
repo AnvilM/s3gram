@@ -63,13 +63,15 @@ func run() error {
 
 	tg := tgpool.New(cfg.TgpoolURL, cfg.UpstreamTimeout, cfg.TransferTimeout)
 	store := repo.New(pool)
-	svc := service.New(store, wrapper, tg, service.Options{
+	poolHealth := service.NewPoolHealth(store, tg, cfg.RepairGrace, logger)
+	svc := service.New(store, wrapper, tg, poolHealth, service.Options{
 		ChunkSize:           cfg.ChunkSize,
 		MaxConcurrentWrites: cfg.MaxConcurrentWrites,
-		Replicas:            cfg.Replicas,
+		CopyPools:           cfg.CopyPools,
 		PackMaxBlobBytes:    cfg.PackMaxBlobBytes,
 		MaxStoredFileBytes:  cfg.MaxStoredFileBytes,
 	}, logger)
+	replicator := service.NewReplicator(store, tg, poolHealth, cfg.CopyPools, cfg.ReplicateInterval, cfg.ReplicateConcurrency, cfg.ReplicateBytesPerSecond, logger)
 	purger := service.NewPurger(store, tg, recovery.New(cfg.RecoveryURL, cfg.UpstreamTimeout), cfg.PurgeBatch, logger)
 
 	handler := httpx.Chain(api.New(svc),
@@ -82,15 +84,23 @@ func run() error {
 	// The workers outlive the HTTP server: a write that is still running at shutdown may wait for the packer.
 	workerCtx, stopWorkers := context.WithCancel(context.Background())
 	var workers sync.WaitGroup
-	workers.Add(2)
+	workers.Add(4)
 	if cfg.ScrubBytesPerSecond > 0 {
-		scrubber := service.NewScrubber(store, tg, cfg.Replicas, cfg.ScrubBytesPerSecond, cfg.ScrubPassInterval, logger)
+		scrubber := service.NewScrubber(store, tg, poolHealth, cfg.ScrubBytesPerSecond, cfg.ScrubPassInterval, logger)
 		workers.Add(1)
 		go func() {
 			defer workers.Done()
 			scrubber.Run(workerCtx)
 		}()
 	}
+	go func() {
+		defer workers.Done()
+		poolHealth.Run(workerCtx, cfg.PoolHealthInterval)
+	}()
+	go func() {
+		defer workers.Done()
+		replicator.Run(workerCtx)
+	}()
 	go func() {
 		defer workers.Done()
 		purger.Run(workerCtx, cfg.PurgeInterval)

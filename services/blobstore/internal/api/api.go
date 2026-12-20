@@ -29,6 +29,7 @@ func New(svc *service.Service) http.Handler {
 	mux.HandleFunc("PUT /internal/v1/blobs/{id}", httpx.Handle(a.putBlob))
 	mux.HandleFunc("GET /internal/v1/blobs/{id}", httpx.Handle(a.getBlob))
 	mux.HandleFunc("DELETE /internal/v1/blobs/{id}", httpx.Handle(a.deleteBlob))
+	mux.HandleFunc("GET /admin/v1/storage/usage", httpx.Handle(a.usage))
 	mux.Handle("/", httpx.NotFoundHandler())
 	return mux
 }

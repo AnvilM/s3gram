@@ -33,7 +33,7 @@ type Settings struct {
 	Databases []string
 }
 
-// Service takes snapshots of the databases and keeps them in the control chat.
+// Service takes snapshots of the databases and keeps them in every control chat.
 type Service struct {
 	repo   *repo.Repo
 	tg     *tgpool.Client

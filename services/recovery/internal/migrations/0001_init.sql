@@ -2,19 +2,20 @@
 -- One row per snapshot attempt. started_at is read from the database clock before the first dump begins;
 -- the purge gate of blobstore compares deletion times with the started_at of the newest succeeded row.
 CREATE TABLE snapshots (
-    id                uuid PRIMARY KEY,
-    started_at        timestamptz NOT NULL,
-    finished_at       timestamptz,
-    status            text NOT NULL CHECK (status IN ('running', 'succeeded', 'failed')),
-    trigger           text NOT NULL CHECK (trigger IN ('schedule', 'manual', 'shutdown', 'restore')),
+    id                 uuid PRIMARY KEY,
+    started_at         timestamptz NOT NULL,
+    finished_at        timestamptz,
+    status             text NOT NULL CHECK (status IN ('running', 'succeeded', 'failed')),
+    trigger            text NOT NULL CHECK (trigger IN ('schedule', 'manual', 'shutdown', 'restore')),
     -- Names and schema versions of the dumped databases.
-    databases         jsonb NOT NULL DEFAULT '[]',
-    -- Locations and sizes of the uploaded parts, for retention.
-    parts             jsonb NOT NULL DEFAULT '[]',
-    manifest_location jsonb,
-    error             text NOT NULL DEFAULT '',
+    databases          jsonb NOT NULL DEFAULT '[]',
+    -- Locations and sizes of the uploaded parts of every control target, for retention.
+    parts              jsonb NOT NULL DEFAULT '[]',
+    -- One location per control target that holds a pinned manifest of the snapshot.
+    manifest_locations jsonb NOT NULL DEFAULT '[]',
+    error              text NOT NULL DEFAULT '',
     -- Set when retention removed the snapshot from Telegram.
-    purged            boolean NOT NULL DEFAULT false
+    purged             boolean NOT NULL DEFAULT false
 );
 
 -- At most one snapshot runs at a time.

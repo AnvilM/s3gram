@@ -23,6 +23,8 @@ type apiError struct {
 	Code        int
 	Description string
 	RetryAfter  int
+	// Unparsable marks an answer that is not a Bot API envelope, for example a page of a proxy.
+	Unparsable bool
 }
 
 func (e *apiError) Error() string {
@@ -51,6 +53,22 @@ type message struct {
 		ID int64 `json:"id"`
 	} `json:"chat"`
 	Document *document `json:"document"`
+}
+
+// botIdentity is the answer of getMe.
+type botIdentity struct {
+	ID       int64  `json:"id"`
+	Username string `json:"username"`
+}
+
+// chatMember is the answer of getChatMember. The right fields are present only for an administrator;
+// an absent field is nil, which is not the same as false.
+type chatMember struct {
+	Status            string `json:"status"`
+	CanPostMessages   *bool  `json:"can_post_messages"`
+	CanDeleteMessages *bool  `json:"can_delete_messages"`
+	CanPinMessages    *bool  `json:"can_pin_messages"`
+	CanEditMessages   *bool  `json:"can_edit_messages"`
 }
 
 type fileInfo struct {
@@ -114,6 +132,40 @@ func (b *botAPI) callJSON(ctx context.Context, token, method string, params, out
 	return decodeEnvelope(resp, out)
 }
 
+// getMe asks who owns the token.
+func (b *botAPI) getMe(ctx context.Context, token string) (botIdentity, error) {
+	var me botIdentity
+	if err := b.callJSON(ctx, token, "getMe", struct{}{}, &me); err != nil {
+		return botIdentity{}, err
+	}
+	return me, nil
+}
+
+// getChatMember asks for the membership of the user in the chat.
+func (b *botAPI) getChatMember(ctx context.Context, token string, chatID, userID int64) (chatMember, error) {
+	var m chatMember
+	params := map[string]int64{"chat_id": chatID, "user_id": userID}
+	if err := b.callJSON(ctx, token, "getChatMember", params, &m); err != nil {
+		return chatMember{}, err
+	}
+	return m, nil
+}
+
+// forwardMessage forwards a message into chatID without a notification and returns the new message.
+func (b *botAPI) forwardMessage(ctx context.Context, token string, chatID, fromChatID, messageID int64) (message, error) {
+	var msg message
+	params := map[string]any{
+		"chat_id":              chatID,
+		"from_chat_id":         fromChatID,
+		"message_id":           messageID,
+		"disable_notification": true,
+	}
+	if err := b.callJSON(ctx, token, "forwardMessage", params, &msg); err != nil {
+		return message{}, err
+	}
+	return msg, nil
+}
+
 func decodeEnvelope(resp *http.Response, out any) error {
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if err != nil {
@@ -121,7 +173,7 @@ func decodeEnvelope(resp *http.Response, out any) error {
 	}
 	var env envelope
 	if err := json.Unmarshal(raw, &env); err != nil {
-		return &apiError{Code: resp.StatusCode, Description: "unexpected response"}
+		return &apiError{Code: resp.StatusCode, Description: "unexpected response", Unparsable: true}
 	}
 	if !env.OK {
 		code := env.ErrorCode

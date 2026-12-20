@@ -21,7 +21,7 @@ It has two servers: the main one (admin routes, JSON errors) and the S3 endpoint
 
 ## Interfaces
 - Routes: `default.conf.template`, one `location` per route group. Trusted header: `snippets/hdr_*.conf` (caller kinds: [../../docs/shared.md](../../docs/shared.md#authentication-and-identity-headers)).
-- The main server publishes the access key admin routes of `iam` and the snapshot admin routes of `recovery` for the `master` caller kind.
+- The main server publishes the admin routes of `iam` (access keys), `recovery` (snapshots), `tgpool` (pool registry) and `blobstore` (storage usage) for the `master` caller kind.
 - The S3 endpoint is a second `server` block on its own port: every request is verified by `iam` and proxied to `s3` ([docs/auth-flow.md](docs/auth-flow.md#s3-subrequest), [docs/routing-rules.md](docs/routing-rules.md#s3-server)).
 - Errors made by nginx on the main server have no `details` field, unlike the shared envelope; on the S3 endpoint they are S3 XML (GWY-5); errors of services pass through as they are ([docs/routing-rules.md](docs/routing-rules.md#error-mapping)).
 - `/healthz` answers `200` only for requests from the container's loopback (container healthcheck) and `404` from outside; it checks no upstream.
@@ -32,13 +32,13 @@ It has two servers: the main one (admin routes, JSON errors) and the S3 endpoint
 
 ## Dependencies
 - Calls: `iam`, for the auth subrequests of the master and S3 caller kinds.
-- Routes to: `iam` and `recovery` (admin routes) and `s3` (S3 endpoint). Each upstream is one address; there is no balancing.
+- Routes to: `iam`, `recovery`, `tgpool` and `blobstore` (admin routes) and `s3` (S3 endpoint). Each upstream is one address; there is no balancing.
 - Called by: external clients.
 
 ## Invariants
 - GWY-1: every proxied location overwrites the trusted header `X-Owner-Id` through one `hdr_*.conf`; a client value never reaches a service.
 - GWY-3: deny by default: `/internal/*` and every path without a `location` are `404`.
-- GWY-4: the caller kinds are verified separately and are never accepted for each other; `X-Owner-Id` comes only from the location's kind, never from the client.
+- GWY-4: every admin prefix (`/admin/v1/access-keys`, `/admin/v1/recovery`, `/admin/v1/pool`, `/admin/v1/storage`) passes only after `iam` verified the master token; the caller kinds are never accepted for each other, and `X-Owner-Id` comes only from the location's kind, never from the client.
 - GWY-5: the S3 server answers nginx-made errors in S3 XML only (BD-0004).
 - GWY-6: the S3 location passes only after `auth_request` to `iam` succeeded; an upstream failure of `iam` is `500`, never a pass.
 

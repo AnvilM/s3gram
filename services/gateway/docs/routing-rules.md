@@ -10,6 +10,7 @@ How `default.conf.template` behaves where nginx rules are not obvious. The route
 - Longer prefixes win over shorter ones.
 - An exact location matches only that path; a deeper path falls through to the next matching location, or to `404`.
 - A location proxies the path unchanged, including the query string, unless it has an explicit `rewrite`.
+- The admin prefixes are `^~` locations: each publishes every path below its prefix and nothing else, so a service route outside its admin prefix is never reachable from outside (GWY-3, GWY-4).
 
 ## Body limits and streaming
 - The server default is `1m`; locations override it. The values are in the file.

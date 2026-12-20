@@ -29,6 +29,7 @@ services:
   tgpool:
     build: { context: ./services/tgpool, dockerfile: Dockerfile.dev }
     env_file: [./env/dev/tgpool.env]
+    depends_on: { postgres: { condition: service_healthy } }
     volumes: ["./services/tgpool:/app", "go_mod_cache:/go/pkg/mod", "go_build_cache:/root/.cache/go-build", "tgpool_data:/data"]
     healthcheck:
       test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8082/healthz >/dev/null"]
@@ -84,7 +85,7 @@ services:
   gateway:
     build: { context: ./services/gateway, dockerfile: Dockerfile.dev }
     env_file: [./env/dev/gateway.env]
-    depends_on: { iam: { condition: service_healthy }, s3: { condition: service_healthy }, recovery: { condition: service_healthy } }
+    depends_on: { iam: { condition: service_healthy }, s3: { condition: service_healthy }, recovery: { condition: service_healthy }, tgpool: { condition: service_healthy }, blobstore: { condition: service_healthy } }
     ports: ["${GATEWAY_HOST_PORT}:8080", "${GATEWAY_S3_HOST_PORT}:8090"]
     volumes:
       - ./services/gateway/default.conf.template:/etc/nginx/templates/default.conf.template:ro

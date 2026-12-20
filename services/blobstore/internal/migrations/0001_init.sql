@@ -13,10 +13,12 @@ CREATE INDEX blobs_state_deleted_at_idx ON blobs (state, deleted_at);
 
 -- A group is one stored file and its replicas: identical bytes.
 CREATE TABLE file_groups (
-    id         bigserial PRIMARY KEY,
-    size       bigint NOT NULL,
-    created_at timestamptz NOT NULL DEFAULT now()
+    id            bigserial PRIMARY KEY,
+    size          bigint NOT NULL,
+    repair_due_at timestamptz,
+    created_at    timestamptz NOT NULL DEFAULT now()
 );
+CREATE INDEX file_groups_repair_due_idx ON file_groups (repair_due_at) WHERE repair_due_at IS NOT NULL;
 
 CREATE TABLE stored_files (
     id             bigserial PRIMARY KEY,
@@ -26,10 +28,13 @@ CREATE TABLE stored_files (
     message_id     bigint NOT NULL,
     file_id        text NOT NULL,
     file_unique_id text NOT NULL,
+    pool           text NOT NULL,
     state          text NOT NULL CHECK (state IN ('ok', 'bad')),
     created_at     timestamptz NOT NULL DEFAULT now()
 );
 CREATE INDEX stored_files_group_id_idx ON stored_files (group_id);
+CREATE INDEX stored_files_bot_id_idx ON stored_files (bot_id);
+CREATE INDEX stored_files_chat_id_idx ON stored_files (chat_id);
 
 -- A chunk is the byte range [group_offset, group_offset + stored_size) of every file of its group.
 CREATE TABLE chunks (
