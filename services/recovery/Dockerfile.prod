@@ -1,0 +1,23 @@
+# Prod image. Build context = this directory (services/recovery): docker build -f Dockerfile.prod .
+FROM golang:1.25-alpine AS build
+ENV GOTOOLCHAIN=local \
+    CGO_ENABLED=0 \
+    GOOS=linux
+WORKDIR /src
+# Dependencies first (cached layer). go.sum is committed, so no go mod tidy is needed.
+COPY go.mod go.sum ./
+RUN go mod download && go mod verify
+COPY . .
+RUN go build -trimpath -ldflags="-s -w" -o /out/recovery ./cmd/recovery
+
+FROM alpine:3.21
+# pg_dump and pg_restore need the PostgreSQL client programs, so this image is not distroless.
+RUN apk add --no-cache postgresql17-client \
+    && addgroup -g 65532 nonroot \
+    && adduser -D -H -u 65532 -G nonroot nonroot \
+    && mkdir -p /data/work \
+    && chown -R 65532:65532 /data
+COPY --from=build /out/recovery /app/recovery
+USER 65532:65532
+EXPOSE 8086
+ENTRYPOINT ["/app/recovery"]

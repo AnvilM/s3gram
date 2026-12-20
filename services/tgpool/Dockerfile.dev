@@ -1,0 +1,18 @@
+# Dev image: hot reload via air. Build context = this directory (services/tgpool).
+# The source tree is bind-mounted over /app by docker-compose.dev.yml.
+FROM golang:1.25-alpine
+# goindex=0: the module index cache is keyed by dir listing (names, sizes, mtimes) and
+# every service is mounted at /app with one shared GOCACHE, so files of equal size and
+# mtime in different services (platform/health/health.go) collide and a service gets
+# the imports of another one.
+ENV GOTOOLCHAIN=local \
+    GODEBUG=goindex=0 \
+    CGO_ENABLED=0
+RUN apk add --no-cache git wget
+# Pinned: air@latest may require a newer Go than the base image.
+RUN go install github.com/air-verse/air@v1.67.0
+WORKDIR /app
+COPY go.mod go.sum ./
+RUN go mod download
+EXPOSE 8082
+CMD ["air", "-c", ".air.toml"]
