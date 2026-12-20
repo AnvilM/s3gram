@@ -30,7 +30,7 @@ It is not deployed for its own sake. To create a service, follow `Creating a ser
 ## Failure behavior
 - Database unavailable at start -> the service does not start.
 - Database unavailable later -> `/healthz` answers `503`.
-- `APP_ENV=prod` with `CHANGE_ME` in a secret variable -> the service does not start.
+- `CHANGE_ME` in a secret variable -> the service does not start.
 
 ## Code map
 - `cmd/template/main.go`: wiring, migrations at startup, the `healthcheck` argument.

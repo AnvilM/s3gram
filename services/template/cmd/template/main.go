@@ -60,6 +60,6 @@ func run() error {
 	)
 	srv := httpx.NewServer(cfg.ListenAddr, handler, cfg.ReadHeaderTimeout)
 
-	logger.Info("template starting", "addr", cfg.ListenAddr, "env", cfg.AppEnv)
+	logger.Info("template starting", "addr", cfg.ListenAddr)
 	return httpx.Run(ctx, logger, srv)
 }

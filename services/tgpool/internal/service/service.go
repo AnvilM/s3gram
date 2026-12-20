@@ -1,0 +1,190 @@
+// Package service holds the rules of tgpool: spooling and size limits, location
+// validation, error mapping and best-effort deletion.
+package service
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"os"
+
+	"project/tgpool/internal/driver"
+	"project/tgpool/internal/platform/httpx"
+)
+
+// Service stores and serves files through a driver.
+type Service struct {
+	drv          driver.Driver
+	tmpDir       string
+	maxFileBytes int64
+	log          *slog.Logger
+}
+
+// New creates a Service. Uploads are spooled in tmpDir.
+func New(drv driver.Driver, tmpDir string, maxFileBytes int64, log *slog.Logger) *Service {
+	return &Service{drv: drv, tmpDir: tmpDir, maxFileBytes: maxFileBytes, log: log}
+}
+
+// Stored is a stored file: where it is and how big it is.
+type Stored struct {
+	Location driver.Location
+	Size     int64
+}
+
+// Put stores one file. exclude lists (bot, chat) pairs to avoid.
+func (s *Service) Put(ctx context.Context, body io.Reader, contentLength int64, exclude []driver.Pair) (Stored, error) {
+	return s.put(ctx, body, contentLength, func(ctx context.Context, path string, size int64) (driver.Location, error) {
+		return s.drv.Put(ctx, path, size, exclude)
+	})
+}
+
+// PutControl stores one file in the control chat without pinning it.
+func (s *Service) PutControl(ctx context.Context, body io.Reader, contentLength int64) (Stored, error) {
+	return s.put(ctx, body, contentLength, s.drv.PutControl)
+}
+
+func (s *Service) put(ctx context.Context, body io.Reader, contentLength int64, store func(context.Context, string, int64) (driver.Location, error)) (Stored, error) {
+	path, size, err := s.spool(body, contentLength)
+	if err != nil {
+		return Stored{}, err
+	}
+	defer os.Remove(path)
+	loc, err := store(ctx, path, size)
+	if err != nil {
+		return Stored{}, s.mapErr("put", err)
+	}
+	return Stored{Location: loc, Size: size}, nil
+}
+
+// spool copies the body into a temp file while counting its bytes.
+func (s *Service) spool(body io.Reader, contentLength int64) (string, int64, error) {
+	// INV TGP-2: a file above the limit is refused before anything is sent anywhere.
+	if contentLength > s.maxFileBytes {
+		return "", 0, httpx.PayloadTooLarge("file is larger than the stored file limit")
+	}
+	f, err := os.CreateTemp(s.tmpDir, "put-*")
+	if err != nil {
+		return "", 0, fmt.Errorf("create spool file: %w", err)
+	}
+	path := f.Name()
+	n, err := io.Copy(f, io.LimitReader(body, s.maxFileBytes+1))
+	if cerr := f.Close(); err == nil && cerr != nil {
+		err = cerr
+	}
+	if err != nil {
+		_ = os.Remove(path)
+		return "", 0, fmt.Errorf("spool body: %w", err)
+	}
+	if n > s.maxFileBytes {
+		_ = os.Remove(path)
+		return "", 0, httpx.PayloadTooLarge("file is larger than the stored file limit")
+	}
+	if n == 0 {
+		_ = os.Remove(path)
+		return "", 0, httpx.ValidationFailed(httpx.Problem{Field: "body", Problem: "body is empty"})
+	}
+	return path, n, nil
+}
+
+// primedBody is a body whose first byte was already read.
+type primedBody struct {
+	io.Reader
+	closer io.Closer
+}
+
+func (p *primedBody) Close() error { return p.closer.Close() }
+
+// Read returns length bytes of a file from offset; a negative length means up
+// to the end. The first byte is read before returning, so a failure before it
+// is an ordinary error and a failure after it can only abort the response.
+func (s *Service) Read(ctx context.Context, loc driver.Location, offset, length int64) (driver.Stream, error) {
+	if err := validateLocation(loc); err != nil {
+		return driver.Stream{}, err
+	}
+	stream, err := s.drv.Read(ctx, loc, offset, length)
+	if err != nil {
+		return driver.Stream{}, s.mapErr("read", err)
+	}
+	first := make([]byte, 1)
+	if _, err := io.ReadFull(stream.Body, first); err != nil {
+		_ = stream.Body.Close()
+		if ctx.Err() != nil {
+			return driver.Stream{}, ctx.Err()
+		}
+		return driver.Stream{}, s.mapErr("read", fmt.Errorf("%w: first byte: %v", driver.ErrUnavailable, err))
+	}
+	body := &primedBody{Reader: io.MultiReader(bytes.NewReader(first), stream.Body), closer: stream.Body}
+	return driver.Stream{Body: body, Length: stream.Length}, nil
+}
+
+// Delete removes a file. A failure is logged and never returned.
+func (s *Service) Delete(ctx context.Context, loc driver.Location) error {
+	if err := validateLocation(loc); err != nil {
+		return err
+	}
+	// INV TGP-4: deletion is best effort and never fails the caller because of the storage.
+	if err := s.drv.Delete(ctx, loc); err != nil {
+		s.log.Warn("delete failed", "err", err)
+	}
+	return nil
+}
+
+// Pin marks a control file as the pinned one.
+func (s *Service) Pin(ctx context.Context, loc driver.Location) error {
+	if err := validateLocation(loc); err != nil {
+		return err
+	}
+	if err := s.drv.Pin(ctx, loc); err != nil {
+		return s.mapErr("pin", err)
+	}
+	return nil
+}
+
+// Unpin clears the pin when it names loc.
+func (s *Service) Unpin(ctx context.Context, loc driver.Location) error {
+	if err := validateLocation(loc); err != nil {
+		return err
+	}
+	if err := s.drv.Unpin(ctx, loc); err != nil {
+		return s.mapErr("unpin", err)
+	}
+	return nil
+}
+
+// Pinned returns the most recently pinned control file.
+func (s *Service) Pinned(ctx context.Context) (Stored, error) {
+	loc, size, err := s.drv.Pinned(ctx)
+	if err != nil {
+		return Stored{}, s.mapErr("pinned", err)
+	}
+	return Stored{Location: loc, Size: size}, nil
+}
+
+// Health reports whether the driver can work.
+func (s *Service) Health(ctx context.Context) error { return s.drv.Health(ctx) }
+
+func validateLocation(loc driver.Location) error {
+	var problems httpx.Problems
+	if loc.FileID == "" {
+		problems.Add("location.file_id", "required")
+	}
+	return problems.Err()
+}
+
+// mapErr turns a driver error into an API error.
+func (s *Service) mapErr(op string, err error) error {
+	switch {
+	case errors.Is(err, driver.ErrNotFound):
+		return httpx.NotFound("file not found")
+	case errors.Is(err, driver.ErrOutOfRange):
+		return httpx.ValidationFailed(httpx.Problem{Field: "offset", Problem: "offset is at or after the end of the file"})
+	case errors.Is(err, driver.ErrUnavailable):
+		s.log.Error("storage unavailable", "op", op, "err", err)
+		return httpx.UpstreamUnavailable(http.StatusServiceUnavailable, "storage unavailable")
+	}
+	return fmt.Errorf("%s: %w", op, err)
+}

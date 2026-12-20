@@ -1,0 +1,63 @@
+package service
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+
+	"project/recovery/internal/clients/tgpool"
+	"project/recovery/internal/manifest"
+	"project/recovery/internal/repo"
+)
+
+// retain removes the snapshots beyond the configured count from Telegram. Its failures are
+// logged and never fail a snapshot; a snapshot that could not be removed is tried again at the next round.
+func (s *Service) retain(ctx context.Context) {
+	bg, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupTimeout)
+	defer cancel()
+
+	// INV RCV-7: Keep is at least 1, so the newest succeeded snapshot is never selected, and a failure here never fails a snapshot.
+	expired, err := s.repo.Expired(bg, s.set.Keep)
+	if err != nil {
+		s.log.WarnContext(ctx, "list expired snapshots", "err", err)
+		return
+	}
+	for _, snap := range expired {
+		if err := s.remove(bg, snap); err != nil {
+			s.log.WarnContext(ctx, "remove expired snapshot", "snapshot", snap.ID, "err", err)
+			continue
+		}
+		if err := s.repo.MarkPurged(bg, snap.ID); err != nil {
+			s.log.WarnContext(ctx, "record purged snapshot", "snapshot", snap.ID, "err", err)
+			continue
+		}
+		s.log.InfoContext(ctx, "snapshot removed from Telegram", "snapshot", snap.ID)
+	}
+}
+
+// remove unpins and deletes the manifest of a snapshot, then deletes its parts. The manifest goes first,
+// so that a pinned manifest never refers to deleted parts.
+func (s *Service) remove(ctx context.Context, snap repo.Snapshot) error {
+	var parts []manifest.PartRecord
+	if err := json.Unmarshal(snap.Parts, &parts); err != nil {
+		return fmt.Errorf("decode parts: %w", err)
+	}
+	if len(snap.ManifestLocation) > 0 && string(snap.ManifestLocation) != "null" {
+		var loc tgpool.Location
+		if err := json.Unmarshal(snap.ManifestLocation, &loc); err != nil {
+			return fmt.Errorf("decode manifest location: %w", err)
+		}
+		if err := s.tg.Unpin(ctx, loc); err != nil {
+			return fmt.Errorf("unpin manifest: %w", err)
+		}
+		if err := s.tg.Delete(ctx, loc); err != nil {
+			return fmt.Errorf("delete manifest: %w", err)
+		}
+	}
+	for _, p := range parts {
+		if err := s.tg.Delete(ctx, p.Location); err != nil {
+			return fmt.Errorf("delete part %d of %s: %w", p.Index, p.Database, err)
+		}
+	}
+	return nil
+}

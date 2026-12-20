@@ -39,9 +39,9 @@ func Load() (Config, error) {
 	if c.DBMaxConns <= 0 {
 		errs = append(errs, errors.New("TEMPLATE_DB_MAX_CONNS must be positive"))
 	}
-	// In prod a secret must not be left as the CHANGE_ME placeholder of env/prod.example.
+	// A secret must not be left as the CHANGE_ME placeholder of an env example.
 	// Add every secret variable of a service to this check.
-	if c.IsProd() && strings.Contains(c.DatabaseURL, "CHANGE_ME") {
+	if strings.Contains(c.DatabaseURL, "CHANGE_ME") {
 		errs = append(errs, errors.New("TEMPLATE_DATABASE_URL contains CHANGE_ME"))
 	}
 	if err := errors.Join(errs...); err != nil {

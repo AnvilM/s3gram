@@ -97,18 +97,13 @@ func (r *Reader) DurationOr(key string, def time.Duration) time.Duration {
 
 // Common holds the variables shared by all services.
 type Common struct {
-	AppEnv    string
 	LogLevel  string
 	LogFormat string
 }
 
-// IsProd reports whether APP_ENV is "prod".
-func (c Common) IsProd() bool { return c.AppEnv == "prod" }
-
-// Common reads APP_ENV, LOG_LEVEL and LOG_FORMAT.
+// Common reads LOG_LEVEL and LOG_FORMAT.
 func (r *Reader) Common() Common {
 	c := Common{
-		AppEnv:    r.String("APP_ENV"),
 		LogLevel:  r.String("LOG_LEVEL"),
 		LogFormat: strings.ToLower(r.String("LOG_FORMAT")),
 	}

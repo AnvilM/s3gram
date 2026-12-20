@@ -1,0 +1,73 @@
+package service
+
+import (
+	"context"
+	"errors"
+
+	"project/s3/internal/repo"
+	"project/s3/internal/s3err"
+)
+
+// noSuchBucket is the NoSuchBucket error.
+func noSuchBucket() *s3err.Error {
+	return s3err.New(s3err.NoSuchBucket, "The specified bucket does not exist.")
+}
+
+// CreateBucket creates a bucket. An existing name is BucketAlreadyOwnedByYou.
+func (s *Service) CreateBucket(ctx context.Context, name string) error {
+	if err := validateBucketName(name); err != nil {
+		return err
+	}
+	if _, err := s.repo.CreateBucket(ctx, name); err != nil {
+		if errors.Is(err, repo.ErrBucketExists) {
+			return s3err.New(s3err.BucketAlreadyOwnedByYou, "Your previous request to create the named bucket succeeded and you already own it.")
+		}
+		return err
+	}
+	return nil
+}
+
+// DeleteBucket removes an empty bucket.
+func (s *Service) DeleteBucket(ctx context.Context, name string) error {
+	err := s.repo.InTx(ctx, func(tx *repo.Tx) error {
+		b, err := tx.LockBucket(ctx, name, true)
+		if err != nil {
+			return err
+		}
+		has, err := tx.BucketHasObjects(ctx, b.ID)
+		if err != nil {
+			return err
+		}
+		if has {
+			return repo.ErrBucketNotEmpty
+		}
+		return tx.DeleteBucket(ctx, b.ID)
+	})
+	switch {
+	case errors.Is(err, repo.ErrBucketNotFound):
+		return noSuchBucket()
+	case errors.Is(err, repo.ErrBucketNotEmpty):
+		return s3err.New(s3err.BucketNotEmpty, "The bucket you tried to delete is not empty.")
+	}
+	return err
+}
+
+// HeadBucket checks that a bucket exists.
+func (s *Service) HeadBucket(ctx context.Context, name string) error {
+	_, err := s.bucket(ctx, name)
+	return err
+}
+
+// Buckets lists every bucket ordered by name.
+func (s *Service) Buckets(ctx context.Context) ([]repo.Bucket, error) {
+	return s.repo.Buckets(ctx)
+}
+
+// bucket returns a bucket row or the NoSuchBucket error.
+func (s *Service) bucket(ctx context.Context, name string) (repo.Bucket, error) {
+	b, err := s.repo.Bucket(ctx, name)
+	if errors.Is(err, repo.ErrBucketNotFound) {
+		return repo.Bucket{}, noSuchBucket()
+	}
+	return b, err
+}

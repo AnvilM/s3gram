@@ -1,0 +1,286 @@
+package service
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+
+	"github.com/google/uuid"
+
+	"project/blobstore/internal/clients/tgpool"
+	"project/blobstore/internal/platform/httpx"
+	"project/blobstore/internal/repo"
+	"project/blobstore/internal/sealed"
+)
+
+// Stream is the answer of Read: Length bytes that follow from Body.
+type Stream struct {
+	Body   io.ReadCloser
+	Length int64
+}
+
+// Read returns length bytes of the blob starting at offset; a negative length
+// means up to the end and a length beyond the end is clamped. The first frame is
+// verified before Read returns, so a corrupt blob is reported before any byte.
+func (s *Service) Read(ctx context.Context, id uuid.UUID, offset, length int64) (Stream, error) {
+	blob, err := s.repo.Blob(ctx, id)
+	if errors.Is(err, repo.ErrNotFound) {
+		return Stream{}, httpx.NotFound("blob not found")
+	}
+	if err != nil {
+		return Stream{}, err
+	}
+	if blob.State != repo.StateStored {
+		return Stream{}, httpx.NotFound("blob not found")
+	}
+	if offset >= blob.Size {
+		return Stream{}, httpx.ValidationFailed(httpx.Problem{Field: "offset", Problem: "is at or after the end of the blob"})
+	}
+	if length < 0 || length > blob.Size-offset {
+		length = blob.Size - offset
+	}
+	refs, err := s.repo.ChunksInRange(ctx, id, offset, offset+length)
+	if err != nil {
+		return Stream{}, err
+	}
+	plans, err := planChunks(refs, offset, length)
+	if err != nil {
+		return Stream{}, s.readFailure(ctx, id, err)
+	}
+	dataKey, err := s.keys.Unwrap(id, blob.WrappedKey)
+	if err != nil {
+		return Stream{}, s.readFailure(ctx, id, fmt.Errorf("%w: %v", sealed.ErrCorrupt, err))
+	}
+	br := &blobReader{svc: s, ctx: ctx, id: id, key: dataKey, plans: plans}
+	if err := br.openNext(); err != nil {
+		br.Close()
+		return Stream{}, s.readFailure(ctx, id, err)
+	}
+	return Stream{Body: br, Length: length}, nil
+}
+
+// chunkPlan is one chunk of a read with the plaintext range taken from it.
+type chunkPlan struct {
+	ref    repo.ChunkRef
+	offset int64
+	length int64
+}
+
+// planChunks checks that refs cover [offset, offset+length) without a gap and
+// cuts the range per chunk.
+func planChunks(refs []repo.ChunkRef, offset, length int64) ([]chunkPlan, error) {
+	end := offset + length
+	plans := make([]chunkPlan, 0, len(refs))
+	var covered int64
+	for i, r := range refs {
+		if int64(r.StoredSize) != sealed.StoredSize(int64(r.PlaintextSize)) {
+			return nil, fmt.Errorf("%w: chunk %d has an inconsistent size", sealed.ErrCorrupt, r.Index)
+		}
+		if (i == 0 && r.Start > offset) || (i > 0 && r.Start != covered) {
+			return nil, fmt.Errorf("%w: chunk before %d is missing", sealed.ErrCorrupt, r.Index)
+		}
+		covered = r.Start + int64(r.PlaintextSize)
+		lo := max(offset, r.Start) - r.Start
+		hi := min(end, covered) - r.Start
+		plans = append(plans, chunkPlan{ref: r, offset: lo, length: hi - lo})
+	}
+	if len(plans) == 0 || covered < end {
+		return nil, fmt.Errorf("%w: chunks do not cover the range", sealed.ErrCorrupt)
+	}
+	return plans, nil
+}
+
+// dataCorrupted is 502 data_corrupted: stored bytes are missing or fail verification.
+func dataCorrupted() *httpx.APIError {
+	return &httpx.APIError{
+		Status:  http.StatusBadGateway,
+		Code:    "data_corrupted",
+		Message: "stored data is missing or failed verification",
+	}
+}
+
+// readFailure maps an error that happened before the first byte to the answer.
+func (s *Service) readFailure(ctx context.Context, id uuid.UUID, err error) error {
+	var apiErr *httpx.APIError
+	switch {
+	case errors.As(err, &apiErr):
+		return err
+	case errors.Is(err, sealed.ErrCorrupt), errors.Is(err, tgpool.ErrNotFound), errors.Is(err, tgpool.ErrLength):
+		s.log.ErrorContext(ctx, "blob data is corrupt", "blob_id", id, "err", err)
+		return dataCorrupted()
+	default:
+		s.log.WarnContext(ctx, "blob read failed", "blob_id", id, "err", err)
+		return httpx.UpstreamUnavailable(http.StatusServiceUnavailable, "storage backend unavailable")
+	}
+}
+
+// openChunk opens the plaintext of a chunk range from one of the files of its
+// group and verifies the first frame, so that a bad file is seen before a byte
+// is delivered. It starts at a rotating file; a missing file, a failed
+// verification or a failed call moves on to the next one. A file that is
+// missing or fails verification is marked bad, a failed call says nothing
+// about the file.
+func (s *Service) openChunk(ctx context.Context, id uuid.UUID, dataKey []byte, p chunkPlan) (*sealed.FrameReader, io.Closer, repo.File, error) {
+	files := p.ref.Files
+	start := int(s.rotation.Add(1) % uint64(len(files)))
+	var failure error
+	for i := range files {
+		f := files[(start+i)%len(files)]
+		fr, body, err := s.openChunkFile(ctx, id, dataKey, p, f.Location)
+		if err == nil {
+			return fr, body, f, nil
+		}
+		if ctx.Err() != nil {
+			return nil, nil, repo.File{}, err
+		}
+		if isFileFault(err) {
+			s.markBad(ctx, id, f, err)
+			if failure == nil {
+				failure = err
+			}
+			continue
+		}
+		s.log.WarnContext(ctx, "read of a stored file failed, trying another replica", "blob_id", id, "chunk", p.ref.Index, "err", err)
+		failure = err
+	}
+	return nil, nil, repo.File{}, failure
+}
+
+// isFileFault reports whether err proves that a stored file is missing or damaged.
+func isFileFault(err error) bool {
+	return errors.Is(err, sealed.ErrCorrupt) || errors.Is(err, tgpool.ErrNotFound) || errors.Is(err, tgpool.ErrLength)
+}
+
+// markBad records that a stored file is missing or damaged; the scrub repairs the group.
+func (s *Service) markBad(ctx context.Context, id uuid.UUID, f repo.File, cause error) {
+	s.log.ErrorContext(ctx, "stored file is bad", "blob_id", id, "file_id", f.ID, "err", cause)
+	if err := s.repo.MarkFileBad(context.WithoutCancel(ctx), f.ID); err != nil {
+		s.log.ErrorContext(ctx, "mark stored file bad failed", "file_id", f.ID, "err", err)
+	}
+}
+
+// openChunkFile fetches only the stored bytes of one file that the range needs
+// and returns the reader of its plaintext, with the body to close. The first
+// frame is already verified.
+func (s *Service) openChunkFile(ctx context.Context, id uuid.UUID, dataKey []byte, p chunkPlan, at repo.Location) (*sealed.FrameReader, io.Closer, error) {
+	ref := p.ref
+	plaintextSize := int64(ref.PlaintextSize)
+	plan, err := sealed.PlanRange(plaintextSize, p.offset, p.length)
+	if err != nil {
+		return nil, nil, fmt.Errorf("%w: %v", sealed.ErrCorrupt, err)
+	}
+	loc := toTG(at)
+
+	var header [sealed.HeaderSize]byte
+	var body io.ReadCloser
+	if plan.FirstFrame == 0 {
+		// The frames follow the header: one read gets both.
+		body, err = s.tg.ReadRange(ctx, loc, ref.GroupOffset, plan.StoredEnd)
+		if err != nil {
+			return nil, nil, err
+		}
+		if err := readHeader(body, header[:]); err != nil {
+			body.Close()
+			return nil, nil, err
+		}
+	} else {
+		hb, err := s.tg.ReadRange(ctx, loc, ref.GroupOffset, sealed.HeaderSize)
+		if err != nil {
+			return nil, nil, err
+		}
+		err = readHeader(hb, header[:])
+		hb.Close()
+		if err != nil {
+			return nil, nil, err
+		}
+		body, err = s.tg.ReadRange(ctx, loc, ref.GroupOffset+plan.StoredStart, plan.StoredEnd-plan.StoredStart)
+		if err != nil {
+			return nil, nil, err
+		}
+	}
+	fr, err := sealed.NewFrameReader(dataKey, header[:], id, uint32(ref.Index), plaintextSize, plan, body)
+	if err == nil {
+		err = fr.Prime()
+	}
+	if err != nil {
+		body.Close()
+		return nil, nil, err
+	}
+	return fr, body, nil
+}
+
+// readHeader reads the chunk file header; a short header is corruption.
+func readHeader(r io.Reader, header []byte) error {
+	if _, err := io.ReadFull(r, header); err != nil {
+		if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+			return fmt.Errorf("%w: short header", sealed.ErrCorrupt)
+		}
+		return fmt.Errorf("read header: %w", err)
+	}
+	return nil
+}
+
+// blobReader streams the plaintext of consecutive chunks, opening each lazily.
+type blobReader struct {
+	svc     *Service
+	ctx     context.Context
+	id      uuid.UUID
+	key     []byte
+	plans   []chunkPlan
+	next    int
+	cur     *sealed.FrameReader
+	curFile repo.File
+	body    io.Closer
+}
+
+// openNext opens the next chunk; its first frame is verified.
+func (b *blobReader) openNext() error {
+	fr, body, file, err := b.svc.openChunk(b.ctx, b.id, b.key, b.plans[b.next])
+	if err != nil {
+		return err
+	}
+	b.next++
+	b.cur, b.curFile, b.body = fr, file, body
+	return nil
+}
+
+func (b *blobReader) Read(p []byte) (int, error) {
+	for {
+		if b.cur == nil {
+			if b.next >= len(b.plans) {
+				return 0, io.EOF
+			}
+			if err := b.openNext(); err != nil {
+				return 0, err
+			}
+		}
+		n, err := b.cur.Read(p)
+		if err == io.EOF {
+			b.closeCurrent()
+			if n > 0 {
+				return n, nil
+			}
+			continue
+		}
+		if err != nil && isFileFault(err) && b.ctx.Err() == nil {
+			// Bytes of this chunk are already delivered, so another replica cannot take over.
+			b.svc.markBad(b.ctx, b.id, b.curFile, err)
+		}
+		return n, err
+	}
+}
+
+// Close releases the open chunk.
+func (b *blobReader) Close() error {
+	b.closeCurrent()
+	return nil
+}
+
+func (b *blobReader) closeCurrent() {
+	if b.body != nil {
+		_ = b.body.Close()
+	}
+	b.body, b.cur = nil, nil
+}

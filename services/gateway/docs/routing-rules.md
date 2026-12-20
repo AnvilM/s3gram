@@ -13,8 +13,8 @@ How `default.conf.template` behaves where nginx rules are not obvious. The route
 
 ## Body limits and streaming
 - The server default is `1m`; locations override it. The values are in the file.
-- Upload locations (the S3 entry point) use `client_max_body_size 0` and `proxy_request_buffering off`; the body is streamed to the service, which enforces its own size limit.
-- Locations that serve large files use `proxy_buffering off`, so downloads and `Range` requests stream. `Range`, `ETag` and `If-None-Match` are not touched.
+- The S3 server sets `client_max_body_size 0`, `proxy_request_buffering off` and `proxy_buffering off` for the whole server; the body is streamed to the service, which enforces its own size limit, and downloads and `Range` requests stream. `Range`, `ETag` and `If-None-Match` are not touched.
+- The `/_auth_*` locations set `client_max_body_size 0` too ([auth-flow.md](auth-flow.md#rules-that-keep-the-flow-safe)).
 - `GATEWAY_PROXY_TIMEOUT` is both `proxy_read_timeout` and `proxy_send_timeout`; it is large because uploads and downloads of big files run through the gateway.
 
 ## Method limits
@@ -23,11 +23,22 @@ How `default.conf.template` behaves where nginx rules are not obvious. The route
 - A preflight (`OPTIONS` with `Origin` and `Access-Control-Request-Method`) is answered `204` by a server-level `if` before location matching, so it works for any path and never reaches authentication.
 - `Access-Control-Allow-Origin` is the request's `Origin` only when it matches `GATEWAY_CORS_ALLOWED_ORIGINS_REGEX`, otherwise empty.
 
+## S3 server
+- It listens on its own port, so S3 paths never collide with the routes of the main server.
+- It has one proxied location, `/`, plus the internal `/_auth_s3`; every path is passed to `s3` unchanged, with its query, after `iam` allowed it.
+- It sends no CORS headers and has no body limit and no buffering.
+- It uses the same proxy timeout as the main server.
+
 ## Error mapping
 - `error_page` rewrites only what nginx itself produces: the result of an auth subrequest, body limit, method limit, rate limit, unknown path and upstream connection failure. Responses that a service sends are not intercepted: no `proxy_intercept_errors`.
-- `502`, `503` and `504` made by nginx all become `502 upstream_unavailable`, so a timeout is `502`, not `504`.
-- `limit_req_status 429` and `error_page 429` give `429 rate_limited`.
-- Gateway error bodies have no `details`, unlike the shared envelope ([../../../docs/shared.md](../../../docs/shared.md#error-envelope)).
+- On the main server, `502`, `503` and `504` made by nginx all become `502 upstream_unavailable`, so a timeout is `502`, not `504`.
+- On the main server, `limit_req_status 429` and `error_page 429` give `429 rate_limited`.
+- Gateway error bodies on the main server have no `details`, unlike the shared envelope ([../../../docs/shared.md](../../../docs/shared.md#error-envelope)).
+- The S3 server answers what nginx produces in S3 XML only, with `Code`, `Message` and `RequestId` (BD-0004, GWY-5).
+- On the S3 server, `401` from `iam` is `403 SignatureDoesNotMatch` and `403` is `403 AccessDenied`.
+- On the S3 server, `429` is `503 SlowDown`, `500` is `500 InternalError`, and `502`, `503`, `504` are `503 ServiceUnavailable`.
+- The `RequestId` of an XML error is the `X-Request-Id` of the request.
+- Answers of `s3` itself, including its `403`, `500` and `503`, pass through unchanged.
 
 ## Access log
 - `/healthz` is not logged.

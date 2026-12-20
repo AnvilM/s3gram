@@ -1,3 +1,4 @@
+# Run with: docker compose --env-file env/dev/compose.env -f docker-compose.dev.yml up. env/dev/ is a copy of env/dev.example/.
 name: project-dev
 
 services:
@@ -25,10 +26,66 @@ services:
       timeout: 3s
       retries: 30
 
+  tgpool:
+    build: { context: ./services/tgpool, dockerfile: Dockerfile.dev }
+    env_file: [./env/dev/tgpool.env]
+    volumes: ["./services/tgpool:/app", "go_mod_cache:/go/pkg/mod", "go_build_cache:/root/.cache/go-build", "tgpool_data:/data"]
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8082/healthz >/dev/null"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+
+  blobstore:
+    build: { context: ./services/blobstore, dockerfile: Dockerfile.dev }
+    env_file: [./env/dev/blobstore.env]
+    depends_on: { postgres: { condition: service_healthy }, tgpool: { condition: service_healthy }, recovery: { condition: service_healthy } }
+    volumes: ["./services/blobstore:/app", "go_mod_cache:/go/pkg/mod", "go_build_cache:/root/.cache/go-build"]
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8083/healthz >/dev/null"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+
+  s3:
+    build: { context: ./services/s3, dockerfile: Dockerfile.dev }
+    env_file: [./env/dev/s3.env]
+    depends_on: { postgres: { condition: service_healthy }, blobstore: { condition: service_healthy } }
+    volumes: ["./services/s3:/app", "go_mod_cache:/go/pkg/mod", "go_build_cache:/root/.cache/go-build"]
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8084/healthz >/dev/null"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+
+  recovery:
+    build: { context: ./services/recovery, dockerfile: Dockerfile.dev }
+    env_file: [./env/dev/recovery.env]
+    depends_on: { postgres: { condition: service_healthy }, tgpool: { condition: service_healthy } }
+    stop_grace_period: 6m
+    volumes: ["./services/recovery:/app", "go_mod_cache:/go/pkg/mod", "go_build_cache:/root/.cache/go-build", "recovery_data:/data"]
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8086/healthz >/dev/null"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+
+  iam:
+    build: { context: ./services/iam, dockerfile: Dockerfile.dev }
+    env_file: [./env/dev/iam.env]
+    depends_on: { postgres: { condition: service_healthy } }
+    volumes: ["./services/iam:/app", "go_mod_cache:/go/pkg/mod", "go_build_cache:/root/.cache/go-build"]
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8085/healthz >/dev/null"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+
   gateway:
     build: { context: ./services/gateway, dockerfile: Dockerfile.dev }
     env_file: [./env/dev/gateway.env]
-    ports: ["${GATEWAY_HOST_PORT}:8080"]
+    depends_on: { iam: { condition: service_healthy }, s3: { condition: service_healthy }, recovery: { condition: service_healthy } }
+    ports: ["${GATEWAY_HOST_PORT}:8080", "${GATEWAY_S3_HOST_PORT}:8090"]
     volumes:
       - ./services/gateway/default.conf.template:/etc/nginx/templates/default.conf.template:ro
       - ./services/gateway/snippets:/etc/nginx/snippets:ro
@@ -40,5 +97,7 @@ services:
 
 volumes:
   pg_data:
+  tgpool_data:
+  recovery_data:
   go_mod_cache:
   go_build_cache:

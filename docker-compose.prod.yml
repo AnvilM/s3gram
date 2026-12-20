@@ -1,3 +1,4 @@
+# Run with: docker compose --env-file env/prod/compose.env -f docker-compose.prod.yml up. env/prod/ is a copy of env/prod.example/.
 name: project-prod
 
 services:
@@ -25,11 +26,69 @@ services:
       timeout: 3s
       retries: 20
 
+  tgpool:
+    build: { context: ./services/tgpool, dockerfile: Dockerfile.prod }
+    restart: unless-stopped
+    env_file: [./env/prod/tgpool.env]
+    volumes: ["tgpool_data:/data"]
+    healthcheck:
+      test: ["CMD", "/app/tgpool", "healthcheck"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  blobstore:
+    build: { context: ./services/blobstore, dockerfile: Dockerfile.prod }
+    restart: unless-stopped
+    env_file: [./env/prod/blobstore.env]
+    depends_on: { postgres: { condition: service_healthy }, tgpool: { condition: service_healthy }, recovery: { condition: service_healthy } }
+    healthcheck:
+      test: ["CMD", "/app/blobstore", "healthcheck"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  s3:
+    build: { context: ./services/s3, dockerfile: Dockerfile.prod }
+    restart: unless-stopped
+    env_file: [./env/prod/s3.env]
+    depends_on: { postgres: { condition: service_healthy }, blobstore: { condition: service_healthy } }
+    healthcheck:
+      test: ["CMD", "/app/s3", "healthcheck"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  recovery:
+    build: { context: ./services/recovery, dockerfile: Dockerfile.prod }
+    restart: unless-stopped
+    env_file: [./env/prod/recovery.env]
+    depends_on: { postgres: { condition: service_healthy }, tgpool: { condition: service_healthy } }
+    stop_grace_period: 6m
+    volumes: ["recovery_data:/data"]
+    healthcheck:
+      test: ["CMD", "/app/recovery", "healthcheck"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  iam:
+    build: { context: ./services/iam, dockerfile: Dockerfile.prod }
+    restart: unless-stopped
+    env_file: [./env/prod/iam.env]
+    depends_on: { postgres: { condition: service_healthy } }
+    healthcheck:
+      test: ["CMD", "/app/iam", "healthcheck"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
   gateway:
     build: { context: ./services/gateway, dockerfile: Dockerfile.prod }
     restart: unless-stopped
     env_file: [./env/prod/gateway.env]
-    ports: ["${GATEWAY_HOST_PORT}:8080"]
+    depends_on: { iam: { condition: service_healthy }, s3: { condition: service_healthy }, recovery: { condition: service_healthy } }
+    ports: ["${GATEWAY_HOST_PORT}:8080", "${GATEWAY_S3_HOST_PORT}:8090"]
     healthcheck:
       test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8080/healthz >/dev/null"]
       interval: 5s
@@ -38,3 +97,5 @@ services:
 
 volumes:
   pg_data:
+  tgpool_data:
+  recovery_data:
