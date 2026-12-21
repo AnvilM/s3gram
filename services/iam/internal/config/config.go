@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"project/iam/internal/platform/envcfg"
+	"project/iam/internal/platform/stats"
 )
 
 const (
@@ -39,6 +40,9 @@ type Config struct {
 	// RootAccessKeyID and RootSecretAccessKey are the credentials of the root access key created at first start.
 	RootAccessKeyID     string
 	RootSecretAccessKey string
+
+	// Stats configures the flushing and the retention of the counters.
+	Stats stats.Options
 }
 
 // Load reads IAM_* and common variables and validates them.
@@ -59,6 +63,7 @@ func Load() (Config, error) {
 		MasterToken:         r.String("IAM_MASTER_TOKEN"),
 		RootAccessKeyID:     r.String("IAM_ROOT_ACCESS_KEY_ID"),
 		RootSecretAccessKey: r.String("IAM_ROOT_SECRET_ACCESS_KEY"),
+		Stats:               stats.LoadOptions(r, "IAM"),
 	}
 	if err := r.Err(); err != nil {
 		return Config{}, err
@@ -92,6 +97,10 @@ func Load() (Config, error) {
 	if len(c.RootSecretAccessKey) != secretLength || strings.ContainsAny(c.RootSecretAccessKey, " \t\r\n") {
 		errs = append(errs, errors.New("IAM_ROOT_SECRET_ACCESS_KEY must be 40 characters without whitespace"))
 	}
+	if err := c.Stats.Validate("IAM"); err != nil {
+		errs = append(errs, err)
+	}
+
 	// A secret must not be left as the CHANGE_ME placeholder of an env example.
 	for name, v := range map[string]string{
 		"IAM_DATABASE_URL":           c.DatabaseURL,

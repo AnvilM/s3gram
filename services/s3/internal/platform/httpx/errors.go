@@ -101,22 +101,6 @@ func ValidationFailed(problems ...Problem) *APIError {
 	}
 }
 
-// ValidationFailedDetails is 422 validation_failed with caller-built details
-// (for example a list of {index, field, problem}).
-func ValidationFailedDetails(details any) *APIError {
-	return &APIError{
-		Status:  http.StatusUnprocessableEntity,
-		Code:    "validation_failed",
-		Message: "validation failed",
-		Details: details,
-	}
-}
-
-// NotFoundDetails is 404 not_found with details.
-func NotFoundDetails(message string, details any) *APIError {
-	return &APIError{Status: http.StatusNotFound, Code: "not_found", Message: message, Details: details}
-}
-
 // Internal is 500 internal.
 func Internal() *APIError {
 	return &APIError{Status: http.StatusInternalServerError, Code: "internal", Message: "internal error"}

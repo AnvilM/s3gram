@@ -19,6 +19,8 @@ import (
 	"project/tgpool/internal/platform/events"
 	"project/tgpool/internal/platform/health"
 	"project/tgpool/internal/platform/httpx"
+	"project/tgpool/internal/platform/snapshot"
+	"project/tgpool/internal/platform/stats"
 	"project/tgpool/internal/platform/wake"
 	"project/tgpool/internal/pool"
 	"project/tgpool/internal/registry"
@@ -67,6 +69,19 @@ func run() error {
 		return fmt.Errorf("database: %w", err)
 	}
 	defer dbPool.Close()
+
+	// The recorder writes what is left after the servers and workers have stopped, before the pool closes.
+	recorder := stats.NewRecorder(dbPool, cfg.Stats, logger, service.TGStats, service.LocalStats)
+	statsCtx, stopStats := context.WithCancel(context.Background())
+	statsDone := make(chan struct{})
+	go func() {
+		defer close(statsDone)
+		recorder.Run(statsCtx)
+	}()
+	defer func() {
+		stopStats()
+		<-statsDone
+	}()
 	store := repo.New(dbPool)
 
 	t := cfg.Telegram
@@ -80,13 +95,13 @@ func run() error {
 	}))
 	writer := service.NewWriter(store, reg, sealer)
 	health := service.NewHealth(writer, logger)
-	drv, err := newDriver(cfg, reg, health, logger)
+	drv, err := newDriver(cfg, reg, health, service.NewTraffic(recorder), logger)
 	if err != nil {
 		return fmt.Errorf("telegram driver: %w", err)
 	}
 
 	checker := linkcheck.New(reg, drv, health, logger)
-	admin := service.NewAdmin(writer, drv, checker, logger)
+	ctl := service.NewControl(writer, drv, checker, logger)
 	rdb, err := events.Open(cfg.RedisURL)
 	if err != nil {
 		return fmt.Errorf("redis: %w", err)
@@ -96,13 +111,15 @@ func run() error {
 	writer.OnRebuild(deleter.Unpark)
 	relay := events.NewRelay(rdb, store.EventSource(), writer.Gate, wake.New(rdb, "tgpool:wake:relay", logger), logger)
 	writer.OnWrite(relay.Signal)
-	if err := admin.Reload(ctx); err != nil {
+	if err := ctl.Reload(ctx); err != nil {
 		return fmt.Errorf("load registry: %w", err)
 	}
 
 	svc := service.New(drv, store, deleter, cfg.TmpDir(), cfg.MaxFileBytes, logger)
 
-	handler := httpx.Chain(api.New(svc, admin),
+	statistics := service.NewStats(store, reg, drv, recorder)
+	snapshots := snapshot.NewWorker(dbPool, cfg.Stats, logger, service.SnapshotMetrics, statistics.Sample)
+	handler := httpx.Chain(api.New(svc, ctl, statistics),
 		httpx.RequestID,
 		httpx.Logging(logger),
 		httpx.Recover(logger),
@@ -112,7 +129,7 @@ func run() error {
 	view := reg.Load()
 	logger.Info("tgpool starting", "addr", cfg.ListenAddr, "bots", len(view.Bots()), "chats", len(view.Chats()), "links", len(view.Links()))
 
-	// The worker stops with the server and is awaited before the database pool closes.
+	// The workers stop with the server and are awaited before the database pool closes.
 	workerCtx, stopWorker := context.WithCancel(ctx)
 	workerDone := make(chan struct{})
 	go func() {
@@ -124,14 +141,20 @@ func run() error {
 		defer close(relayDone)
 		relay.Run(workerCtx)
 	}()
+	snapshotsDone := make(chan struct{})
+	go func() {
+		defer close(snapshotsDone)
+		snapshots.Run(workerCtx)
+	}()
 	err = httpx.Run(ctx, logger, srv)
 	stopWorker()
 	<-workerDone
 	<-relayDone
+	<-snapshotsDone
 	return err
 }
 
-func newDriver(cfg config.Config, reg *registry.Registry, health telegram.HealthSink, logger *slog.Logger) (*telegram.Driver, error) {
+func newDriver(cfg config.Config, reg *registry.Registry, health telegram.HealthSink, observer telegram.Observer, logger *slog.Logger) (*telegram.Driver, error) {
 	t := cfg.Telegram
 	return telegram.New(telegram.Config{
 		APIBase:         t.APIBase,
@@ -142,5 +165,6 @@ func newDriver(cfg config.Config, reg *registry.Registry, health telegram.Health
 		CacheMaxBytes:   cfg.CacheMaxBytes,
 		CacheDir:        cfg.CacheDir(),
 		TmpDir:          cfg.TmpDir(),
+		Observer:        observer,
 	}, reg, health, logger)
 }

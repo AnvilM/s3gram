@@ -9,12 +9,12 @@ import (
 	"project/iam/internal/service"
 )
 
-// maxAdminBody bounds the JSON body of an admin request.
-const maxAdminBody = 64 << 10
+// maxCtlBody bounds the JSON body of a management request.
+const maxCtlBody = 64 << 10
 
 var keyID = regexp.MustCompile(`^[A-Za-z0-9]{20}$`)
 
-// keyJSON is an access key as the admin routes show it.
+// keyJSON is an access key as the management routes show it.
 type keyJSON struct {
 	AccessKeyID string   `json:"access_key_id"`
 	Name        string   `json:"name"`
@@ -41,7 +41,7 @@ func keyOf(v service.KeyView) keyJSON {
 
 // requireMaster refuses a request whose trusted identity header is not "master".
 func requireMaster(r *http.Request) error {
-	// INV IAM-6: admin routes require X-Owner-Id: master, set by the gateway after the master token was verified.
+	// INV IAM-6: management routes require X-Owner-Id: master, set by the gateway after the master token was verified.
 	switch r.Header.Get("X-Owner-Id") {
 	case "":
 		return httpx.Unauthorized("authentication required")
@@ -69,7 +69,7 @@ func (a *handler) createKey(w http.ResponseWriter, r *http.Request) error {
 		AllBuckets bool     `json:"all_buckets"`
 		Buckets    []string `json:"buckets"`
 	}
-	if err := httpx.DecodeJSON(w, r, &in, maxAdminBody); err != nil {
+	if err := httpx.DecodeJSON(w, r, &in, maxCtlBody); err != nil {
 		return err
 	}
 	v, secret, err := a.svc.CreateKey(r.Context(), service.CreateParams{
@@ -130,7 +130,7 @@ func (a *handler) patchKey(w http.ResponseWriter, r *http.Request) error {
 		AllBuckets *bool     `json:"all_buckets"`
 		Buckets    *[]string `json:"buckets"`
 	}
-	if err := httpx.DecodeJSON(w, r, &in, maxAdminBody); err != nil {
+	if err := httpx.DecodeJSON(w, r, &in, maxCtlBody); err != nil {
 		return err
 	}
 	v, err := a.svc.PatchKey(r.Context(), id, service.PatchParams{

@@ -3,7 +3,7 @@ covers: [services/s3/internal/service/multipart.go, services/s3/internal/api/mul
 ---
 # Multipart uploads
 
-Invariants: OBJ-10, OBJ-11 in [../SERVICE.md](../SERVICE.md#invariants). Blob liveness in general: [write-path.md](write-path.md).
+Invariants: OBJ-19, OBJ-11 in [../SERVICE.md](../SERVICE.md#invariants). Blob liveness in general: [write-path.md](write-path.md).
 
 ## Upload
 - An upload is a catalog row that holds the bucket, the key and the attributes the completed object will get: content type, headers and user metadata.
@@ -13,7 +13,7 @@ Invariants: OBJ-10, OBJ-11 in [../SERVICE.md](../SERVICE.md#invariants). Blob li
 
 ## Parts
 - A part is written like a put: its own intent, its own blob, the same digest checks ([aws-chunked.md](aws-chunked.md#declared-digests)).
-- A part passes the [admission](write-path.md#admission) of a put after its upload was found.
+- A part passes the [admission](write-path.md#admission) of a put after its upload was found; its blob is labelled with the bucket of the upload.
 - Part numbers are 1 to 10000; no minimum part size is enforced; an empty part is refused.
 - A part row holds the blob id, the size and the MD5 of its plaintext; the part ETag is that MD5 in hex.
 - A part blob holds one reference as long as its part row exists.
@@ -21,6 +21,7 @@ Invariants: OBJ-10, OBJ-11 in [../SERVICE.md](../SERVICE.md#invariants). Blob li
   - The new blob gains its reference and the replaced blob loses its own.
   - A replaced blob that reaches zero gets an outbox row in the same transaction.
 - A part that fails a digest check is never committed; its intent stays for the cleaner.
+- A part blob recorded as `erased` fails the commit; an erased blob of a stored part removes the part ([erasure](write-path.md#erasure)).
 
 ## Complete
 - The listed parts must ascend strictly (`InvalidPartOrder`), exist and match the ETag they list (`InvalidPart`); at least one part is listed.

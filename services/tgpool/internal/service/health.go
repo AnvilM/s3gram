@@ -12,7 +12,7 @@ import (
 
 // Health records the health of bots, links and chats. The driver calls it for
 // what live traffic proves and the link checker for what a check proves. It changes
-// health only: the administrative state of an entity is never touched.
+// health only.
 type Health struct {
 	*Writer
 	log *slog.Logger
@@ -34,7 +34,7 @@ func validHealth(health, reason string) bool {
 	return false
 }
 
-// MarkBot sets the health of a bot. A bot that is missing or deleted is left alone.
+// MarkBot sets the health of a bot. A bot that is not registered is left alone.
 func (h *Health) MarkBot(ctx context.Context, botID int64, health, reason string) error {
 	if !validHealth(health, reason) {
 		return fmt.Errorf("mark bot %d: invalid health %q with reason %q", botID, health, reason)
@@ -71,16 +71,6 @@ func (h *Health) MarkLink(ctx context.Context, botID, chatID int64, health, reas
 	}
 	h.log.Warn("link health changed", "bot_id", botID, "chat_id", chatID, "health", health, "reason", reason)
 	return nil
-}
-
-// RecomputeChatHealth derives the health of a chat from its links and writes it.
-func (h *Health) RecomputeChatHealth(ctx context.Context, chatID int64) error {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	if err := h.deriveChat(ctx, chatID); err != nil {
-		return err
-	}
-	return h.reload(ctx)
 }
 
 // Apply writes the outcome of a check in one transaction, derives the health of the chats whose links

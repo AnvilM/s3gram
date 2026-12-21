@@ -11,12 +11,10 @@ import (
 )
 
 var (
-	// ErrNotFound reports that the bot, chat or link does not exist, or that a bot or chat was tombstoned.
+	// ErrNotFound reports that the bot, chat or link is not registered.
 	ErrNotFound = errors.New("not found")
-	// ErrExists reports that a bot or chat with the id exists, a tombstone included.
+	// ErrExists reports that a bot or chat with the id is registered.
 	ErrExists = errors.New("already exists")
-	// ErrConflict reports that the state of the entity does not allow the change.
-	ErrConflict = errors.New("state conflict")
 )
 
 // dbtx is what a statement needs: a pool or a transaction.

@@ -1,4 +1,4 @@
-// Storage: where the stored files are (per bot and chat), and how much repair is waiting.
+// Storage: where the stored files are (per bot and chat and per namespace), and how much repair is waiting.
 import * as api from '../api.js';
 import { h, button, errorPanel, fmtBytes, fmtNumber, table } from '../ui.js';
 
@@ -12,7 +12,7 @@ export async function mount(root) {
   async function load() {
     try {
       // The registry only adds names to the ids; the page works without it.
-      const [usage, overview] = await Promise.all([api.storage.usage(), api.pool.overview(true).catch(() => null)]);
+      const [usage, overview] = await Promise.all([api.storage.usage(), api.pool.overview().catch(() => null)]);
       const bots = new Map(((overview && overview.bots) || []).map((b) => [b.id, b]));
       const chats = new Map(((overview && overview.chats) || []).map((c) => [c.id, c]));
       const botName = (id) => {
@@ -21,7 +21,7 @@ export async function mount(root) {
       };
       const chatName = (id) => {
         const c = chats.get(id);
-        return [c && c.label, ' ', h('code', {}, id)];
+        return [c && c.label, ' ', h('code', {}, id), c && ' (' + c.type + ')'];
       };
 
       const files = usage.files.reduce((n, f) => n + f.files, 0);
@@ -47,7 +47,18 @@ export async function mount(root) {
           usage.files,
           'No stored files yet.'
         ),
-        h('p', { class: 'muted' }, 'Counts cover stored files in the ok state. A size is the sum of the sizes of the file groups of the counted files. Pending groups are the groups of a row that miss a required copy.')
+        h('h2', {}, 'By namespace'),
+        table(
+          [
+            { title: 'Namespace', render: (n) => (n.bucket === null ? 'default' : n.bucket) },
+            { title: 'File groups', class: 'num', render: (n) => fmtNumber(n.groups) },
+            { title: 'Missing a copy', class: 'num', render: (n) => fmtNumber(n.groups_missing_copy) },
+            { title: 'Hidden', class: 'num', render: (n) => fmtNumber(n.hidden_groups) },
+          ],
+          usage.namespaces,
+          'No file groups yet.'
+        ),
+        h('p', { class: 'muted' }, 'Counts cover stored files in the ok state. A size is the sum of the sizes of the file groups of the counted files. Pending groups are the groups of a row that miss a required copy. A hidden group has no file in a chat of the namespace of its bucket.')
       );
     } catch (e) {
       body.replaceChildren(errorPanel(e));

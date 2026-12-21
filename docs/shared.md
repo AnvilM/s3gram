@@ -17,8 +17,7 @@ Services do not verify tokens or signatures. The `gateway` authenticates the cal
 
 | Caller kind | Snippet | Header set |
 |---|---|---|
-| anonymous | `hdr_anon.conf` | `X-Owner-Id` is empty |
-| master token (admin routes) | `hdr_master.conf` | `X-Owner-Id: master` |
+| master token (management routes) | `hdr_master.conf` | `X-Owner-Id: master` |
 | S3 access key | `hdr_s3.conf` | `X-Owner-Id: account:<access key id>` |
 
 - `X-Owner-Id` is the only trusted identity header.
@@ -63,6 +62,7 @@ Services do not verify tokens or signatures. The `gateway` authenticates the cal
 - A consumer reads through a consumer group under a stable name and takes its own unacknowledged entries first.
 - An entry is acknowledged only after its change is committed; a duplicate is harmless.
 - A consumer session creates the group, then reconciles over HTTP; a new session follows a start, a failure of Redis, a lost group or a stream trimmed past the last entry read.
+- `blob.events` carry the availability of a blob: `ok`, `unavailable`, `hidden` or `erased`.
 - There is no periodic reconciliation.
 
 ## Wake-up signals
@@ -77,11 +77,27 @@ Services do not verify tokens or signatures. The `gateway` authenticates the cal
 - While Redis is down background work is delayed and nothing else: requests are served, and the work committed meanwhile is done after Redis returns, without a restart.
 - A worker whose work only becomes due by age sleeps until that time and needs no signal.
 
+## Statistics
+- Every service except `gateway` counts its own traffic and serves it itself (BD-0017).
+- A count only adds to a bounded map in memory; the database of the service is written in the background, and Redis is not used.
+- The map is written every `<SERVICE>_STATS_FLUSH_INTERVAL` and at shutdown, in one transaction.
+- A count goes into the `minute`, `hour` and `day` rows at once; old rows are pruned after `<SERVICE>_STATS_RETENTION_*`.
+- A failed write keeps the counts for the next one; a process that is killed loses the counts not yet written.
+- A count that would grow the map above its bound is dropped; the current state answers the number as `dropped_records`.
+- `GET <prefix>/stats/series` answers the history of one metric, grouped by the dimensions of the metric.
+- An unknown metric, step or dimension, or too many points or series, is `422 validation_failed`.
+- `tgpool`, `blobstore` and `s3` also sample gauges of their current state once per hour into their own database (`internal/platform/snapshot`).
+- A sample is idempotent for its hour; the latest sample of a day is kept as the `day` row too; both follow the retention of their resolution.
+- A sampled metric has the `step` `hour` or `day` and the one dimension `dimension`; without `group_by` the dimensions are summed up.
+- A sample that fails or misses a metric is taken again a minute later within its hour; an hour without a sample has no point.
+
 ## Copied code
 
 Services are independent, so some code is copied, not shared. A change to a copied file is applied to every copy.
 
 - `internal/platform/{envcfg,httpx,health}` is present in services with an HTTP server of their own. Copies may differ by service-specific files.
+- `internal/platform/stats` is present in `tgpool`, `blobstore`, `s3` and `iam`; the copies are identical.
+- `internal/platform/snapshot` is present in `tgpool`, `blobstore` and `s3`; the copies differ only in the module path.
 - `internal/platform/events` and `internal/platform/wake` are present in `tgpool`, `blobstore` and `s3`.
 - `internal/clients/<service>` is copied into each caller of that service.
 - `internal/clients/tgpool` is present in `blobstore`.

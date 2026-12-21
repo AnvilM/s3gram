@@ -6,10 +6,10 @@ covers: [services/tgpool/internal/driver/telegram/**, services/tgpool/internal/p
 How `tgpool` uses the Bot API. The facts about Telegram it relies on are in [../../../docs/project.md](../../../docs/project.md#telegram-facts-the-design-relies-on).
 
 ## Bots and chats
-- Bots, chats, their attachments and links come from the registry, not from configuration; the registry and the rules of target selection are in [pool-registry.md](pool-registry.md).
+- Bots, chats and links come from the registry, not from configuration; the registry and the rules of target selection are in [pool-registry.md](pool-registry.md).
 - A bot id is the digits before the first `:` of its token. The token of a bot is read from the registry view by bot id.
 - Chats are opaque integer ids. Their type comes from the registry; the send limits do not depend on it and are configuration.
-- A bot acts only in the chats it is linked to; there is no assumption that every bot is a member of every chat.
+- A bot acts only in the chats where its link is healthy; there is no assumption that every bot is a member of every chat.
 
 ## Upload
 - `sendDocument`, multipart, fields `chat_id`, `disable_notification=true` and one `document` part.
@@ -21,15 +21,16 @@ How `tgpool` uses the Bot API. The facts about Telegram it relies on are in [../
 
 ## Forward
 - A copy by forwarding calls `forwardMessage` with `chat_id` the target chat, `from_chat_id` the chat of the source, `message_id` the source message and `disable_notification=true` (BD-0010).
-- The caller names the target chats. The registry chooses the pair among them, again on every attempt: a bot attached to the target with healthy links to the target and to the source chat, because forwarding needs only the source chat and message, not the bot that uploaded the source.
+- The caller names the bots and the target chats. The registry chooses the pair among them, again on every attempt: a bot with healthy links to the target and to the source chat, because forwarding needs only the source chat and message, not the bot that uploaded the source.
+- The source chat must be registered and not dead; the bot of the source does not have to be registered.
 - A forward through a pair that proves a fault asks about the cause before it marks anything: on a `403` or a missing chat the bot is asked about the source chat with `getChatMember`. When that fails for good or the bot is not an administrator that may post there, the link to the source chat is marked dead; otherwise the link to the target chat is. Another bot is then chosen without using an attempt. A transient answer marks nothing.
 - The answer must carry a `document` whose size equals the size the caller gave and whose file unique id equals the one of the source; otherwise the forwarded message is deleted best effort and the copy is refused as impossible by forwarding.
 - The new location carries the forwarding bot and the file id of the new message.
 - A source message that no longer exists is reported as not found.
-- When no usable bot of the target chats has healthy links to a target and to the source chat, the copy is refused as impossible by forwarding without any call to Telegram. Nothing uploads the bytes instead.
+- When no usable named bot has healthy links to a target and to the source chat, the copy is refused as impossible by forwarding without any call to Telegram. Nothing uploads the bytes instead.
 
 ## Targets and rate limits
-- The registry chooses the target of an upload, again on every attempt of the upload.
+- The registry chooses the target of an upload among the lists of the caller, again on every attempt of the upload.
 - An upload takes its send slot before its body is read; with no free slot the call fails at once as limited (BD-0015).
 - A forward without a free slot fails the same way.
 - Forwards use at most the forward share of the rate of a bot, so that copying does not block uploads. The minimum spacing between two forwards of one bot is the bot spacing times 100 divided by the share in percent. Every other limit counts forwards and uploads alike.
@@ -73,6 +74,13 @@ How `tgpool` uses the Bot API. The facts about Telegram it relies on are in [../
 - Eviction runs after each completed download: least recently used files go first until the total fits the limit; the file just added stays.
 - A file larger than the cache limit is never cached and is read directly.
 - A reader that holds an open file keeps reading it after eviction.
+
+## Counting
+- Every Bot API attempt is counted by itself, so retries are visible; a call that made no request is not counted.
+- The latency of a download is the time until its headers.
+- Downloaded bytes are counted on the response body, so aborted downloads and skipped prefixes are included.
+- The other events are refused sends, the cache results and the bytes served.
+- The series metrics are `calls`, `bytes`, `retry_after`, `latency`, `events` and `event_bytes`.
 
 ## Secrets
 - The token appears in the request URL only; the URL is built in one function.

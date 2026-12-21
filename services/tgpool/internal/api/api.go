@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"project/tgpool/internal/driver"
@@ -19,23 +20,24 @@ const maxJSONBody = 16 << 10
 
 type handler struct {
 	svc      *service.Service
-	admin    *service.Admin
+	ctl      *service.Control
+	stats    *service.Stats
 	pingWait time.Duration
 }
 
 // New builds the tgpool HTTP handler.
-func New(svc *service.Service, admin *service.Admin) http.Handler {
-	a := &handler{svc: svc, admin: admin, pingWait: 3 * time.Second}
+func New(svc *service.Service, ctl *service.Control, stats *service.Stats) http.Handler {
+	a := &handler{svc: svc, ctl: ctl, stats: stats, pingWait: 3 * time.Second}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", httpx.Handle(a.healthz))
-	// INV TGP-7: every route except /healthz is under /internal/v1/ or /admin/v1/pool; only /admin/v1/pool is published by the gateway.
+	// INV TGP-7: every route except /healthz is under /internal/v1/ or /ctl/v1/pool; only /ctl/v1/pool is published by the gateway.
 	mux.HandleFunc("POST /internal/v1/files", httpx.Handle(a.putFile))
 	mux.HandleFunc("POST /internal/v1/files/copy", httpx.Handle(a.copyFile))
 	mux.HandleFunc("POST /internal/v1/files/read", httpx.Handle(a.readFile))
 	mux.HandleFunc("POST /internal/v1/files/delete", httpx.Handle(a.deleteFile))
 	mux.HandleFunc("GET /internal/v1/pool/health", httpx.Handle(a.poolHealth))
 	mux.HandleFunc("GET /internal/v1/capacity", httpx.Handle(a.capacity))
-	a.registerAdmin(mux)
+	a.registerCtl(mux)
 	mux.Handle("/", httpx.NotFoundHandler())
 	return mux
 }
@@ -53,6 +55,7 @@ type readRequest struct {
 type copyRequest struct {
 	Source        driver.Location `json:"source"`
 	Size          int64           `json:"size"`
+	BotIDs        []int64         `json:"bot_ids"`
 	TargetChatIDs []int64         `json:"target_chat_ids"`
 }
 
@@ -73,7 +76,11 @@ func (a *handler) healthz(w http.ResponseWriter, r *http.Request) error {
 }
 
 func (a *handler) putFile(w http.ResponseWriter, r *http.Request) error {
-	st, err := a.svc.Put(r.Context(), r.Body, r.ContentLength)
+	to, err := queryLists(r)
+	if err != nil {
+		return err
+	}
+	st, err := a.svc.Put(r.Context(), r.Body, r.ContentLength, to)
 	if err != nil {
 		return err
 	}
@@ -82,8 +89,37 @@ func (a *handler) putFile(w http.ResponseWriter, r *http.Request) error {
 }
 
 func (a *handler) poolHealth(w http.ResponseWriter, r *http.Request) error {
-	httpx.WriteJSON(w, http.StatusOK, a.admin.PoolHealth())
+	httpx.WriteJSON(w, http.StatusOK, a.ctl.PoolHealth())
 	return nil
+}
+
+// queryLists reads the required query parameters bot_ids and chat_ids, each a comma separated list of ids.
+func queryLists(r *http.Request) (driver.Lists, error) {
+	var problems httpx.Problems
+	q := r.URL.Query()
+	to := driver.Lists{
+		BotIDs:  parseIDs(&problems, "bot_ids", q.Get("bot_ids")),
+		ChatIDs: parseIDs(&problems, "chat_ids", q.Get("chat_ids")),
+	}
+	return to, problems.Err()
+}
+
+// parseIDs parses a comma separated list of non-zero ids and adds a problem when it is absent or malformed.
+func parseIDs(problems *httpx.Problems, field, value string) []int64 {
+	if value == "" {
+		problems.Add(field, "required")
+		return nil
+	}
+	var out []int64
+	for _, part := range strings.Split(value, ",") {
+		id, err := strconv.ParseInt(part, 10, 64)
+		if err != nil || id == 0 {
+			problems.Add(field, "must be a comma separated list of ids")
+			return nil
+		}
+		out = append(out, id)
+	}
+	return out
 }
 
 type capacityResponse struct {
@@ -92,7 +128,11 @@ type capacityResponse struct {
 }
 
 func (a *handler) capacity(w http.ResponseWriter, r *http.Request) error {
-	wait, err := a.admin.Capacity()
+	to, err := queryLists(r)
+	if err != nil {
+		return err
+	}
+	wait, err := a.ctl.Capacity(to)
 	if err != nil {
 		return err
 	}
@@ -106,7 +146,7 @@ func (a *handler) copyFile(w http.ResponseWriter, r *http.Request) error {
 	if err := httpx.DecodeJSON(w, r, &req, maxJSONBody); err != nil {
 		return err
 	}
-	st, err := a.svc.Copy(r.Context(), service.CopyRequest{Source: req.Source, Size: req.Size, TargetChatIDs: req.TargetChatIDs})
+	st, err := a.svc.Copy(r.Context(), service.CopyRequest{Source: req.Source, Size: req.Size, BotIDs: req.BotIDs, TargetChatIDs: req.TargetChatIDs})
 	if err != nil {
 		return err
 	}

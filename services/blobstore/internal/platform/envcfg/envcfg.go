@@ -84,9 +84,6 @@ func (r *Reader) Int64Or(key string, def int64) int64 { return get(r, key, &def,
 // Bool returns a required boolean variable.
 func (r *Reader) Bool(key string) bool { return get(r, key, nil, parseBool) }
 
-// BoolOr returns a boolean variable or def when unset.
-func (r *Reader) BoolOr(key string, def bool) bool { return get(r, key, &def, parseBool) }
-
 // Duration returns a required duration variable (e.g. "10s", "24h").
 func (r *Reader) Duration(key string) time.Duration { return get(r, key, nil, parseDuration) }
 

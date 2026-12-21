@@ -27,7 +27,7 @@ func (s *Service) CreateBucket(ctx context.Context, name string) error {
 	return nil
 }
 
-// DeleteBucket removes a bucket that holds no unfinished upload and no object but lost ones, which it erases.
+// DeleteBucket removes a bucket that holds no unfinished upload and no object but hidden ones, which it erases.
 func (s *Service) DeleteBucket(ctx context.Context, name string) error {
 	var outboxIDs []int64
 	err := s.repo.InTx(ctx, func(tx *repo.Tx) error {
@@ -35,12 +35,12 @@ func (s *Service) DeleteBucket(ctx context.Context, name string) error {
 		if err != nil {
 			return err
 		}
-		// The lost objects are taken once: exactly these are erased, any other object blocks.
-		lost, err := tx.LostObjects(ctx, b.ID)
+		// The hidden objects are taken once: exactly these are erased, any other object blocks.
+		hidden, err := tx.HiddenObjects(ctx, b.ID)
 		if err != nil {
 			return err
 		}
-		has, err := tx.BucketHasObjects(ctx, b.ID, lost)
+		has, err := tx.BucketHasObjects(ctx, b.ID, hidden)
 		if err != nil {
 			return err
 		}
@@ -48,7 +48,7 @@ func (s *Service) DeleteBucket(ctx context.Context, name string) error {
 			return repo.ErrBucketNotEmpty
 		}
 		// INV OBJ-3: the manifest drops, the reference counts and the outbox rows are one transaction.
-		for _, id := range lost {
+		for _, id := range hidden {
 			released, err := tx.DropManifest(ctx, id)
 			if err != nil {
 				return err
@@ -88,6 +88,9 @@ func (s *Service) bucket(ctx context.Context, name string) (repo.Bucket, error) 
 	b, err := s.repo.Bucket(ctx, name)
 	if errors.Is(err, repo.ErrBucketNotFound) {
 		return repo.Bucket{}, noSuchBucket()
+	}
+	if err == nil {
+		sawBucket(ctx)
 	}
 	return b, err
 }

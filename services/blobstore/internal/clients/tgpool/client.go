@@ -1,6 +1,6 @@
 // Package tgpool is the client of the tgpool service: put a file, copy it by
-// forwarding, read a byte range of it, delete it, ask which bots and chats
-// cannot be used, and ask when an upload can be sent.
+// forwarding, read a byte range of it, delete it, ask for the registry and
+// its health, and ask when an upload can be sent.
 package tgpool
 
 import (
@@ -26,7 +26,7 @@ const (
 	retryBackoff = 200 * time.Millisecond
 	// maxJSONBody bounds the JSON answers of tgpool.
 	maxJSONBody = 64 << 10
-	// maxPoolHealthBody bounds the pool health, whose topology grows with the number of chats and their sources.
+	// maxPoolHealthBody bounds the pool health, whose links grow with the number of bots times chats.
 	maxPoolHealthBody = 4 << 20
 	// codeNoTarget is the error code of an upload that nothing can take.
 	codeNoTarget = "no_target"
@@ -67,52 +67,85 @@ type Location struct {
 	FileUniqueID string `json:"file_unique_id"`
 }
 
+// Lists name the bots and chats that a send may go through.
+type Lists struct {
+	BotIDs  []int64
+	ChatIDs []int64
+}
+
+// query encodes the lists as the query of a route.
+func (l Lists) query() string {
+	join := func(ids []int64) string {
+		parts := make([]string, len(ids))
+		for i, id := range ids {
+			parts[i] = strconv.FormatInt(id, 10)
+		}
+		return strings.Join(parts, ",")
+	}
+	return url.Values{"bot_ids": {join(l.BotIDs)}, "chat_ids": {join(l.ChatIDs)}}.Encode()
+}
+
 // CopyRequest asks tgpool to copy a stored file by forwarding it into one of the target chats.
 type CopyRequest struct {
-	// Source is the file to copy; its bot may be unreadable, its chat must not be.
+	// Source is the file to copy; its bot need not be registered, its chat must be and must not be dead.
 	Source Location `json:"source"`
 	// Size is the stored size of the source, which the copy must have too.
 	Size int64 `json:"size"`
+	// BotIDs are the bots that may forward; never empty.
+	BotIDs []int64 `json:"bot_ids"`
 	// TargetChatIDs are the chats that may receive the copy; never empty.
 	TargetChatIDs []int64 `json:"target_chat_ids"`
 }
 
 // Types of a chat.
 const (
+	// ChatInbox is a chat that receives uploads.
+	ChatInbox = "inbox"
+	// ChatStorage is a chat that receives forwarded copies.
 	ChatStorage = "storage"
-	ChatForward = "forward"
 )
 
-// StateDraining is the admin state of a chat that is being evacuated.
-const StateDraining = "draining"
+// Health values of a bot or chat.
+const (
+	HealthOK   = "ok"
+	HealthDead = "dead"
+)
 
-// Chat is a chat that is not deleted, as the topology of the pool.
-type Chat struct {
-	ID         int64  `json:"id"`
-	Type       string `json:"type"`
-	AdminState string `json:"admin_state"`
-	// SourceChatIDs are the storage chats that a forward chat copies.
-	SourceChatIDs []int64 `json:"source_chat_ids"`
+// Bot is a registered bot.
+type Bot struct {
+	ID int64 `json:"id"`
+	// Registration differs for every registration of the same id.
+	Registration int64 `json:"registration"`
+	// Health is pending, ok or dead.
+	Health string `json:"health"`
 }
 
-// PoolHealth is the answer of tgpool about the bots and chats that cannot be used.
-// Deleted entities are in the unreadable sets.
+// Chat is a registered chat.
+type Chat struct {
+	ID int64 `json:"id"`
+	// Registration differs for every registration of the same id.
+	Registration int64 `json:"registration"`
+	// Type is inbox or storage.
+	Type string `json:"type"`
+	// Health is pending, ok or dead.
+	Health string `json:"health"`
+}
+
+// Link is the state of one (bot, chat) pair.
+type Link struct {
+	BotID  int64 `json:"bot_id"`
+	ChatID int64 `json:"chat_id"`
+	// Healthy reports whether the bot may post in the chat.
+	Healthy bool `json:"healthy"`
+}
+
+// PoolHealth is the registry of tgpool with its health.
 type PoolHealth struct {
-	// UnreadableBots and UnreadableChats are the ids of bots and chats that are deleted or dead.
-	UnreadableBots  []int64 `json:"unreadable_bots"`
-	UnreadableChats []int64 `json:"unreadable_chats"`
-	// DrainingBots and DrainingChats are the ids of bots and chats that are being evacuated.
-	DrainingBots  []int64 `json:"draining_bots"`
-	DrainingChats []int64 `json:"draining_chats"`
-	// ForwardableChats are the ids of chats in which a usable bot can forward a message.
-	ForwardableChats []int64 `json:"forwardable_chats"`
-	// DeletedBots and DeletedChats are the ids of deleted entities.
-	DeletedBots  []int64 `json:"deleted_bots"`
-	DeletedChats []int64 `json:"deleted_chats"`
-	// Chats are the chats that are not deleted, in id order.
-	Chats []Chat `json:"chats"`
-	// Revision is the last pool event that these sets contain.
-	Revision int64 `json:"revision"`
+	// Revision is the last pool event that the lists contain.
+	Revision int64  `json:"revision"`
+	Bots     []Bot  `json:"bots"`
+	Chats    []Chat `json:"chats"`
+	Links    []Link `json:"links"`
 }
 
 // Stored is the answer of Put and Copy.
@@ -152,13 +185,13 @@ func New(baseURL string, timeout, idle time.Duration) *Client {
 	}
 }
 
-// Put uploads one stored file into a storage chat. It is not retried. A send limit is a LimitError and the lack
+// Put uploads one stored file into one of the chats of to, by one of its bots. It is not retried. A send limit is a LimitError and the lack
 // of a usable target is ErrNoTarget.
-func (c *Client) Put(ctx context.Context, body io.Reader) (Stored, error) {
+func (c *Client) Put(ctx context.Context, to Lists, body io.Reader) (Stored, error) {
 	ctx, idle := withIdle(ctx, c.idle)
 	defer idle.stop()
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.base+"/internal/v1/files", body)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.base+"/internal/v1/files?"+to.query(), body)
 	if err != nil {
 		return Stored{}, fmt.Errorf("build put request: %w", err)
 	}
@@ -219,7 +252,7 @@ func (c *Client) Copy(ctx context.Context, r CopyRequest) (Stored, error) {
 	return out, nil
 }
 
-// PoolHealth fetches the unreadable and draining bots and chats. It is idempotent and retried.
+// PoolHealth fetches the registered bots, chats and links with their health. It is idempotent and retried.
 func (c *Client) PoolHealth(ctx context.Context) (PoolHealth, error) {
 	ctx, cancel := context.WithTimeout(ctx, c.timeout)
 	defer cancel()
@@ -238,12 +271,12 @@ func (c *Client) PoolHealth(ctx context.Context) (PoolHealth, error) {
 	return out, nil
 }
 
-// Capacity returns the wait until an upload can be sent, 0 when one can be sent now. It reserves nothing. It is
+// Capacity returns the wait until an upload through to can be sent, 0 when one can be sent now. It reserves nothing. It is
 // idempotent and retried. The lack of a usable target is ErrNoTarget.
-func (c *Client) Capacity(ctx context.Context) (time.Duration, error) {
+func (c *Client) Capacity(ctx context.Context, to Lists) (time.Duration, error) {
 	ctx, cancel := context.WithTimeout(ctx, c.timeout)
 	defer cancel()
-	resp, err := c.request(ctx, http.MethodGet, "capacity", "/internal/v1/capacity", nil)
+	resp, err := c.request(ctx, http.MethodGet, "capacity", "/internal/v1/capacity?"+to.query(), nil)
 	if err != nil {
 		return 0, err
 	}

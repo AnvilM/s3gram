@@ -47,6 +47,7 @@ func writeError(w http.ResponseWriter, r *http.Request, err error) {
 		se = s3err.Internal()
 	}
 
+	recordOf(r).code = se.Code
 	status := se.Status()
 	if se.RetryAfter > 0 {
 		// Retry-After is in whole seconds, rounded up.

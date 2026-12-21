@@ -37,13 +37,17 @@ function storageCard(s) {
   return card('Storage', '#/storage', s, (u) => {
     const files = u.files.reduce((n, f) => n + f.files, 0);
     const bytes = u.files.reduce((n, f) => n + f.bytes, 0);
+    const missing = u.namespaces.reduce((n, x) => n + x.groups_missing_copy, 0);
+    const hidden = u.namespaces.reduce((n, x) => n + x.hidden_groups, 0);
     return h(
       'div',
       { class: 'stats' },
       stat('stored files', fmtNumber(files)),
       stat('size', fmtBytes(bytes)),
       stat('bad files', fmtNumber(u.bad_files), u.bad_files ? 'bad' : ''),
-      stat('groups awaiting repair', fmtNumber(u.groups_pending_repair), u.groups_pending_repair ? 'warn' : '')
+      stat('groups awaiting repair', fmtNumber(u.groups_pending_repair), u.groups_pending_repair ? 'warn' : ''),
+      stat('groups missing a copy', fmtNumber(missing), missing ? 'warn' : ''),
+      stat('hidden groups', fmtNumber(hidden), hidden ? 'warn' : '')
     );
   });
 }
@@ -59,7 +63,7 @@ export async function mount(root) {
   const grid = h('div', { class: 'grid' });
   const updated = h('span', { class: 'muted' });
   async function load() {
-    const [pool, sto, keys] = await Promise.allSettled([api.pool.overview(false), api.storage.usage(), api.keys.list()]);
+    const [pool, sto, keys] = await Promise.allSettled([api.pool.overview(), api.storage.usage(), api.keys.list()]);
     grid.replaceChildren(poolCard(pool), storageCard(sto), keysCard(keys));
     updated.textContent = 'Updated ' + new Date().toLocaleTimeString();
   }

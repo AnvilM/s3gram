@@ -18,6 +18,19 @@ CREATE TABLE access_key_buckets (
     PRIMARY KEY (key_id, bucket)
 );
 
+-- Counters of authentication decisions: one row per resolution, time bucket and combination of dimensions.
+CREATE TABLE auth_stats (
+    resolution text NOT NULL CHECK (resolution IN ('minute', 'hour', 'day')),
+    ts         timestamptz NOT NULL,
+    kind       text NOT NULL DEFAULT '',
+    outcome    text NOT NULL DEFAULT '',
+    reason     text NOT NULL DEFAULT '',
+    key_id     text NOT NULL DEFAULT '',
+    count      bigint NOT NULL DEFAULT 0,
+    PRIMARY KEY (resolution, ts, kind, outcome, reason, key_id)
+);
+
 -- +goose Down
+DROP TABLE auth_stats;
 DROP TABLE access_key_buckets;
 DROP TABLE access_keys;

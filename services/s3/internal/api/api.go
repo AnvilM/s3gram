@@ -39,6 +39,7 @@ func (a *handler) serve(w http.ResponseWriter, r *http.Request) {
 
 	// INV OBJ-8: /healthz is the health endpoint of the service address; the bucket name healthz is reserved.
 	if _, virtual := a.virtualHost(r.Host); r.URL.Path == "/healthz" && !virtual {
+		recordOf(r).skip = true
 		if r.Method != http.MethodGet {
 			writeError(w, r, methodNotAllowed())
 			return
@@ -102,6 +103,7 @@ func invalidArgument(format string, args ...any) *s3err.Error {
 // dispatch routes a request to the operation it names.
 func (a *handler) dispatch(w http.ResponseWriter, r *http.Request, t target) error {
 	// INV OBJ-7: s3 never evaluates permissions; the identity header is checked for presence only and decides nothing.
+	recordOf(r).bucket = t.Bucket
 	switch {
 	case t.Bucket == "":
 		return a.serviceOp(w, r)
@@ -117,6 +119,7 @@ func (a *handler) serviceOp(w http.ResponseWriter, r *http.Request) error {
 	if r.Method != http.MethodGet {
 		return methodNotAllowed()
 	}
+	recordOf(r).op = "ListBuckets"
 	return a.listBuckets(w, r)
 }
 
@@ -129,13 +132,16 @@ func (a *handler) bucketOp(w http.ResponseWriter, r *http.Request, t target) err
 		case "":
 			return a.listObjects(w, r, t)
 		case "location":
+			recordOf(r).op = "GetBucketLocation"
 			return a.getBucketLocation(w, r, t)
 		case "uploads":
+			recordOf(r).op = "ListMultipartUploads"
 			return a.listMultipartUploads(w, r, t)
 		}
 		return notImplemented()
 	case http.MethodPost:
 		if sub == "delete" {
+			recordOf(r).op = "DeleteObjects"
 			return a.deleteObjects(w, r, t)
 		}
 		return notImplemented()
@@ -148,10 +154,13 @@ func (a *handler) bucketOp(w http.ResponseWriter, r *http.Request, t target) err
 	}
 	switch r.Method {
 	case http.MethodPut:
+		recordOf(r).op = "CreateBucket"
 		return a.createBucket(w, r, t)
 	case http.MethodDelete:
+		recordOf(r).op = "DeleteBucket"
 		return a.deleteBucket(w, r, t)
 	}
+	recordOf(r).op = "HeadBucket"
 	return a.headBucket(w, r, t)
 }
 
@@ -159,8 +168,10 @@ func (a *handler) bucketOp(w http.ResponseWriter, r *http.Request, t target) err
 func (a *handler) listObjects(w http.ResponseWriter, r *http.Request, t target) error {
 	switch t.Query.Get("list-type") {
 	case "":
+		recordOf(r).op = "ListObjects"
 		return a.listObjectsV1(w, r, t)
 	case "2":
+		recordOf(r).op = "ListObjectsV2"
 		return a.listObjectsV2(w, r, t)
 	}
 	return invalidArgument("Invalid list-type: only 1 and 2 are supported.")

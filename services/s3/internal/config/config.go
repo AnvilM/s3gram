@@ -8,12 +8,15 @@ import (
 	"time"
 
 	"project/s3/internal/platform/envcfg"
+	"project/s3/internal/platform/stats"
 )
 
 // Config is the s3 service configuration.
 type Config struct {
 	envcfg.Common
 	ListenAddr        string
+	// CtlListenAddr is the address of the server of the management routes.
+	CtlListenAddr     string
 	DatabaseURL       string
 	// RedisURL is the address of Redis, which carries the event streams between services and the wake-up signals.
 	RedisURL          string
@@ -40,6 +43,9 @@ type Config struct {
 	MultipartTTL      time.Duration
 	// OutboxBatch is the number of rows the outbox worker takes per round.
 	OutboxBatch       int
+
+	// Stats configures the flushing and the retention of the counters.
+	Stats stats.Options
 }
 
 // Load reads S3_* and common variables and validates them.
@@ -48,6 +54,7 @@ func Load() (Config, error) {
 	c := Config{
 		Common:            r.Common(),
 		ListenAddr:        r.String("S3_LISTEN_ADDR"),
+		CtlListenAddr:     r.String("S3_CTL_LISTEN_ADDR"),
 		DatabaseURL:       r.String("S3_DATABASE_URL"),
 		RedisURL:          r.String("S3_REDIS_URL"),
 		DBMaxConns:        r.Int("S3_DB_MAX_CONNS"),
@@ -63,6 +70,7 @@ func Load() (Config, error) {
 		IntentTTL:         r.DurationOr("S3_INTENT_TTL", 24*time.Hour),
 		MultipartTTL:      r.DurationOr("S3_MULTIPART_TTL", 168*time.Hour),
 		OutboxBatch:       r.IntOr("S3_OUTBOX_BATCH", 50),
+		Stats:             stats.LoadOptions(r, "S3"),
 	}
 	if err := r.Err(); err != nil {
 		return Config{}, err
@@ -103,6 +111,10 @@ func Load() (Config, error) {
 	if c.OutboxBatch <= 0 {
 		errs = append(errs, errors.New("S3_OUTBOX_BATCH must be positive"))
 	}
+	if err := c.Stats.Validate("S3"); err != nil {
+		errs = append(errs, err)
+	}
+
 	// A secret must not be left as the CHANGE_ME placeholder of an env example.
 	if strings.Contains(c.DatabaseURL, "CHANGE_ME") {
 		errs = append(errs, errors.New("S3_DATABASE_URL contains CHANGE_ME"))

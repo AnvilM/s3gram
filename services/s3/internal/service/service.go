@@ -35,12 +35,13 @@ type Service struct {
 	repo   *repo.Repo
 	blobs  *blobstore.Client
 	outbox *outbox.Processor
+	access *Access
 	opts   Options
 }
 
 // New creates a Service.
-func New(r *repo.Repo, blobs *blobstore.Client, ob *outbox.Processor, opts Options) *Service {
-	return &Service{repo: r, blobs: blobs, outbox: ob, opts: opts}
+func New(r *repo.Repo, blobs *blobstore.Client, ob *outbox.Processor, access *Access, opts Options) *Service {
+	return &Service{repo: r, blobs: blobs, outbox: ob, access: access, opts: opts}
 }
 
 // Health pings the database.

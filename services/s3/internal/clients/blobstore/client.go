@@ -102,17 +102,22 @@ func New(baseURL string, timeout, idle time.Duration) *Client {
 	}
 }
 
+// bucketQuery is the query that names the bucket of a write.
+func bucketQuery(bucket string) string {
+	return url.Values{"bucket": {bucket}}.Encode()
+}
+
 func (c *Client) blobURL(id uuid.UUID) string {
 	return c.base + "/internal/v1/blobs/" + id.String()
 }
 
-// Put streams body to blobstore as the blob id. The length may be unknown. It
+// Put streams body to blobstore as the blob id of a bucket. The length may be unknown. It
 // is not retried: the body cannot be replayed.
-func (c *Client) Put(ctx context.Context, id uuid.UUID, body io.Reader) (Stored, error) {
+func (c *Client) Put(ctx context.Context, bucket string, id uuid.UUID, body io.Reader) (Stored, error) {
 	ctx, idle := withIdle(ctx, c.idle)
 	defer idle.stop()
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodPut, c.blobURL(id), body)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPut, c.blobURL(id)+"?"+bucketQuery(bucket), body)
 	if err != nil {
 		return Stored{}, fmt.Errorf("build put request: %w", err)
 	}
@@ -144,12 +149,12 @@ func (c *Client) Put(ctx context.Context, id uuid.UUID, body io.Reader) (Stored,
 	return Stored{Size: ans.Size, MD5: md5sum, SHA256: sha}, nil
 }
 
-// Capacity returns the wait until a new write can be sent, 0 when it can be sent now. It reserves nothing. It is
-// idempotent and retried. When nothing can take a write the error is a NoTargetError.
-func (c *Client) Capacity(ctx context.Context) (time.Duration, error) {
+// Capacity returns the wait until a new write into a bucket can be sent, 0 when it can be sent now. It reserves
+// nothing. It is idempotent and retried. When nothing can take a write the error is a NoTargetError.
+func (c *Client) Capacity(ctx context.Context, bucket string) (time.Duration, error) {
 	ctx, cancel := context.WithTimeout(ctx, c.timeout)
 	defer cancel()
-	resp, err := c.do(ctx, "capacity", http.MethodGet, c.base+"/internal/v1/capacity")
+	resp, err := c.do(ctx, "capacity", http.MethodGet, c.base+"/internal/v1/capacity?"+bucketQuery(bucket))
 	if err != nil {
 		return 0, err
 	}

@@ -25,7 +25,7 @@ const unavailableRetryAfter = 30 * time.Second
 
 // Object returns an object of a bucket and, when withManifest is set, its
 // manifest; both belong to one snapshot of the catalog. The catalog alone
-// answers: blobstore is not called. A lost object is NoSuchKey.
+// answers: blobstore is not called. A hidden object is NoSuchKey.
 func (s *Service) Object(ctx context.Context, bucket string, key []byte, withManifest bool) (repo.Object, []repo.ManifestEntry, error) {
 	if err := validateKey(key); err != nil {
 		return repo.Object{}, nil, err
@@ -39,7 +39,8 @@ func (s *Service) Object(ctx context.Context, bucket string, key []byte, withMan
 	case err != nil:
 		return repo.Object{}, nil, err
 	}
-	if o.State == repo.BlobLost {
+	sawBucket(ctx)
+	if o.State == repo.BlobHidden {
 		return repo.Object{}, nil, noSuchKey()
 	}
 	return o, manifest, nil

@@ -13,6 +13,7 @@ import (
 	"project/iam/internal/config"
 	"project/iam/internal/platform/health"
 	"project/iam/internal/platform/httpx"
+	"project/iam/internal/platform/stats"
 	"project/iam/internal/repo"
 	"project/iam/internal/secrets"
 	"project/iam/internal/service"
@@ -52,6 +53,19 @@ func run() error {
 	}
 	defer pool.Close()
 
+	// The recorder writes what is left after the servers and workers have stopped, before the pool closes.
+	recorder := stats.NewRecorder(pool, cfg.Stats, logger, service.AuthDecisions)
+	statsCtx, stopStats := context.WithCancel(context.Background())
+	statsDone := make(chan struct{})
+	go func() {
+		defer close(statsDone)
+		recorder.Run(statsCtx)
+	}()
+	defer func() {
+		stopStats()
+		<-statsDone
+	}()
+
 	box, err := secrets.NewBox(cfg.MasterKey)
 	if err != nil {
 		return fmt.Errorf("secrets: %w", err)
@@ -72,7 +86,7 @@ func run() error {
 		logger.Info("root access key created", "access_key_id", cfg.RootAccessKeyID)
 	}
 
-	handler := httpx.Chain(api.New(svc),
+	handler := httpx.Chain(api.New(svc, recorder),
 		httpx.RequestID,
 		httpx.Logging(logger),
 		httpx.Recover(logger),

@@ -1,4 +1,4 @@
-# Static admin UI served by nginx. The same nginx also proxies /api/admin/v1/ to the backend gateway,
+# Static admin UI served by nginx. The same nginx also proxies /api/ctl/v1/ to the backend gateway,
 # so the browser talks to one origin and no CORS configuration is needed.
 FROM nginx:1.27-alpine
 

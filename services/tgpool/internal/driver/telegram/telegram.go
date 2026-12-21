@@ -61,6 +61,8 @@ type Config struct {
 	CacheMaxBytes int64
 	CacheDir      string
 	TmpDir        string
+	// Observer is told about the attempts and events of the driver; nil tells nobody.
+	Observer Observer
 }
 
 // Driver implements driver.Driver over the Bot API. It takes the bots, their
@@ -72,6 +74,7 @@ type Driver struct {
 	reg    *registry.Registry
 	health HealthSink
 	cache  *cache.Cache
+	obs    Observer
 	log    *slog.Logger
 }
 
@@ -88,10 +91,14 @@ func New(cfg Config, reg *registry.Registry, health HealthSink, log *slog.Logger
 		},
 		reg:    reg,
 		health: health,
+		obs:    cfg.Observer,
 		log:    log,
 	}
+	if d.obs == nil {
+		d.obs = noObserver{}
+	}
 	if cfg.CacheMaxBytes > 0 {
-		c, err := cache.New(cfg.CacheDir, cfg.TmpDir, cfg.CacheMaxBytes, log)
+		c, err := cache.New(cfg.CacheDir, cfg.TmpDir, cfg.CacheMaxBytes, d.obs.Event, log)
 		if err != nil {
 			return nil, fmt.Errorf("cache: %w", err)
 		}
@@ -101,39 +108,57 @@ func New(cfg Config, reg *registry.Registry, health HealthSink, log *slog.Logger
 }
 
 // Reserve takes the send slot of an upload.
-func (d *Driver) Reserve() (driver.Pair, error) {
-	t, err := d.reg.SelectUpload()
+func (d *Driver) Reserve(to driver.Lists) (driver.Pair, error) {
+	t, err := d.reg.SelectUpload(to.BotIDs, to.ChatIDs)
 	if err != nil {
+		d.refused(err)
 		return driver.Pair{}, err
 	}
 	return driver.Pair{BotID: t.BotID, ChatID: t.ChatID}, nil
 }
 
-// Put uploads a file through the pair that the registry selects: a usable bot of a usable storage chat.
+// refused reports a send that was refused before Telegram was asked.
+func (d *Driver) refused(err error) {
+	var le *driver.LimitError
+	switch {
+	case errors.As(err, &le):
+		d.obs.Event(eventLimitRefused, 0)
+	case errors.Is(err, registry.ErrNoTarget):
+		d.obs.Event(eventNoTarget, 0)
+	}
+}
+
+// Put uploads a file through the pair that the registry selects: a usable bot and a usable inbox chat of opts.To.
 func (d *Driver) Put(ctx context.Context, path string, size int64, opts driver.PutOptions) (driver.Location, error) {
-	return d.send(ctx, path, size, opts.Reserved)
+	return d.send(ctx, path, size, opts.To, opts.Reserved)
 }
 
 // errRepick is the error of an attempt that proved a fault of an entity and marked its health: the next attempt
 // chooses another target at once and no attempt is used.
 var errRepick = errors.New("entity marked, choose again")
 
-// Copy forwards the message of src into the pair that the registry selects among the target chats: a bot that is
-// attached to the target and has healthy links to the target and to the source chat. The forwarded message must
-// carry the document of the source; otherwise it is deleted again and the copy is impossible by forwarding.
-func (d *Driver) Copy(ctx context.Context, src driver.Location, size int64, targets []int64) (driver.Location, error) {
+// Copy forwards the message of src into the pair that the registry selects: a storage chat of to and a bot of to
+// that has healthy links to the target and to the source chat. The forwarded message must carry the document of
+// the source; otherwise it is deleted again and the copy is impossible by forwarding.
+func (d *Driver) Copy(ctx context.Context, src driver.Location, size int64, to driver.Lists) (driver.Location, error) {
+	// The bot of the source is not asked for: any bot with a link to the source chat can forward from it.
+	if err := d.readableChat(src.ChatID); err != nil {
+		return driver.Location{}, err
+	}
 	var loc driver.Location
 	var last *driver.Pair
 	err := d.retry(ctx, opForward, modeRepick, func() (driver.Pair, error) {
-		// INV TGP-12: a forward goes only through a usable bot of a usable chat whose bot has a healthy link to the source chat as well.
-		pair, err := d.pickForward(src.ChatID, targets, last)
+		// INV TGP-19: every attempt picks a target and a bot among the lists of the caller.
+		pair, err := d.pickForward(src.ChatID, to, last)
 		if errors.Is(err, registry.ErrNoTarget) {
-			if d.reg.HasTarget(targets) {
+			if d.reg.HasTarget(to.ChatIDs, to.BotIDs) {
 				return driver.Pair{}, fmt.Errorf("%w: no usable bot with healthy links to a target chat and to chat %d", driver.ErrCannotForward, src.ChatID)
 			}
+			d.refused(registry.ErrNoTarget)
 			return driver.Pair{}, registry.ErrNoTarget
 		}
 		if err != nil {
+			d.refused(err)
 			return driver.Pair{}, err
 		}
 		last = &pair
@@ -141,7 +166,9 @@ func (d *Driver) Copy(ctx context.Context, src driver.Location, size int64, targ
 		if err != nil {
 			return pair, err
 		}
+		start := time.Now()
 		msg, err := d.api.forwardMessage(ctx, token, pair.ChatID, src.ChatID, src.MessageID)
+		d.observe(ctx, opForward, pair.BotID, pair.ChatID, start, err, 0)
 		if err != nil {
 			if class := classify(opForward, err); class == classLinkForbidden || class == classChatNotFound {
 				return pair, d.blameForward(ctx, token, pair, src.ChatID, class)
@@ -154,7 +181,7 @@ func (d *Driver) Copy(ctx context.Context, src driver.Location, size int64, targ
 		}
 		doc := msg.Document
 		if doc == nil || doc.FileSize != size || doc.FileUniqueID != src.FileUniqueID {
-			d.dropForwarded(ctx, token, chatID, msg.MessageID)
+			d.dropForwarded(ctx, token, pair.BotID, chatID, msg.MessageID)
 			return pair, fmt.Errorf("%w: the forwarded message is not the source file", driver.ErrCannotForward)
 		}
 		loc = driver.Location{
@@ -197,7 +224,7 @@ func (d *Driver) blameForward(ctx context.Context, token string, pair driver.Pai
 	default:
 		return fmt.Errorf("check the source chat %d: %v", source, err)
 	}
-	// INV TGP-13: a permanent answer marks health at once, inside the failing call; a transient one never does.
+	// INV TGP-20: a permanent answer marks health at once, inside the failing call; a transient one never does.
 	markChat, reason := pair.ChatID, class.reason()
 	if dead != nil {
 		markChat, reason = source, dead.Reason
@@ -210,22 +237,25 @@ func (d *Driver) blameForward(ctx context.Context, token string, pair driver.Pai
 }
 
 // dropForwarded deletes a forwarded message that turned out to be unusable. A failure is logged and ignored.
-func (d *Driver) dropForwarded(ctx context.Context, token string, chatID, messageID int64) {
+func (d *Driver) dropForwarded(ctx context.Context, token string, botID, chatID, messageID int64) {
 	params := map[string]int64{"chat_id": chatID, "message_id": messageID}
-	if err := d.api.callJSON(ctx, token, "deleteMessage", params, nil); err != nil {
+	start := time.Now()
+	err := d.api.callJSON(ctx, token, opDelete, params, nil)
+	d.observe(ctx, opDelete, botID, chatID, start, err, 0)
+	if err != nil {
 		d.log.Warn("delete of a rejected forward failed", "chat_id", chatID, "message_id", messageID, "err", err)
 	}
 }
 
-// token returns the token of a bot for a call about its files. A bot id that
-// was never registered is driver.ErrNotFound; a bot that is deleted or dead is driver.ErrUnavailable.
+// token returns the token of a bot for a call about its files. A bot that is
+// not registered or is dead is driver.ErrUnavailable.
 func (d *Driver) token(botID int64) (string, error) {
 	view := d.reg.Load()
 	bot, known := view.Bot(botID)
-	if !known {
-		return "", driver.ErrNotFound
-	}
 	// INV TGP-14: an unreadable bot is a failure of the storage, never a missing file.
+	if !known {
+		return "", fmt.Errorf("%w: bot %d is not registered", driver.ErrUnavailable, botID)
+	}
 	if bot.Unreadable() {
 		return "", fmt.Errorf("%w: bot %d is unreadable", driver.ErrUnavailable, botID)
 	}
@@ -236,9 +266,18 @@ func (d *Driver) token(botID int64) (string, error) {
 	return token, nil
 }
 
+// readableChat answers driver.ErrUnavailable for a chat that is not registered or is dead.
+func (d *Driver) readableChat(chatID int64) error {
+	// INV TGP-14: an unreadable chat is a failure of the storage, never a missing file.
+	if chat, ok := d.reg.Load().Chat(chatID); !ok || chat.Unreadable() {
+		return fmt.Errorf("%w: chat %d is unreadable", driver.ErrUnavailable, chatID)
+	}
+	return nil
+}
+
 // send uploads the file through the pair that the registry selects, choosing again on every attempt and
 // after every permanent answer. The first attempt goes through reserved when it is set.
-func (d *Driver) send(ctx context.Context, path string, size int64, reserved *driver.Pair) (driver.Location, error) {
+func (d *Driver) send(ctx context.Context, path string, size int64, to driver.Lists, reserved *driver.Pair) (driver.Location, error) {
 	var loc driver.Location
 	var last *driver.Pair
 	err := d.retry(ctx, opSend, modeRepick, func() (driver.Pair, error) {
@@ -247,7 +286,8 @@ func (d *Driver) send(ctx context.Context, path string, size int64, reserved *dr
 			pair, reserved = *reserved, nil
 		} else {
 			var err error
-			if pair, err = d.pickUpload(last); err != nil {
+			if pair, err = d.pickUpload(to, last); err != nil {
+				d.refused(err)
 				return driver.Pair{}, err
 			}
 		}
@@ -256,7 +296,9 @@ func (d *Driver) send(ctx context.Context, path string, size int64, reserved *dr
 		if err != nil {
 			return pair, err
 		}
+		start := time.Now()
 		msg, err := d.api.sendDocument(ctx, token, pair.ChatID, path, size)
+		d.observe(ctx, opSend, pair.BotID, pair.ChatID, start, err, size)
 		if err != nil {
 			return pair, err
 		}
@@ -284,27 +326,27 @@ func (d *Driver) send(ctx context.Context, path string, size int64, reserved *dr
 
 // pickUpload takes the pair of an attempt of an upload: a free one if there is one, otherwise the pair of the
 // previous attempt, whose send is then recorded without being gated, when that pair can still carry the upload.
-func (d *Driver) pickUpload(last *driver.Pair) (driver.Pair, error) {
-	t, err := d.reg.SelectUpload()
+func (d *Driver) pickUpload(to driver.Lists, last *driver.Pair) (driver.Pair, error) {
+	t, err := d.reg.SelectUpload(to.BotIDs, to.ChatIDs)
 	if err == nil {
 		return driver.Pair{BotID: t.BotID, ChatID: t.ChatID}, nil
 	}
 	var le *driver.LimitError
-	if errors.As(err, &le) && last != nil && d.reg.ReuseUpload(*last) {
+	if errors.As(err, &le) && last != nil && d.reg.ReuseUpload(*last, to.BotIDs, to.ChatIDs) {
 		return *last, nil
 	}
 	return driver.Pair{}, err
 }
 
-// pickForward takes the pair of an attempt of a forward from the source chat into one of the targets, as
+// pickForward takes the pair of an attempt of a forward from the source chat into one of the chats of to, as
 // pickUpload does for an upload.
-func (d *Driver) pickForward(source int64, targets []int64, last *driver.Pair) (driver.Pair, error) {
-	t, err := d.reg.SelectForward(source, targets)
+func (d *Driver) pickForward(source int64, to driver.Lists, last *driver.Pair) (driver.Pair, error) {
+	t, err := d.reg.SelectForward(source, to.ChatIDs, to.BotIDs)
 	if err == nil {
 		return driver.Pair{BotID: t.BotID, ChatID: t.ChatID}, nil
 	}
 	var le *driver.LimitError
-	if errors.As(err, &le) && last != nil && d.reg.ReuseForward(*last, source) {
+	if errors.As(err, &le) && last != nil && d.reg.ReuseForward(*last, source, to.BotIDs) {
 		return *last, nil
 	}
 	return driver.Pair{}, err
@@ -313,8 +355,20 @@ func (d *Driver) pickForward(source int64, targets []int64, last *driver.Pair) (
 // Read serves a byte range: from the cache when the file is there, otherwise
 // by getFile and a download of the range or of the whole file.
 func (d *Driver) Read(ctx context.Context, loc driver.Location, offset, length int64) (driver.Stream, error) {
+	s, err := d.read(ctx, loc, offset, length)
+	if err != nil {
+		return driver.Stream{}, err
+	}
+	s.Body = &countedBody{ReadCloser: s.Body, report: func(n int64) { d.obs.Event(eventBytesServed, n) }}
+	return s, nil
+}
+
+func (d *Driver) read(ctx context.Context, loc driver.Location, offset, length int64) (driver.Stream, error) {
 	token, err := d.token(loc.BotID)
 	if err != nil {
+		return driver.Stream{}, err
+	}
+	if err := d.readableChat(loc.ChatID); err != nil {
 		return driver.Stream{}, err
 	}
 	if d.cache != nil && loc.FileUniqueID != "" {
@@ -328,7 +382,10 @@ func (d *Driver) Read(ctx context.Context, loc driver.Location, offset, length i
 	}
 	var fi fileInfo
 	err = d.retry(ctx, opGetFile, modeFixed, func() (driver.Pair, error) {
-		return driver.Pair{BotID: loc.BotID}, d.api.callJSON(ctx, token, "getFile", map[string]string{"file_id": loc.FileID}, &fi)
+		start := time.Now()
+		err := d.api.callJSON(ctx, token, opGetFile, map[string]string{"file_id": loc.FileID}, &fi)
+		d.observe(ctx, opGetFile, loc.BotID, loc.ChatID, start, err, 0)
+		return driver.Pair{BotID: loc.BotID}, err
 	})
 	if err != nil {
 		return driver.Stream{}, err
@@ -345,21 +402,21 @@ func (d *Driver) Read(ctx context.Context, loc driver.Location, offset, length i
 	}
 	if d.cache != nil && fi.FileUniqueID != "" && fi.FileSize <= d.cache.MaxBytes() {
 		return d.cache.Open(ctx, fi.FileUniqueID, fi.FileSize, offset, n, func(ctx context.Context) (io.ReadCloser, error) {
-			resp, err := d.open(ctx, loc.BotID, token, fi.FilePath, nil)
+			resp, err := d.open(ctx, loc.BotID, loc.ChatID, token, fi.FilePath, nil)
 			if err != nil {
 				return nil, err
 			}
 			return resp.Body, nil
 		})
 	}
-	return d.direct(ctx, loc.BotID, token, fi.FilePath, offset, n)
+	return d.direct(ctx, loc.BotID, loc.ChatID, token, fi.FilePath, offset, n)
 }
 
 // direct downloads n bytes from offset. It asks for the range and, when the
 // endpoint ignores it and answers the whole file, skips the prefix and stops
 // after n bytes.
-func (d *Driver) direct(ctx context.Context, botID int64, token, filePath string, offset, n int64) (driver.Stream, error) {
-	resp, err := d.open(ctx, botID, token, filePath, &byteRange{start: offset, end: offset + n - 1})
+func (d *Driver) direct(ctx context.Context, botID, chatID int64, token, filePath string, offset, n int64) (driver.Stream, error) {
+	resp, err := d.open(ctx, botID, chatID, token, filePath, &byteRange{start: offset, end: offset + n - 1})
 	if err != nil {
 		return driver.Stream{}, err
 	}
@@ -376,13 +433,19 @@ func (d *Driver) direct(ctx context.Context, botID int64, token, filePath string
 }
 
 // open starts a download with retries until the response headers.
-func (d *Driver) open(ctx context.Context, botID int64, token, filePath string, rng *byteRange) (*http.Response, error) {
+func (d *Driver) open(ctx context.Context, botID, chatID int64, token, filePath string, rng *byteRange) (*http.Response, error) {
 	var resp *http.Response
 	err := d.retry(ctx, opDownload, modeFixed, func() (driver.Pair, error) {
+		start := time.Now()
 		r, err := d.api.openFile(ctx, token, filePath, rng)
+		d.observe(ctx, opDownload, botID, chatID, start, err, 0)
 		if err != nil {
 			return driver.Pair{BotID: botID}, err
 		}
+		// The bytes are counted on the body, so an aborted download and a skipped prefix are included.
+		r.Body = &countedBody{ReadCloser: r.Body, report: func(n int64) {
+			d.obs.Transferred(Call{BotID: botID, ChatID: chatID, Op: opNames[opDownload], Outcome: outcomeOK, Bytes: n})
+		}}
 		resp = r
 		return driver.Pair{BotID: botID}, nil
 	})
@@ -400,6 +463,7 @@ func (d *Driver) Delete(ctx context.Context, loc driver.Location) driver.DeleteR
 		return driver.DeleteResult{Outcome: driver.DeleteUnreachable, Err: fmt.Errorf("no bot can act in chat %d", loc.ChatID)}
 	}
 	if wait := d.reg.BlockedFor(botID); wait > 0 {
+		d.obs.Event(eventLimitRefused, 0)
 		return driver.DeleteResult{Outcome: driver.DeleteLimited, RetryAfter: wait, Err: fmt.Errorf("bot %d is blocked", botID)}
 	}
 	token, err := d.token(botID)
@@ -407,7 +471,9 @@ func (d *Driver) Delete(ctx context.Context, loc driver.Location) driver.DeleteR
 		return driver.DeleteResult{Outcome: driver.DeleteTransient, Err: err}
 	}
 	params := map[string]int64{"chat_id": loc.ChatID, "message_id": loc.MessageID}
-	err = d.api.callJSON(ctx, token, "deleteMessage", params, nil)
+	start := time.Now()
+	err = d.api.callJSON(ctx, token, opDelete, params, nil)
+	d.observe(ctx, opDelete, botID, loc.ChatID, start, err, 0)
 	if err == nil {
 		return driver.DeleteResult{Outcome: driver.DeleteDone}
 	}
@@ -438,8 +504,10 @@ func (d *Driver) GetMe(ctx context.Context, token string) (driver.BotInfo, error
 	botID, _ := registry.BotID(token)
 	var me botIdentity
 	err := d.retry(ctx, opGetMe, modeCheck, func() (driver.Pair, error) {
+		start := time.Now()
 		var err error
 		me, err = d.api.getMe(ctx, token)
+		d.observe(ctx, opGetMe, botID, 0, start, err, 0)
 		return driver.Pair{BotID: botID}, err
 	})
 	if err != nil {
@@ -452,8 +520,10 @@ func (d *Driver) GetMe(ctx context.Context, token string) (driver.BotInfo, error
 func (d *Driver) ChatMember(ctx context.Context, token string, botID, chatID int64) (driver.Member, error) {
 	var m chatMember
 	err := d.retry(ctx, opChatMember, modeCheck, func() (driver.Pair, error) {
+		start := time.Now()
 		var err error
 		m, err = d.api.getChatMember(ctx, token, chatID, botID)
+		d.observe(ctx, opChatMember, botID, chatID, start, err, 0)
 		return driver.Pair{BotID: botID, ChatID: chatID}, err
 	})
 	if err != nil {
@@ -477,6 +547,14 @@ func memberOf(m chatMember) driver.Member {
 }
 
 func isTrue(b *bool) bool { return b != nil && *b }
+
+// CacheStats reads the use of the download cache; all zero when the cache is disabled.
+func (d *Driver) CacheStats() (cache.Stats, error) {
+	if d.cache == nil {
+		return cache.Stats{}, nil
+	}
+	return d.cache.Stats()
+}
 
 // Health is always healthy: the driver has no local dependency.
 func (d *Driver) Health(context.Context) error { return nil }
@@ -554,7 +632,7 @@ func (d *Driver) retry(ctx context.Context, op string, mode callMode, fn func() 
 // the bot, any other permanent answer kills the link of the pair. It reports
 // whether the health was written; without a chat in the pair nothing is marked.
 func (d *Driver) markPermanent(ctx context.Context, pair driver.Pair, class errClass) bool {
-	// INV TGP-13: a permanent answer marks health at once, inside the failing call; a transient one never does.
+	// INV TGP-20: a permanent answer marks health at once, inside the failing call; a transient one never does.
 	var err error
 	switch {
 	case class == classBotUnauthorized:

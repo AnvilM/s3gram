@@ -23,12 +23,19 @@ func (a *handler) objectOp(w http.ResponseWriter, r *http.Request, t target) err
 	switch r.Method {
 	case http.MethodPut:
 		if r.Header.Get("x-amz-copy-source") != "" {
+			recordOf(r).op = "CopyObject"
 			return a.copyObject(w, r, t)
 		}
+		recordOf(r).op = "PutObject"
 		return a.putObject(w, r, t)
 	case http.MethodGet, http.MethodHead:
+		recordOf(r).op = "GetObject"
+		if r.Method == http.MethodHead {
+			recordOf(r).op = "HeadObject"
+		}
 		return a.getObject(w, r, t)
 	case http.MethodDelete:
+		recordOf(r).op = "DeleteObject"
 		return a.deleteObject(w, r, t)
 	}
 	return methodNotAllowed()
@@ -97,6 +104,11 @@ func (a *handler) getObject(w http.ResponseWriter, r *http.Request, t target) er
 		}
 	}
 	defer body.Close()
+	// A download is counted with the bytes sent, an aborted one too.
+	var n int64
+	if !head {
+		defer func() { a.svc.Downloaded(obj, n) }()
+	}
 
 	setObjectHeaders(h, obj)
 	h.Set("Content-Length", strconv.FormatInt(length, 10))
@@ -111,7 +123,7 @@ func (a *handler) getObject(w http.ResponseWriter, r *http.Request, t target) er
 	}
 
 	// INV OBJ-5: the response body is streamed, never held in memory.
-	n, err := io.Copy(&flushWriter{w: w, rc: http.NewResponseController(w)}, body)
+	n, err = io.Copy(&flushWriter{w: w, rc: http.NewResponseController(w)}, body)
 	// INV OBJ-12: a failure after the first byte aborts the connection; a short body is never a complete answer.
 	if err != nil || n != length {
 		slog.ErrorContext(r.Context(), "object read aborted", "bucket", t.Bucket, "written", n, "length", length, "err", err)
