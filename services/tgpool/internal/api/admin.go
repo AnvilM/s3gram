@@ -32,7 +32,6 @@ func (a *handler) registerAdmin(mux *http.ServeMux) {
 	route("DELETE "+adminPrefix+"/chats/{id}", a.deleteChat)
 	route("PUT "+adminPrefix+"/links/{bot_id}/{chat_id}", a.putLink)
 	route("DELETE "+adminPrefix+"/links/{bot_id}/{chat_id}", a.deleteLink)
-	route("POST "+adminPrefix+"/probe", a.probe)
 	route("GET "+adminPrefix+"/plan", a.plan)
 }
 
@@ -67,7 +66,11 @@ func (a *handler) overview(w http.ResponseWriter, r *http.Request) error {
 		p.Add("include_deleted", "must be true or false")
 		return p.Err()
 	}
-	httpx.WriteJSON(w, http.StatusOK, a.admin.Overview(includeDeleted))
+	out, err := a.admin.Overview(r.Context(), includeDeleted)
+	if err != nil {
+		return err
+	}
+	httpx.WriteJSON(w, http.StatusOK, out)
 	return nil
 }
 
@@ -229,13 +232,5 @@ func (a *handler) plan(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	httpx.WriteJSON(w, http.StatusOK, target)
-	return nil
-}
-
-func (a *handler) probe(w http.ResponseWriter, r *http.Request) error {
-	if err := a.admin.Probe(r.Context()); err != nil {
-		return err
-	}
-	httpx.WriteNoContent(w)
 	return nil
 }

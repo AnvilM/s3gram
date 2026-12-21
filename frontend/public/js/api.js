@@ -130,17 +130,9 @@ export const pool = {
   deleteChat: (id) => request('DELETE', `/admin/v1/pool/chats/${enc(id)}`),
   putLink: (botId, chatId, body) => request('PUT', `/admin/v1/pool/links/${enc(botId)}/${enc(chatId)}`, { body }),
   deleteLink: (botId, chatId) => request('DELETE', `/admin/v1/pool/links/${enc(botId)}/${enc(chatId)}`),
-  probe: () => request('POST', '/admin/v1/pool/probe'),
   /** avoid is a list of "<bot id>:<chat id>" strings. */
   plan: ({ purpose, pool: poolName, avoid }) =>
     request('GET', '/admin/v1/pool/plan', { query: { purpose, pool: poolName, avoid } }),
-};
-
-// ---- recovery: snapshots (/admin/v1/recovery) ----
-export const recovery = {
-  status: () => request('GET', '/admin/v1/recovery/status'),
-  list: (limit) => request('GET', '/admin/v1/recovery/snapshots', { query: { limit } }),
-  start: () => request('POST', '/admin/v1/recovery/snapshots'),
 };
 
 // ---- blobstore: usage of the stored files (/admin/v1/storage) ----

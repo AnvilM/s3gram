@@ -7,6 +7,7 @@ Conventions that hold for every service. A service document links here instead o
 Every service answers errors with one JSON shape (`internal/platform/httpx/errors.go`).
 
 - The text of internal errors goes to the log with method, path, code and `X-Request-Id`.
+- `rate_limited` (`429` from `tgpool`, `503` from `blobstore`) means that a send limit stands in the way; `no_target` (`503`) that nothing can take an upload. Both carry `Retry-After` in seconds.
 - The S3 endpoint is the one exception: `s3` and the S3 server of the `gateway` answer S3 XML errors ([gateway](../services/gateway/SERVICE.md)).
 - Service-specific codes, statuses and `details` shapes are listed in the owning `SERVICE.md` only when they are not derivable from the code.
 
@@ -43,19 +44,45 @@ Services do not verify tokens or signatures. The `gateway` authenticates the cal
 
 - Clients live in the caller: `internal/clients/<service>/client.go`. The interface a service uses is defined by that client, not by documentation.
 - Timeouts come from the caller's config (`<SERVICE>_UPSTREAM_TIMEOUT` and similar).
+- A transfer of a large body has an idle timeout and no limit on its total time.
 - Idempotent reads are retried on connection errors and 502/503/504 (usually 2 retries, 200 ms backoff; exact values are in each client). Writes are not retried unless the client says so.
 - Services that decide access fail closed: an upstream error becomes `503 upstream_unavailable`, never a partial or permissive answer.
 
 ## Outbox
 
 - Cleanup that must follow a row deletion is written to an `outbox` table in the same transaction as the deletion, executed right after commit by the request and later by a background worker with exponential backoff.
+- The worker is told about new rows by a [wake-up signal](#wake-up-signals).
 - Cleanup payload types live in the service's `internal/outbox`.
+
+## Events
+- Services announce changes to each other over Redis Streams (BD-0016): `pool.events` from `tgpool` to `blobstore`, `blob.events` from `blobstore` to `s3`.
+- Redis is never the source of truth: an entry only tells what to read or apply, and a consumer can rebuild its state over HTTP.
+- A service starts and serves uploads and downloads while Redis is down, and `/healthz` ignores it.
+- A publisher writes the entry to its `event_outbox` table in the transaction of the change.
+- The relay is woken when a row is committed, sends the rows in id order, trims the stream to about 100000 entries, deletes what it sent, stops at the first failure and retries with a backoff.
+- A consumer reads through a consumer group under a stable name and takes its own unacknowledged entries first.
+- An entry is acknowledged only after its change is committed; a duplicate is harmless.
+- A consumer session creates the group, then reconciles over HTTP; a new session follows a start, a failure of Redis, a lost group or a stream trimmed past the last entry read.
+- There is no periodic reconciliation.
+
+## Wake-up signals
+- Background workers look for work only when told or when it is due (`internal/platform/wake`).
+- Postgres is the source of truth: a Redis Pub/Sub message only means "there is work" and carries no data.
+- Each worker of a service has one channel, `<service>:wake:<worker>`.
+- A worker subscribes before it reads the database, and runs a round at start and on every new subscription.
+- A signal is published after the commit; a failed publish is retried with a backoff until it succeeds, without blocking the request.
+- A signal that arrives during a round causes exactly one more round.
+- Between rounds a worker sleeps until a signal or the next due time; with no due time it waits for the signal.
+- A round that fails or makes no progress is followed by a backoff from 5 s doubling to 1 h.
+- While Redis is down background work is delayed and nothing else: requests are served, and the work committed meanwhile is done after Redis returns, without a restart.
+- A worker whose work only becomes due by age sleeps until that time and needs no signal.
 
 ## Copied code
 
 Services are independent, so some code is copied, not shared. A change to a copied file is applied to every copy.
 
 - `internal/platform/{envcfg,httpx,health}` is present in services with an HTTP server of their own. Copies may differ by service-specific files.
+- `internal/platform/events` and `internal/platform/wake` are present in `tgpool`, `blobstore` and `s3`.
 - `internal/clients/<service>` is copied into each caller of that service.
 - `internal/clients/tgpool` is present in `blobstore`.
 - `internal/clients/blobstore` is present in `s3`.

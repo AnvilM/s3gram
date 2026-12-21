@@ -68,6 +68,11 @@ func (s *Service) PutObject(ctx context.Context, p PutParams) (PutResult, error)
 	if _, err := s.bucket(ctx, p.Bucket); err != nil {
 		return PutResult{}, err
 	}
+	if p.Size != 0 {
+		if err := s.admit(ctx); err != nil {
+			return PutResult{}, err
+		}
+	}
 
 	var (
 		blobID uuid.UUID
@@ -146,6 +151,32 @@ func (s *Service) PutObject(ctx context.Context, p PutParams) (PutResult, error)
 	return PutResult{ETag: etag}, nil
 }
 
+// admit refuses an upload, before its body is read and before an intent is written, when blobstore cannot take
+// it soon.
+func (s *Service) admit(ctx context.Context) error {
+	wait, err := s.blobs.Capacity(ctx)
+	if err != nil {
+		return limitFailure(err)
+	}
+	if wait > s.opts.AdmissionMaxWait {
+		return s3err.SlowDownAfter(wait)
+	}
+	return nil
+}
+
+// limitFailure turns a send limit or a missing target of blobstore into the S3 error; any other error is kept.
+func limitFailure(err error) error {
+	var limit *blobstore.LimitError
+	var none *blobstore.NoTargetError
+	switch {
+	case errors.As(err, &limit):
+		return s3err.SlowDownAfter(limit.RetryAfter)
+	case errors.As(err, &none):
+		return s3err.UnavailableAfter(none.RetryAfter)
+	}
+	return err
+}
+
 // upload records an intent for a new blob id, streams the body to blobstore
 // under it and returns the id with the digests of what was stored. An empty
 // stream is not an error: it returns empty digests and the id of the spent intent.
@@ -164,7 +195,7 @@ func (s *Service) upload(ctx context.Context, body io.Reader) (uuid.UUID, Digest
 	case errors.Is(err, blobstore.ErrEmpty):
 		return id, emptyDigests, nil
 	case err != nil:
-		return id, Digests{}, err
+		return id, Digests{}, limitFailure(err)
 	}
 	return id, Digests{Size: stored.Size, MD5: stored.MD5, SHA256: stored.SHA256}, nil
 }

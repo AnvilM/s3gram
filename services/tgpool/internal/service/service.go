@@ -1,5 +1,5 @@
 // Package service holds the rules of tgpool: spooling and size limits, location
-// validation, error mapping and best-effort deletion.
+// validation, error mapping and the deletion queue.
 package service
 
 import (
@@ -11,29 +11,39 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"time"
 
 	"project/tgpool/internal/driver"
 	"project/tgpool/internal/platform/httpx"
 	"project/tgpool/internal/registry"
 )
 
+// noTargetRetryAfter is the Retry-After of an upload that nothing can take.
+const noTargetRetryAfter = time.Minute
+
 // Pinger checks that the database answers.
 type Pinger interface {
 	Ping(ctx context.Context) error
+}
+
+// DeleteQueue keeps accepted deletions until they are carried out.
+type DeleteQueue interface {
+	Enqueue(ctx context.Context, loc driver.Location) error
 }
 
 // Service stores and serves files through a driver.
 type Service struct {
 	drv          driver.Driver
 	db           Pinger
+	deletes      DeleteQueue
 	tmpDir       string
 	maxFileBytes int64
 	log          *slog.Logger
 }
 
 // New creates a Service. Uploads are spooled in tmpDir.
-func New(drv driver.Driver, db Pinger, tmpDir string, maxFileBytes int64, log *slog.Logger) *Service {
-	return &Service{drv: drv, db: db, tmpDir: tmpDir, maxFileBytes: maxFileBytes, log: log}
+func New(drv driver.Driver, db Pinger, deletes DeleteQueue, tmpDir string, maxFileBytes int64, log *slog.Logger) *Service {
+	return &Service{drv: drv, db: db, deletes: deletes, tmpDir: tmpDir, maxFileBytes: maxFileBytes, log: log}
 }
 
 // Stored is a stored file: where it is and how big it is.
@@ -44,6 +54,15 @@ type Stored struct {
 
 // Put stores one file in a pair chosen by opts.
 func (s *Service) Put(ctx context.Context, body io.Reader, contentLength int64, opts driver.PutOptions) (Stored, error) {
+	if err := s.checkSize(contentLength); err != nil {
+		return Stored{}, err
+	}
+	// The slot is taken before the body is read: a limited upload reads and stores nothing.
+	pair, err := s.drv.Reserve(opts)
+	if err != nil {
+		return Stored{}, s.mapErr("put", err)
+	}
+	opts.Reserved = &pair
 	path, size, err := s.spool(body, contentLength)
 	if err != nil {
 		return Stored{}, err
@@ -97,12 +116,17 @@ func (s *Service) Copy(ctx context.Context, req CopyRequest) (Stored, error) {
 	return Stored{Location: loc, Size: req.Size}, nil
 }
 
-// spool copies the body into a temp file while counting its bytes.
-func (s *Service) spool(body io.Reader, contentLength int64) (string, int64, error) {
+// checkSize refuses a declared length above the stored file limit.
+func (s *Service) checkSize(contentLength int64) error {
 	// INV TGP-2: a file above the limit is refused before anything is sent anywhere.
 	if contentLength > s.maxFileBytes {
-		return "", 0, httpx.PayloadTooLarge("file is larger than the stored file limit")
+		return httpx.PayloadTooLarge("file is larger than the stored file limit")
 	}
+	return nil
+}
+
+// spool copies the body into a temp file while counting its bytes.
+func (s *Service) spool(body io.Reader, contentLength int64) (string, int64, error) {
 	f, err := os.CreateTemp(s.tmpDir, "put-*")
 	if err != nil {
 		return "", 0, fmt.Errorf("create spool file: %w", err)
@@ -152,22 +176,25 @@ func (s *Service) Read(ctx context.Context, loc driver.Location, offset, length 
 		if ctx.Err() != nil {
 			return driver.Stream{}, ctx.Err()
 		}
-		return driver.Stream{}, s.mapErr("read", fmt.Errorf("%w: first byte: %v", driver.ErrUnavailable, err))
+		return driver.Stream{}, s.mapErr("read", fmt.Errorf("%w: first byte: %w", driver.ErrUnavailable, err))
 	}
 	body := &primedBody{Reader: io.MultiReader(bytes.NewReader(first), stream.Body), closer: stream.Body}
 	return driver.Stream{Body: body, Length: stream.Length}, nil
 }
 
-// Delete removes a file. A failure is logged and never returned.
+// Delete accepts the deletion of a file: it is recorded and carried out later.
 func (s *Service) Delete(ctx context.Context, loc driver.Location) error {
-	if err := validateLocation(loc); err != nil {
+	var problems httpx.Problems
+	if loc.ChatID == 0 {
+		problems.Add("location.chat_id", "required")
+	}
+	if loc.MessageID <= 0 {
+		problems.Add("location.message_id", "must be positive")
+	}
+	if err := problems.Err(); err != nil {
 		return err
 	}
-	// INV TGP-4: deletion is best effort and never fails the caller because of the storage.
-	if err := s.drv.Delete(ctx, loc); err != nil {
-		s.log.Warn("delete failed", "err", err)
-	}
-	return nil
+	return s.deletes.Enqueue(ctx, loc)
 }
 
 // Health reports whether the database answers and the driver can work.
@@ -188,7 +215,12 @@ func validateLocation(loc driver.Location) error {
 
 // mapErr turns a driver error into an API error.
 func (s *Service) mapErr(op string, err error) error {
+	var le *driver.LimitError
 	switch {
+	case errors.As(err, &le):
+		return httpx.RateLimited(http.StatusTooManyRequests, le.RetryAfter)
+	case errors.Is(err, registry.ErrNoTarget):
+		return httpx.NoTarget(noTargetRetryAfter)
 	case errors.Is(err, driver.ErrNotFound):
 		return httpx.NotFound("file not found")
 	case errors.Is(err, driver.ErrCannotForward):

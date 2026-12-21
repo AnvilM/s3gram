@@ -13,7 +13,7 @@ import (
 	"project/blobstore/internal/repo"
 )
 
-// verifiedStream is a whole stored file read through tgpool at a limited rate, whose chunk ranges are hashed
+// verifiedStream is the source of a resend: a whole stored file read through tgpool at a limited rate, whose chunk ranges are hashed
 // against their recorded SHA-256 as the bytes pass. It handles ciphertext only.
 type verifiedStream struct {
 	r    io.Reader

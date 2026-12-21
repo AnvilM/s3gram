@@ -29,6 +29,8 @@ func New(svc *service.Service) http.Handler {
 	mux.HandleFunc("PUT /internal/v1/blobs/{id}", httpx.Handle(a.putBlob))
 	mux.HandleFunc("GET /internal/v1/blobs/{id}", httpx.Handle(a.getBlob))
 	mux.HandleFunc("DELETE /internal/v1/blobs/{id}", httpx.Handle(a.deleteBlob))
+	mux.HandleFunc("GET /internal/v1/capacity", httpx.Handle(a.capacity))
+	mux.HandleFunc("GET /internal/v1/blob-states", httpx.Handle(a.blobStates))
 	mux.HandleFunc("GET /admin/v1/storage/usage", httpx.Handle(a.usage))
 	mux.Handle("/", httpx.NotFoundHandler())
 	return mux
@@ -49,6 +51,21 @@ func (a *handler) healthz(w http.ResponseWriter, r *http.Request) error {
 		return httpx.UpstreamUnavailable(http.StatusServiceUnavailable, "database unavailable")
 	}
 	httpx.WriteJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+	return nil
+}
+
+type capacityResponse struct {
+	// RetryAfterMS is the wait until a new write can be sent; 0 when it can be sent now.
+	RetryAfterMS int64 `json:"retry_after_ms"`
+}
+
+func (a *handler) capacity(w http.ResponseWriter, r *http.Request) error {
+	wait, err := a.svc.Capacity(r.Context())
+	if err != nil {
+		return err
+	}
+	ms := int64((wait + time.Millisecond - 1) / time.Millisecond)
+	httpx.WriteJSON(w, http.StatusOK, capacityResponse{RetryAfterMS: ms})
 	return nil
 }
 
@@ -152,4 +169,57 @@ func (f *flushWriter) Write(p []byte) (int, error) {
 		_ = f.rc.Flush()
 	}
 	return n, err
+}
+
+// maxStatesLimit is the largest and the default page of blob states.
+const maxStatesLimit = 500
+
+type blobStateItem struct {
+	ID       string `json:"id"`
+	State    string `json:"state"`
+	Revision int64  `json:"revision"`
+}
+
+type blobStatesResponse struct {
+	Items []blobStateItem `json:"items"`
+	// Next is the value of after for the next page; empty on the last page.
+	Next string `json:"next"`
+	// Watermark is set on the first page: every change up to this revision is visible in the pages.
+	Watermark int64 `json:"watermark"`
+}
+
+func (a *handler) blobStates(w http.ResponseWriter, r *http.Request) error {
+	q := r.URL.Query()
+	after, limit := uuid.Nil, maxStatesLimit
+	var problems httpx.Problems
+	if v := q.Get("after"); v != "" {
+		id, err := uuid.Parse(v)
+		if err != nil {
+			problems.Add("after", "must be a UUID")
+		}
+		after = id
+	}
+	if v := q.Get("limit"); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n <= 0 || n > maxStatesLimit {
+			problems.Addf("limit", "must be between 1 and %d", maxStatesLimit)
+		}
+		limit = n
+	}
+	if err := problems.Err(); err != nil {
+		return err
+	}
+	page, err := a.svc.BlobStates(r.Context(), after, limit)
+	if err != nil {
+		return err
+	}
+	out := blobStatesResponse{Items: make([]blobStateItem, len(page.Items)), Watermark: page.Watermark}
+	for i, s := range page.Items {
+		out.Items[i] = blobStateItem{ID: s.ID.String(), State: s.State, Revision: s.Revision}
+	}
+	if page.Next != uuid.Nil {
+		out.Next = page.Next.String()
+	}
+	httpx.WriteJSON(w, http.StatusOK, out)
+	return nil
 }

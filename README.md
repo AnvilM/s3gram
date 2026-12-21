@@ -1,8 +1,8 @@
 # Backend
 
-Independent Go services (including the `nginx` `gateway`) and `postgres`.
+Independent Go services (including the `nginx` `gateway`) `postgres` and `redis`.
 
-Each service is a separate Go module with its own database and database role, its own env file, and its own Dockerfiles. There is no shared code. Services communicate exclusively over HTTP.
+Each service is a separate Go module with its own database and database role, its own env file, and its own Dockerfiles. There is no shared code. Services communicate over HTTP and Redis streams ([docs/shared.md](docs/shared.md#events)).
 
 Only the `gateway` is exposed externally: `:8080` for the admin routes and `:8090` for the S3 endpoint (`GATEWAY_HOST_PORT`, `GATEWAY_S3_HOST_PORT`).
 
@@ -49,10 +49,10 @@ docker compose --env-file env/prod/compose.env -f docker-compose.prod.yml up -d 
 
 - Only `tgpool` has internet access: outbound HTTPS requests to `api.telegram.org`. No incoming ports are exposed except for the `gateway`.
 - Dev and prod run the same code on the same storage: Telegram. There is no local storage mode, so dev needs a test bot and a private test chat that the bot is an administrator of; never point dev at the chats of prod.
-- Named volumes: `pg_data` (Postgres) and `tgpool_data`.
+- Named volumes: `pg_data` (Postgres), `redis_data` (Redis) and `tgpool_data`.
 - `tgpool` keeps its cache and temporary files in the named volume `tgpool_data`, mounted at `/data` (`cache/`, `tmp/`); no other service uses it.
 - `tgpool` keeps the bots, chats and links in its own database `tgpool`, and the owner manages them through the admin routes under `/admin/v1/pool` on the main gateway port with the master token. There are no bot token variables: bot tokens are stored sealed with `TGPOOL_MASTER_KEY`, the same value as `BLOBSTORE_MASTER_KEY`. Details: [services/tgpool/SERVICE.md](services/tgpool/SERVICE.md).
-- `blobstore` encrypts every chunk with keys wrapped by a master key: `BLOBSTORE_MASTER_KEY` is 32 random bytes in standard base64 (`openssl rand -base64 32`). Keep a copy outside the system; without it no blob can be read. `env/dev.example` carries a fixed key for local use only. `blobstore` also keeps replicas of every stored file, packs small blobs into shared stored files and can scrub the stored files in the background; the settings are in `env/<env>/blobstore.env`, the behavior in [services/blobstore/SERVICE.md](services/blobstore/SERVICE.md).
+- `blobstore` encrypts every chunk with keys wrapped by a master key: `BLOBSTORE_MASTER_KEY` is 32 random bytes in standard base64 (`openssl rand -base64 32`). Keep a copy outside the system; without it no blob can be read. `env/dev.example` carries a fixed key for local use only. `blobstore` also keeps replicas of every stored file and packs small blobs into shared stored files; the settings are in `env/<env>/blobstore.env`, the behavior in [services/blobstore/SERVICE.md](services/blobstore/SERVICE.md).
 - `s3` serves the S3 protocol on port 8084 inside the compose network; S3 clients reach it through the gateway on port 8090 with an access key. Details: [services/s3/SERVICE.md](services/s3/SERVICE.md).
 - `iam` verifies the signatures of S3 requests and keeps the access keys; the secrets of the keys are encrypted with `IAM_MASTER_KEY`, the same value as `BLOBSTORE_MASTER_KEY`. A root access key and the master token of the admin routes are set in `env/<env>/iam.env`; further keys are created through the admin route, see [services/iam/SERVICE.md](services/iam/SERVICE.md).
 - Each service reads only its own env file (`env_file:` in Compose). `compose.env` contains only host ports used for Compose variable interpolation.

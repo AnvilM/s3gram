@@ -6,19 +6,29 @@ CREATE TABLE blobs (
     md5            bytea,
     sha256         bytea,
     wrapped_key    bytea,
+    -- availability is derived from the files of the chunks and the pool health; it matters for stored blobs only.
+    availability          text NOT NULL DEFAULT 'ok' CHECK (availability IN ('ok', 'unavailable', 'lost')),
+    availability_revision bigint NOT NULL DEFAULT 0,
     created_at     timestamptz NOT NULL DEFAULT now(),
     deleted_at     timestamptz
 );
 CREATE INDEX blobs_state_deleted_at_idx ON blobs (state, deleted_at);
+CREATE INDEX blobs_not_ok_idx ON blobs (id) WHERE state = 'stored' AND availability <> 'ok';
 
 -- A group is one stored file and its replicas: identical bytes.
 CREATE TABLE file_groups (
     id            bigserial PRIMARY KEY,
     size          bigint NOT NULL,
     repair_due_at timestamptz,
+    -- A group without chunks is purged when purge_retry_at is null or past; a failed purge postpones it.
+    purge_attempts int NOT NULL DEFAULT 0,
+    purge_retry_at timestamptz,
+    -- Set when the files of the group change, until the availability of its blobs is derived again.
+    availability_dirty boolean NOT NULL DEFAULT false,
     created_at    timestamptz NOT NULL DEFAULT now()
 );
 CREATE INDEX file_groups_repair_due_idx ON file_groups (repair_due_at) WHERE repair_due_at IS NOT NULL;
+CREATE INDEX file_groups_dirty_idx ON file_groups (id) WHERE availability_dirty;
 
 CREATE TABLE stored_files (
     id             bigserial PRIMARY KEY,
@@ -49,16 +59,24 @@ CREATE TABLE chunks (
 );
 CREATE INDEX chunks_group_id_idx ON chunks (group_id);
 
--- The scrub walks the file groups by id; this single row is where it stands.
-CREATE TABLE scrub_state (
-    id              boolean PRIMARY KEY DEFAULT true CHECK (id),
-    last_group_id   bigint NOT NULL DEFAULT 0,
-    pass_started_at timestamptz
+-- The single row counts the changes of availability.
+CREATE TABLE availability_revision (
+    single boolean PRIMARY KEY DEFAULT true CHECK (single),
+    value  bigint NOT NULL
 );
-INSERT INTO scrub_state (id) VALUES (true);
+INSERT INTO availability_revision (value) VALUES (0);
+
+-- Events that are committed and not yet in their stream.
+CREATE TABLE event_outbox (
+    id         bigserial PRIMARY KEY,
+    stream     text NOT NULL,
+    payload    jsonb NOT NULL,
+    created_at timestamptz NOT NULL DEFAULT now()
+);
 
 -- +goose Down
-DROP TABLE scrub_state;
+DROP TABLE event_outbox;
+DROP TABLE availability_revision;
 DROP TABLE chunks;
 DROP TABLE stored_files;
 DROP TABLE file_groups;

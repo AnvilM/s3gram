@@ -12,6 +12,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"project/s3/internal/platform/wake"
 	"project/s3/internal/repo"
 )
 
@@ -31,21 +32,22 @@ type BlobDeleter interface {
 
 // Processor delivers outbox rows.
 type Processor struct {
-	repo     *repo.Repo
-	blobs    BlobDeleter
-	interval time.Duration
-	batch    int
+	repo  *repo.Repo
+	blobs BlobDeleter
+	wake  *wake.Signal
+	batch int
 }
 
-// New creates a Processor. interval is the period of Run and batch the number
-// of rows taken per round.
-func New(r *repo.Repo, blobs BlobDeleter, interval time.Duration, batch int) *Processor {
-	return &Processor{repo: r, blobs: blobs, interval: interval, batch: batch}
+// New creates a Processor. batch is the number of rows taken per round.
+func New(r *repo.Repo, blobs BlobDeleter, signal *wake.Signal, batch int) *Processor {
+	return &Processor{repo: r, blobs: blobs, wake: signal, batch: batch}
 }
 
 // Deliver tries the rows with the ids once, right after the transaction that
-// wrote them. A failed row is left untouched for Run.
+// wrote them, and then signals the worker. A failed row is left untouched for Run.
 func (p *Processor) Deliver(ctx context.Context, ids []int64) {
+	// The worker is signalled after this attempt, so that it does not deliver the same rows at the same time.
+	defer p.wake.Notify()
 	rows, err := p.repo.OutboxByIDs(ctx, ids)
 	if err != nil {
 		slog.WarnContext(ctx, "load outbox rows failed", "err", err)
@@ -66,46 +68,43 @@ func (p *Processor) Deliver(ctx context.Context, ids []int64) {
 	}
 }
 
-// Run delivers due rows every interval until ctx is cancelled. A failed row is
-// postponed with exponential backoff; an error never stops the loop.
+// Run delivers due rows until ctx is cancelled: when rows are written and at the earliest next attempt. A failed
+// row is postponed with exponential backoff; an error never stops the loop.
 func (p *Processor) Run(ctx context.Context) {
 	// INV OBJ-14: a worker stops only when its context is cancelled; an error ends a round, never the loop.
-	t := time.NewTicker(p.interval)
-	defer t.Stop()
-	for {
-		p.drain(ctx)
-		select {
-		case <-ctx.Done():
-			return
-		case <-t.C:
-		}
-	}
+	p.wake.Run(ctx, p.round)
 }
 
-// drain works through the due rows, one batch after another while batches are full.
-func (p *Processor) drain(ctx context.Context) {
-	for ctx.Err() == nil {
-		rows, err := p.repo.DueOutbox(ctx, p.batch)
-		if err != nil {
-			if ctx.Err() == nil {
-				slog.ErrorContext(ctx, "load due outbox rows failed", "err", err)
-			}
-			return
+// round works through one batch of due rows.
+func (p *Processor) round(ctx context.Context) (time.Duration, error) {
+	rows, err := p.repo.DueOutbox(ctx, p.batch)
+	if err != nil {
+		return 0, fmt.Errorf("load due outbox rows: %w", err)
+	}
+	settled := 0
+	for _, row := range rows {
+		if ctx.Err() != nil {
+			return 0, ctx.Err()
 		}
-		settled := 0
-		for _, row := range rows {
-			if ctx.Err() != nil {
-				return
-			}
-			if p.settle(ctx, row) {
-				settled++
-			}
-		}
-		// A row that could be neither completed nor postponed stays due; stop instead of spinning on it.
-		if len(rows) < p.batch || settled < len(rows) {
-			return
+		if p.settle(ctx, row) {
+			settled++
 		}
 	}
+	// A row that could be neither completed nor postponed stays due; back off instead of spinning on it.
+	if settled < len(rows) {
+		return 0, wake.ErrStalled
+	}
+	if len(rows) >= p.batch {
+		return 0, nil
+	}
+	wait, ok, err := p.repo.NextOutbox(ctx)
+	switch {
+	case err != nil:
+		return 0, err
+	case !ok:
+		return wake.Idle, nil
+	}
+	return wait, nil
 }
 
 // settle delivers a row and then removes it, or postpones it. It reports

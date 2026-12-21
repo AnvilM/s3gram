@@ -1,9 +1,9 @@
-// Pool registry of tgpool: bots, chats, links, probe and the selection plan.
+// Pool registry of tgpool: bots, chats, links and the selection plan.
 import * as api from '../api.js';
 import { h, badge, button, confirmDialog, details, errorPanel, errorText, fmtDate, formModal, healthBadge, infoDialog, attempt, parseLines, table, toast } from '../ui.js';
 
 const TABS = ['bots', 'chats', 'links', 'tools'];
-const TITLES = { bots: 'Bots', chats: 'Chats', links: 'Links', tools: 'Probe and plan' };
+const TITLES = { bots: 'Bots', chats: 'Chats', links: 'Links', tools: 'Plan' };
 const ENTITY_STATES = ['active', 'disabled', 'draining'];
 const LINK_STATES = ['active', 'disabled'];
 
@@ -149,7 +149,7 @@ async function createChat(data, reload) {
         label: 'Role (pool)',
         required: true,
         value: roles.includes('data') || !roles.length ? 'data' : roles[0],
-        hint: `Lower-case name of the pool, for example data or mirror${roles.length ? '. In use: ' + roles.join(', ') : ''}. control is reserved for recovery snapshots. The role never changes.`,
+        hint: `Lower-case name of the pool, for example data or mirror${roles.length ? '. In use: ' + roles.join(', ') : ''}. The role never changes.`,
       },
       { name: 'label', label: 'Label', hint: 'Optional, at most 64 characters.' },
       { name: 'domain', label: 'Failure domain', hint: 'Optional. Typically the Telegram account that owns the chat.' },
@@ -255,8 +255,8 @@ function chatsTab(data, reload) {
 
 // ---- links ----
 
-/** The duties a link to a chat of the role may carry. */
-const dutiesFor = (role) => (role === 'control' ? ['control'] : ['ingest', 'replicate']);
+/** The duties a link may carry. */
+const DUTIES = ['ingest', 'replicate'];
 
 async function saveLink(data, reload, link) {
   const bots = data.bots.filter((b) => !b.deleted_at);
@@ -265,13 +265,10 @@ async function saveLink(data, reload, link) {
     toast('Register at least one bot and one chat first', 'error');
     return;
   }
-  const chatById = (id) => chats.find((c) => String(c.id) === String(id));
-  const role = (v) => (chatById(v.chat_id) || { role: 'data' }).role;
-
   const res = await formModal({
     title: link ? `Edit link ${link.bot_id} → ${link.chat_id}` : 'Create link',
     submitLabel: 'Save',
-    intro: 'A link lets one bot act in one chat. Saving probes the link at once.',
+    intro: 'A link lets one bot act in one chat. Saving checks the link at once.',
     fields: [
       link
         ? { name: 'bot_label', label: 'Bot', value: String(link.bot_id), disabled: true }
@@ -283,9 +280,9 @@ async function saveLink(data, reload, link) {
         name: 'duties',
         label: 'Duties',
         type: 'checkboxes',
-        value: link ? link.duties : dutiesFor((chats[0] || {}).role),
-        options: (v) => dutiesFor(link ? (data.chats.find((c) => c.id === link.chat_id) || {}).role : role(v)),
-        hint: 'A control chat takes exactly control; any other chat takes ingest and/or replicate.',
+        value: link ? link.duties : DUTIES,
+        options: DUTIES,
+        hint: 'ingest and/or replicate.',
       },
       { name: 'admin_state', label: 'State', type: 'select', options: LINK_STATES, value: link ? link.admin_state : 'active' },
     ],
@@ -340,28 +337,15 @@ function linksTab(data, reload) {
   );
 }
 
-// ---- probe and plan ----
+// ---- plan ----
 
-function toolsTab(data, reload) {
+function toolsTab(data) {
   const roles = [...new Set(data.chats.map((c) => c.role))];
   const result = h('div', { class: 'plan-result' });
 
-  const probeBtn = button('Run probe round now', {
-    onClick: async () => {
-      probeBtn.disabled = true;
-      await run(() => api.pool.probe(), 'Probe round finished', reload);
-      probeBtn.disabled = false;
-    },
-  });
-
-  const purpose = h('select', { id: 'plan-purpose' }, ['ingest', 'replicate', 'control'].map((p) => h('option', { value: p }, p)));
+  const purpose = h('select', { id: 'plan-purpose' }, DUTIES.map((p) => h('option', { value: p }, p)));
   const poolName = h('input', { id: 'plan-pool', type: 'text', value: roles.includes('data') || !roles.length ? 'data' : roles[0], list: 'plan-roles' });
   const avoid = h('textarea', { id: 'plan-avoid', rows: 3, placeholder: '123456:-1001234567890' });
-  purpose.addEventListener('change', () => {
-    if (purpose.value === 'control') poolName.value = 'control';
-    else if (poolName.value === 'control') poolName.value = roles.find((r) => r !== 'control') || 'data';
-  });
-
   const planBtn = button('Show plan', { kind: 'primary', type: 'submit' });
   const form = h(
     'form',
@@ -385,12 +369,7 @@ function toolsTab(data, reload) {
     planBtn.disabled = false;
   });
 
-  return h(
-    'div',
-    { class: 'two-col' },
-    h('section', { class: 'card' }, h('h2', {}, 'Probe'), h('p', { class: 'muted' }, 'Asks Telegram about every bot and link now and stores what it learns, instead of waiting for the next scheduled round.'), probeBtn),
-    h('section', { class: 'card' }, h('h2', {}, 'Selection plan'), h('p', { class: 'muted' }, 'Shows which bot and chat a send would choose right now. It reserves nothing.'), form, result)
-  );
+  return h('section', { class: 'card' }, h('h2', {}, 'Selection plan'), h('p', { class: 'muted' }, 'Shows which bot and chat a send would choose right now. It reserves nothing.'), form, result);
 }
 
 const RENDER = { bots: botsTab, chats: chatsTab, links: linksTab, tools: toolsTab };
@@ -403,7 +382,8 @@ export async function mount(root, ctx) {
 
   function paint() {
     warnings.replaceChildren(
-      data.warnings.length ? h('div', { class: 'panel panel-warn' }, h('strong', {}, 'Warnings'), h('ul', { class: 'warnings' }, data.warnings.map((w) => h('li', {}, w)))) : null
+      data.warnings.length ? h('div', { class: 'panel panel-warn' }, h('strong', {}, 'Warnings'), h('ul', { class: 'warnings' }, data.warnings.map((w) => h('li', {}, w)))) : null,
+      h('p', { class: 'muted' }, 'Failed deletions: ' + data.failed_deletes)
     );
     body.replaceChildren(RENDER[tab](data, reload));
   }

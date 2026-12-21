@@ -40,6 +40,8 @@ type Options struct {
 	PackMaxBlobBytes int
 	// MaxStoredFileBytes is the largest stored file, which bounds a pack.
 	MaxStoredFileBytes int64
+	// MaxLimitWait is the longest total wait for send limits of one stored file, or of one chunk of a running read.
+	MaxLimitWait time.Duration
 }
 
 // Service stores and serves blobs.
@@ -53,6 +55,8 @@ type Service struct {
 	packMax   int
 	packer    *packer
 	writes    chan struct{}
+	// maxLimitWait bounds the waiting for send limits.
+	maxLimitWait time.Duration
 	// rotation spreads reads over the copies of a group.
 	rotation atomic.Uint64
 	log      *slog.Logger
@@ -61,15 +65,16 @@ type Service struct {
 // New creates a Service.
 func New(r *repo.Repo, k *keys.Wrapper, tg *tgpool.Client, health *PoolHealth, opts Options, log *slog.Logger) *Service {
 	s := &Service{
-		repo:      r,
-		keys:      k,
-		tg:        tg,
-		health:    health,
-		chunkSize: opts.ChunkSize,
-		pools:     opts.CopyPools,
-		packMax:   opts.PackMaxBlobBytes,
-		writes:    make(chan struct{}, opts.MaxConcurrentWrites),
-		log:       log,
+		repo:         r,
+		keys:         k,
+		tg:           tg,
+		health:       health,
+		chunkSize:    opts.ChunkSize,
+		pools:        opts.CopyPools,
+		packMax:      opts.PackMaxBlobBytes,
+		writes:       make(chan struct{}, opts.MaxConcurrentWrites),
+		maxLimitWait: opts.MaxLimitWait,
+		log:          log,
 	}
 	s.packer = newPacker(s, opts.MaxStoredFileBytes)
 	return s
@@ -223,7 +228,7 @@ func (s *Service) storeChunk(ctx context.Context, id uuid.UUID, dataKey []byte, 
 		CiphertextSHA256: sum[:],
 	}}))
 	if err != nil {
-		s.dropFile(ctx, loc)
+		s.dropFile(ctx, loc, int64(len(file)))
 		return fmt.Errorf("record chunk %d: %w", index, err)
 	}
 	return nil

@@ -27,19 +27,36 @@ func (s *Service) CreateBucket(ctx context.Context, name string) error {
 	return nil
 }
 
-// DeleteBucket removes an empty bucket.
+// DeleteBucket removes a bucket that holds no unfinished upload and no object but lost ones, which it erases.
 func (s *Service) DeleteBucket(ctx context.Context, name string) error {
+	var outboxIDs []int64
 	err := s.repo.InTx(ctx, func(tx *repo.Tx) error {
 		b, err := tx.LockBucket(ctx, name, true)
 		if err != nil {
 			return err
 		}
-		has, err := tx.BucketHasObjects(ctx, b.ID)
+		// The lost objects are taken once: exactly these are erased, any other object blocks.
+		lost, err := tx.LostObjects(ctx, b.ID)
+		if err != nil {
+			return err
+		}
+		has, err := tx.BucketHasObjects(ctx, b.ID, lost)
 		if err != nil {
 			return err
 		}
 		if has {
 			return repo.ErrBucketNotEmpty
+		}
+		// INV OBJ-3: the manifest drops, the reference counts and the outbox rows are one transaction.
+		for _, id := range lost {
+			released, err := tx.DropManifest(ctx, id)
+			if err != nil {
+				return err
+			}
+			outboxIDs = append(outboxIDs, released...)
+			if err := tx.DeleteObject(ctx, id); err != nil {
+				return err
+			}
 		}
 		return tx.DeleteBucket(ctx, b.ID)
 	})
@@ -48,8 +65,11 @@ func (s *Service) DeleteBucket(ctx context.Context, name string) error {
 		return noSuchBucket()
 	case errors.Is(err, repo.ErrBucketNotEmpty):
 		return s3err.New(s3err.BucketNotEmpty, "The bucket you tried to delete is not empty.")
+	case err != nil:
+		return err
 	}
-	return err
+	s.deliverAsync(ctx, outboxIDs)
+	return nil
 }
 
 // HeadBucket checks that a bucket exists.

@@ -21,7 +21,7 @@ The bots, chats and links that `tgpool` sends through, and how it chooses among 
 - `disabled` pauses new sends; the files stay readable and keep counting as healthy copies.
 - `draining` pauses new sends and the files stop counting as healthy copies, so that `blobstore` replaces them elsewhere.
 - `health` is `pending`, `ok` or `dead`; it is set only by `tgpool` and never by the owner.
-- A link also records the rights a probe observed: `can_post`, `can_delete`.
+- A link also records the rights a check observed: `can_post`, `can_delete`.
 - Derived flags are computed from the view and never stored: usable, readable, counts, forwardable, adoptable. Their definitions are the methods in `internal/registry/view.go`.
 - A location is readable when its bot and its chat are known and neither is deleted or dead.
 - A location counts as a healthy copy when it is readable and neither its bot nor its chat is draining.
@@ -37,11 +37,20 @@ The bots, chats and links that `tgpool` sends through, and how it chooses among 
 - A chat named by the avoid list is never used.
 - Tier 1 drops the bots of the avoid list and every bot or chat whose domain is a domain of an avoided pair.
 - Tier 2 drops only the bots of the avoid list; tier 3 keeps all candidates.
-- The first non-empty tier is used; with none, the send fails as unavailable.
+- The first non-empty tier is used; with none, the send fails as `no_target`.
 - Inside the tier the links rotate round-robin, and the first one whose limits allow a send now is taken and its slot reserved.
-- When every link of the tier is limited, the call waits for the earliest availability, bounded by the request context, and chooses the tier again after each wait, because the registry may change meanwhile.
+- When every link of the tier is limited, nothing is reserved and the answer is the shortest wait among them; a selection never waits.
+- The capacity route answers that wait for an upload into a pool, without reserving a slot or moving the rotation.
 - The plan route of the admin API answers what a selection would choose now, without reserving a slot.
 - Limits, rotation state and the block after a `429` live in memory outside the view, so they survive a rebuild.
+
+## Warnings
+- A chat with an `ingest` bot and no other usable bot with a usable `replicate` link to it is listed as having no second bot with the replicate duty: its files cannot be re-copied out of it once that bot dies.
+
+## Pool events
+- A write that changes registry or health rows adds a `pool.events` entry in the same transaction; a write that changes nothing adds none (BD-0016).
+- The revision of an entry is its outbox id.
+- The entry is sent only after the view holds the change, so a reader of the pool health that follows the entry sees it.
 
 ## Changes by the owner
 - A new bot is validated with `getMe` before it is stored; a replaced token must belong to the same bot id.

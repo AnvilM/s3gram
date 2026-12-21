@@ -92,7 +92,7 @@ func (a *handler) getObject(w http.ResponseWriter, r *http.Request, t target) er
 	// The first blob is opened before any header is written, so that a failure here is an error answer.
 	var body io.ReadCloser = http.NoBody
 	if !head {
-		if body, err = a.svc.OpenRange(r.Context(), manifest, start, length); err != nil {
+		if body, err = a.svc.OpenRange(r.Context(), obj, manifest, start, length); err != nil {
 			return err
 		}
 	}

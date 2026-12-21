@@ -52,12 +52,43 @@ func (t *Tx) LockBucket(ctx context.Context, name string, exclusive bool) (Bucke
 	return b, nil
 }
 
-// BucketHasObjects reports whether any object or unfinished multipart upload belongs to the bucket.
-func (t *Tx) BucketHasObjects(ctx context.Context, bucketID int64) (bool, error) {
+// LostObjects returns the ids of the lost objects of a bucket.
+func (t *Tx) LostObjects(ctx context.Context, bucketID int64) ([]int64, error) {
+	rows, err := t.tx.Query(ctx, `SELECT id FROM objects WHERE bucket_id = $1 AND `+lostObject, bucketID)
+	if err != nil {
+		return nil, fmt.Errorf("select lost objects: %w", err)
+	}
+	defer rows.Close()
+	ids := []int64{}
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, fmt.Errorf("scan lost object: %w", err)
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read lost objects: %w", err)
+	}
+	return ids, nil
+}
+
+// ObjectLost reports whether a blob of the manifest of an object is lost.
+func (t *Tx) ObjectLost(ctx context.Context, objectID int64) (bool, error) {
+	var lost bool
+	if err := t.tx.QueryRow(ctx, `SELECT `+lostObject+` FROM objects WHERE id = $1`, objectID).Scan(&lost); err != nil {
+		return false, fmt.Errorf("check lost object: %w", err)
+	}
+	return lost, nil
+}
+
+// BucketHasObjects reports whether an object other than those of except, or an unfinished multipart upload,
+// belongs to the bucket. except is non-nil.
+func (t *Tx) BucketHasObjects(ctx context.Context, bucketID int64, except []int64) (bool, error) {
 	var has bool
 	if err := t.tx.QueryRow(ctx,
-		`SELECT EXISTS (SELECT 1 FROM objects WHERE bucket_id = $1)
-		     OR EXISTS (SELECT 1 FROM multipart_uploads WHERE bucket_id = $1)`, bucketID).Scan(&has); err != nil {
+		`SELECT EXISTS (SELECT 1 FROM objects WHERE bucket_id = $1 AND id <> ALL($2::bigint[]))
+		     OR EXISTS (SELECT 1 FROM multipart_uploads WHERE bucket_id = $1)`, bucketID, except).Scan(&has); err != nil {
 		return false, fmt.Errorf("check bucket objects: %w", err)
 	}
 	return has, nil
@@ -286,6 +317,10 @@ func (t *Tx) ReleaseBlobs(ctx context.Context, blobs []uuid.UUID) ([]int64, erro
 	if _, err := t.tx.Exec(ctx,
 		`DELETE FROM blob_refs WHERE blob_id = ANY($1::uuid[])`, uuidArray(unreferenced)); err != nil {
 		return nil, fmt.Errorf("delete blob refs: %w", err)
+	}
+	if _, err := t.tx.Exec(ctx,
+		`DELETE FROM blob_states WHERE blob_id = ANY($1::uuid[])`, uuidArray(unreferenced)); err != nil {
+		return nil, fmt.Errorf("delete blob states: %w", err)
 	}
 	return t.queueBlobDeletes(ctx, unreferenced)
 }

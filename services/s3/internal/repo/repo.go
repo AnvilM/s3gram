@@ -60,7 +60,16 @@ type Object struct {
 	ETag         string
 	Attrs        Attrs
 	LastModified time.Time
+	// State is the worst availability of the blobs of the manifest; only ReadObject sets it.
+	State string
 }
+
+// lostObject selects, for a row of objects, whether a blob of its manifest is lost.
+//
+// INV OBJ-16: only lost hides an object; an unavailable one stays visible, so that it is not overwritten.
+const lostObject = `EXISTS (SELECT 1 FROM manifest_entries m
+    JOIN blob_states s ON s.blob_id = m.blob_id AND s.state = 'lost'
+    WHERE m.object_id = objects.id)`
 
 // ManifestEntry is one blob of an object's manifest.
 type ManifestEntry struct {
@@ -138,9 +147,15 @@ func (r *Repo) ReadObject(ctx context.Context, bucket string, key []byte, withMa
 	}
 	o := Object{BucketID: bucketID, Key: key}
 	err = tx.QueryRow(ctx,
-		`SELECT id, size, etag, content_type, headers, metadata, last_modified
+		`SELECT id, size, etag, content_type, headers, metadata, last_modified,
+		     (SELECT CASE WHEN bool_or(s.state = 'lost') THEN 'lost'
+		                  WHEN bool_or(s.state = 'unavailable') THEN 'unavailable'
+		                  ELSE 'ok' END
+		      FROM manifest_entries m
+		      JOIN blob_states s ON s.blob_id = m.blob_id AND s.state <> 'ok'
+		      WHERE m.object_id = objects.id)
 		 FROM objects WHERE bucket_id = $1 AND key = $2`, bucketID, key).
-		Scan(&o.ID, &o.Size, &o.ETag, &o.Attrs.ContentType, &o.Attrs.Headers, &o.Attrs.Metadata, &o.LastModified)
+		Scan(&o.ID, &o.Size, &o.ETag, &o.Attrs.ContentType, &o.Attrs.Headers, &o.Attrs.Metadata, &o.LastModified, &o.State)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Object{}, nil, ErrObjectNotFound
 	}

@@ -23,34 +23,32 @@ type Config struct {
 	ListenAddr        string
 	ReadHeaderTimeout time.Duration
 	// DatabaseURL is secret: it holds the database password.
-	DatabaseURL string
-	DBMaxConns  int
+	DatabaseURL       string
+	// RedisURL is the address of Redis, which carries the event streams between services and the wake-up signals.
+	RedisURL          string
+	DBMaxConns        int
 	// RunMigrations applies the embedded goose migrations at startup.
-	RunMigrations bool
+	RunMigrations     bool
 	// MasterKey is secret: 32 bytes decoded from standard base64. It seals the bot tokens of the registry.
-	MasterKey []byte
+	MasterKey         []byte
 	// DataDir holds cache/ and tmp/.
-	DataDir string
+	DataDir           string
 	// MaxFileBytes is the largest stored file; a larger upload is refused.
-	MaxFileBytes  int64
-	TmpMaxAge     time.Duration
-	SweepInterval time.Duration
+	MaxFileBytes      int64
 	// CacheMaxBytes limits the download cache; 0 disables it.
-	CacheMaxBytes int64
-	// ProbeInterval is the time between probe rounds over the bots and links of the registry.
-	ProbeInterval time.Duration
-	Telegram      Telegram
+	CacheMaxBytes     int64
+	Telegram          Telegram
 }
 
 // Telegram is the configuration of the Bot API access.
 type Telegram struct {
 	APIBase               string
 	BotMessagesPerSecond  int
+	PairMinInterval       time.Duration
 	ChatMinInterval       time.Duration
 	PairMessagesPerMinute int
 	MaxAttempts           int
 	RetryBaseDelay        time.Duration
-	RetryAfterMax         time.Duration
 	APITimeout            time.Duration
 	TransferTimeout       time.Duration
 }
@@ -69,14 +67,12 @@ func Load() (Config, error) {
 		ListenAddr:        r.String("TGPOOL_LISTEN_ADDR"),
 		ReadHeaderTimeout: r.Duration("TGPOOL_READ_HEADER_TIMEOUT"),
 		DatabaseURL:       r.String("TGPOOL_DATABASE_URL"),
+		RedisURL:          r.String("TGPOOL_REDIS_URL"),
 		DBMaxConns:        r.Int("TGPOOL_DB_MAX_CONNS"),
 		RunMigrations:     r.Bool("TGPOOL_RUN_MIGRATIONS"),
 		DataDir:           r.StringOr("TGPOOL_DATA_DIR", "/data"),
 		MaxFileBytes:      r.Int64Or("TGPOOL_MAX_FILE_BYTES", 19990000),
-		TmpMaxAge:         r.DurationOr("TGPOOL_TMP_MAX_AGE", time.Hour),
-		SweepInterval:     r.DurationOr("TGPOOL_SWEEP_INTERVAL", 10*time.Minute),
 		CacheMaxBytes:     r.Int64Or("TGPOOL_CACHE_MAX_BYTES", 536870912),
-		ProbeInterval:     r.DurationOr("TGPOOL_PROBE_INTERVAL", time.Minute),
 	}
 	masterKey := r.String("TGPOOL_MASTER_KEY")
 	var telegramErrs []error
@@ -91,17 +87,8 @@ func Load() (Config, error) {
 	if c.MaxFileBytes <= 0 || c.MaxFileBytes > hardMaxFileBytes {
 		errs = append(errs, fmt.Errorf("TGPOOL_MAX_FILE_BYTES must be between 1 and %d", hardMaxFileBytes))
 	}
-	if c.TmpMaxAge <= 0 {
-		errs = append(errs, errors.New("TGPOOL_TMP_MAX_AGE must be positive"))
-	}
-	if c.SweepInterval <= 0 {
-		errs = append(errs, errors.New("TGPOOL_SWEEP_INTERVAL must be positive"))
-	}
 	if c.CacheMaxBytes < 0 {
 		errs = append(errs, errors.New("TGPOOL_CACHE_MAX_BYTES must not be negative"))
-	}
-	if c.ProbeInterval <= 0 {
-		errs = append(errs, errors.New("TGPOOL_PROBE_INTERVAL must be positive"))
 	}
 
 	// A secret must not be left as the CHANGE_ME placeholder of an env example.
@@ -132,9 +119,9 @@ func loadTelegram(r *envcfg.Reader) (Telegram, []error) {
 		BotMessagesPerSecond:  r.IntOr("TGPOOL_BOT_MESSAGES_PER_SECOND", 20),
 		ChatMinInterval:       r.DurationOr("TGPOOL_CHAT_MIN_INTERVAL", time.Second),
 		PairMessagesPerMinute: r.IntOr("TGPOOL_PAIR_MESSAGES_PER_MINUTE", 20),
+		PairMinInterval:       r.DurationOr("TGPOOL_PAIR_MIN_INTERVAL", 3*time.Second),
 		MaxAttempts:           r.IntOr("TGPOOL_MAX_ATTEMPTS", 5),
 		RetryBaseDelay:        r.DurationOr("TGPOOL_RETRY_BASE_DELAY", 500*time.Millisecond),
-		RetryAfterMax:         r.DurationOr("TGPOOL_RETRY_AFTER_MAX", 120*time.Second),
 		APITimeout:            r.DurationOr("TGPOOL_API_TIMEOUT", 30*time.Second),
 		TransferTimeout:       r.DurationOr("TGPOOL_TRANSFER_TIMEOUT", 10*time.Minute),
 	}
@@ -148,6 +135,9 @@ func loadTelegram(r *envcfg.Reader) (Telegram, []error) {
 	if t.ChatMinInterval < 0 {
 		errs = append(errs, errors.New("TGPOOL_CHAT_MIN_INTERVAL must not be negative"))
 	}
+	if t.PairMinInterval < 0 {
+		errs = append(errs, errors.New("TGPOOL_PAIR_MIN_INTERVAL must not be negative"))
+	}
 	if t.PairMessagesPerMinute <= 0 {
 		errs = append(errs, errors.New("TGPOOL_PAIR_MESSAGES_PER_MINUTE must be positive"))
 	}
@@ -156,9 +146,6 @@ func loadTelegram(r *envcfg.Reader) (Telegram, []error) {
 	}
 	if t.RetryBaseDelay <= 0 {
 		errs = append(errs, errors.New("TGPOOL_RETRY_BASE_DELAY must be positive"))
-	}
-	if t.RetryAfterMax <= 0 {
-		errs = append(errs, errors.New("TGPOOL_RETRY_AFTER_MAX must be positive"))
 	}
 	if t.APITimeout <= 0 {
 		errs = append(errs, errors.New("TGPOOL_API_TIMEOUT must be positive"))

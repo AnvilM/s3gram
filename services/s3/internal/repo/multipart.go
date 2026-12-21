@@ -255,6 +255,14 @@ func (r *Repo) ListUploads(ctx context.Context, q UploadRange) ([]Upload, error)
 	return out, nil
 }
 
+// NextExpiredUpload returns the time until the oldest upload reaches age, zero when it has already. ok is false
+// when there is no upload.
+func (r *Repo) NextExpiredUpload(ctx context.Context, age time.Duration) (wait time.Duration, ok bool, err error) {
+	return r.untilOldest(ctx,
+		`SELECT EXTRACT(EPOCH FROM min(created_at) + make_interval(secs => $1::double precision) - now())::float8
+		 FROM multipart_uploads`, age)
+}
+
 // ExpiredUploads returns the ids of up to limit uploads older than age, oldest first.
 func (r *Repo) ExpiredUploads(ctx context.Context, age time.Duration, limit int) ([]uuid.UUID, error) {
 	rows, err := r.pool.Query(ctx,

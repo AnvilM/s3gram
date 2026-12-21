@@ -98,6 +98,13 @@ func (s *Service) CopyObject(ctx context.Context, p CopyParams) (CopyResult, err
 			return err
 		}
 
+		lost, err := tx.ObjectLost(ctx, src.ID)
+		if err != nil {
+			return err
+		}
+		if lost {
+			return noSuchKey()
+		}
 		if p.Check != nil {
 			if err := p.Check(src); err != nil {
 				return err

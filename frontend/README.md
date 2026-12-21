@@ -35,7 +35,7 @@ All settings are in `frontend/.env` (template: `.env.example`).
 | `FRONTEND_API_UPSTREAM` | `http://host.docker.internal:8080` | Base URL of the gateway's main port. No trailing slash and no path. |
 | `FRONTEND_PROXY_TIMEOUT` | `120s` | Read and send timeout of calls to the gateway. |
 | `FRONTEND_TITLE` | `Telegram S3 Admin` | Page title and header. No double quotes and no backslashes. |
-| `FRONTEND_POLL_SECONDS` | `15` | Auto-refresh period of the dashboard (and of the recovery page when idle); `0` turns it off. |
+| `FRONTEND_POLL_SECONDS` | `15` | Auto-refresh period of the dashboard; `0` turns it off. |
 | `NGINX_ENVSUBST_FILTER` | `FRONTEND_` | Keep as is: limits the template substitution to the variables above. |
 
 The master token is not a setting. It is typed on the sign-in page and kept in `sessionStorage`, so it disappears when the tab closes.
@@ -55,7 +55,7 @@ The host name of the upstream must resolve when the container starts, or nginx r
 ## How it works
 
 ```text
-browser ──► frontend nginx ──/api/admin/v1/*──► gateway ──► iam | tgpool | recovery | blobstore
+browser ──► frontend nginx ──/api/admin/v1/*──► gateway ──► iam | tgpool | blobstore
             static files        (Authorization: Bearer <master token>, passed through)
 ```
 
@@ -69,22 +69,20 @@ browser ──► frontend nginx ──/api/admin/v1/*──► gateway ──�
 
 | Page | Admin API routes |
 |---|---|
-| Dashboard | overview of `pool`, `recovery/status`, `storage/usage`, `access-keys` (one card each; a failing service shows its own error) |
+| Dashboard | overview of `pool`, `storage/usage`, `access-keys` (one card each; a failing service shows its own error) |
 | Access keys | `GET/POST /admin/v1/access-keys`, `GET/PATCH/DELETE /admin/v1/access-keys/{id}` |
 | Pool › Bots | `GET /admin/v1/pool` (with `include_deleted`), `POST /pool/bots`, `GET/PATCH/DELETE /pool/bots/{id}` |
 | Pool › Chats | `POST /pool/chats`, `GET/PATCH/DELETE /pool/chats/{id}` |
 | Pool › Links | `PUT/DELETE /pool/links/{bot_id}/{chat_id}` |
-| Pool › Probe and plan | `POST /pool/probe`, `GET /pool/plan` (`purpose`, `pool`, repeated `avoid`) |
-| Recovery | `GET /recovery/status`, `GET /recovery/snapshots?limit=`, `POST /recovery/snapshots` |
+| Pool › Plan | `GET /pool/plan` (`purpose`, `pool`, repeated `avoid`) |
 | Storage | `GET /storage/usage`, plus the pool overview to show bot and chat names |
 
 Behavior worth knowing:
 
 - The secret of a new access key is shown once, in the dialog that follows the create.
 - Validation problems (`422`) are shown inside the dialog next to the field names; other errors appear as toasts.
-- The duties offered for a link follow the role of the chosen chat: `control` for a control chat, `ingest` and `replicate` otherwise.
+- The duties offered for a link are `ingest` and `replicate`.
 - Deleting a bot or a chat works only while it is `disabled` or `draining`; the backend answers `409` otherwise and the UI shows that message.
-- While a snapshot runs, the recovery page re-checks every 3 seconds.
 
 ## Layout
 

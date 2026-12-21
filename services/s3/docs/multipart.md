@@ -1,5 +1,5 @@
 ---
-covers: [services/s3/internal/service/multipart.go, services/s3/internal/api/multipart.go, services/s3/internal/repo/multipart.go]
+covers: [services/s3/internal/service/multipart.go, services/s3/internal/api/multipart.go, services/s3/internal/repo/multipart.go, services/s3/internal/service/expiry.go]
 ---
 # Multipart uploads
 
@@ -13,6 +13,7 @@ Invariants: OBJ-10, OBJ-11 in [../SERVICE.md](../SERVICE.md#invariants). Blob li
 
 ## Parts
 - A part is written like a put: its own intent, its own blob, the same digest checks ([aws-chunked.md](aws-chunked.md#declared-digests)).
+- A part passes the [admission](write-path.md#admission) of a put after its upload was found.
 - Part numbers are 1 to 10000; no minimum part size is enforced; an empty part is refused.
 - A part row holds the blob id, the size and the MD5 of its plaintext; the part ETag is that MD5 in hex.
 - A part blob holds one reference as long as its part row exists.
@@ -44,6 +45,7 @@ Invariants: OBJ-10, OBJ-11 in [../SERVICE.md](../SERVICE.md#invariants). Blob li
 ## Abort and expiry
 - Abort deletes the part rows and the upload row; each part blob loses its reference and one that reaches zero gets an outbox row.
 - Abort answers `204`; an unknown upload id is `NoSuchUpload`.
-- The expirer runs every `S3_INTENT_SWEEP_INTERVAL` and aborts the uploads older than `S3_MULTIPART_TTL` the same way, one transaction per upload.
-- An expired upload that vanished meanwhile is skipped; one that fails is logged and retried in the next round.
+- The expirer aborts the uploads older than `S3_MULTIPART_TTL` the same way, one transaction per upload.
+- It sleeps until the oldest upload expires, and one TTL when there is none; no signal is needed, since a new upload always expires later.
+- An expired upload that vanished meanwhile is skipped; one that fails is logged and retried with a backoff from 5 s to 1 h.
 - A part that is uploaded while its upload is aborted fails with `NoSuchUpload`; its intent stays and the cleaner removes its blob.

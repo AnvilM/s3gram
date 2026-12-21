@@ -42,13 +42,13 @@ const (
 	StateDraining = "draining"
 )
 
-// Health values, set only by tgpool from Telegram answers and probes.
+// Health values, set only by tgpool from Telegram answers and link checks.
 const (
-	// HealthPending means the entity was not probed yet.
+	// HealthPending means the entity was not checked yet.
 	HealthPending = "pending"
-	// HealthOK means the last probe or call succeeded.
+	// HealthOK means the last check succeeded.
 	HealthOK = "ok"
-	// HealthDead means a permanent Telegram answer was seen and no probe has succeeded since.
+	// HealthDead means a permanent Telegram answer was seen and no check has succeeded since.
 	HealthDead = "dead"
 )
 
@@ -132,9 +132,9 @@ type Link struct {
 	Health string `json:"health"`
 	// HealthReason says why the link is dead; empty otherwise.
 	HealthReason string `json:"health_reason"`
-	// CanPost is the right to post, as last observed by a probe.
+	// CanPost is the right to post, as last observed by a check.
 	CanPost bool `json:"can_post"`
-	// CanDelete is the right to delete messages, as last observed by a probe.
+	// CanDelete is the right to delete messages, as last observed by a check.
 	CanDelete bool `json:"can_delete"`
 	// CheckedAt is when the rights were last observed; nil when never.
 	CheckedAt *time.Time `json:"checked_at"`

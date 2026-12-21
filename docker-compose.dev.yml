@@ -15,21 +15,20 @@ services:
       timeout: 3s
       retries: 20
 
-  template:
-    build: { context: ./services/template, dockerfile: Dockerfile.dev }
-    env_file: [./env/dev/template.env]
-    depends_on: { postgres: { condition: service_healthy } }
-    volumes: ["./services/template:/app", "go_mod_cache:/go/pkg/mod", "go_build_cache:/root/.cache/go-build"]
+  redis:
+    image: redis:8-alpine
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes: ["redis_data:/data"]
     healthcheck:
-      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8081/healthz >/dev/null"]
+      test: ["CMD", "redis-cli", "ping"]
       interval: 3s
       timeout: 3s
-      retries: 30
+      retries: 20
 
   tgpool:
     build: { context: ./services/tgpool, dockerfile: Dockerfile.dev }
     env_file: [./env/dev/tgpool.env]
-    depends_on: { postgres: { condition: service_healthy } }
+    depends_on: { postgres: { condition: service_healthy }, redis: { condition: service_started } }
     volumes: ["./services/tgpool:/app", "go_mod_cache:/go/pkg/mod", "go_build_cache:/root/.cache/go-build", "tgpool_data:/data"]
     healthcheck:
       test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8082/healthz >/dev/null"]
@@ -40,7 +39,7 @@ services:
   blobstore:
     build: { context: ./services/blobstore, dockerfile: Dockerfile.dev }
     env_file: [./env/dev/blobstore.env]
-    depends_on: { postgres: { condition: service_healthy }, tgpool: { condition: service_healthy } }
+    depends_on: { postgres: { condition: service_healthy }, tgpool: { condition: service_healthy }, redis: { condition: service_started } }
     volumes: ["./services/blobstore:/app", "go_mod_cache:/go/pkg/mod", "go_build_cache:/root/.cache/go-build"]
     healthcheck:
       test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8083/healthz >/dev/null"]
@@ -51,7 +50,7 @@ services:
   s3:
     build: { context: ./services/s3, dockerfile: Dockerfile.dev }
     env_file: [./env/dev/s3.env]
-    depends_on: { postgres: { condition: service_healthy }, blobstore: { condition: service_healthy } }
+    depends_on: { postgres: { condition: service_healthy }, blobstore: { condition: service_healthy }, redis: { condition: service_started } }
     volumes: ["./services/s3:/app", "go_mod_cache:/go/pkg/mod", "go_build_cache:/root/.cache/go-build"]
     healthcheck:
       test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8084/healthz >/dev/null"]
@@ -86,6 +85,7 @@ services:
 
 volumes:
   pg_data:
+  redis_data:
   tgpool_data:
   go_mod_cache:
   go_build_cache:

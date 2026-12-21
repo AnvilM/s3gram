@@ -5,10 +5,9 @@ import { h, button, errorPanel, errorText, toast } from './ui.js';
 import * as dashboard from './views/dashboard.js';
 import * as keys from './views/keys.js';
 import * as pool from './views/pool.js';
-import * as recovery from './views/recovery.js';
 import * as storage from './views/storage.js';
 
-const ROUTES = { '': dashboard, keys, pool, recovery, storage };
+const ROUTES = { '': dashboard, keys, pool, storage };
 
 const view = document.getElementById('view');
 const topbar = document.getElementById('topbar');

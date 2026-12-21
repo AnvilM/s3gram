@@ -15,10 +15,19 @@ import (
 	"project/blobstore/internal/clients/tgpool"
 	"project/blobstore/internal/config"
 	"project/blobstore/internal/keys"
+	"project/blobstore/internal/platform/events"
 	"project/blobstore/internal/platform/health"
 	"project/blobstore/internal/platform/httpx"
+	"project/blobstore/internal/platform/wake"
 	"project/blobstore/internal/repo"
 	"project/blobstore/internal/service"
+)
+
+const (
+	// poolEvents is the stream of changes of the pool that tgpool publishes.
+	poolEvents = "pool.events"
+	// consumerName is the consumer group and the consumer of this service in a stream.
+	consumerName = "blobstore"
 )
 
 func main() {
@@ -60,18 +69,34 @@ func run() error {
 	}
 	defer pool.Close()
 
-	tg := tgpool.New(cfg.TgpoolURL, cfg.UpstreamTimeout, cfg.TransferTimeout)
+	tg := tgpool.New(cfg.TgpoolURL, cfg.UpstreamTimeout, cfg.IdleTimeout)
 	store := repo.New(pool)
-	poolHealth := service.NewPoolHealth(store, tg, cfg.RepairGrace, logger)
+	poolHealth := service.NewPoolHealth(store, tg, cfg.CopyPools, cfg.RepairGrace, logger)
+	rdb, err := events.Open(cfg.RedisURL)
+	if err != nil {
+		return fmt.Errorf("redis: %w", err)
+	}
+	defer rdb.Close()
+	relay := events.NewRelay(rdb, store.EventSource(), nil, wake.New(rdb, "blobstore:wake:relay", logger), logger)
+	availability := service.NewAvailability(store, poolHealth, relay.Signal, wake.New(rdb, "blobstore:wake:availability", logger), logger)
+	store.OnDirty(availability.Signal)
+	poolHealth.OnRead(availability.Signal)
 	svc := service.New(store, wrapper, tg, poolHealth, service.Options{
 		ChunkSize:           cfg.ChunkSize,
 		MaxConcurrentWrites: cfg.MaxConcurrentWrites,
 		CopyPools:           cfg.CopyPools,
 		PackMaxBlobBytes:    cfg.PackMaxBlobBytes,
 		MaxStoredFileBytes:  cfg.MaxStoredFileBytes,
+		MaxLimitWait:        cfg.MaxLimitWait,
 	}, logger)
-	replicator := service.NewReplicator(store, tg, poolHealth, cfg.CopyPools, cfg.ReplicateInterval, cfg.ReplicateConcurrency, cfg.ReplicateBytesPerSecond, logger)
-	purger := service.NewPurger(store, tg, cfg.PurgeBatch, logger)
+	replicate := wake.New(rdb, "blobstore:wake:replicate", logger)
+	store.OnDue(replicate.Notify)
+	purge := wake.New(rdb, "blobstore:wake:purge", logger)
+	store.OnPurgeable(purge.Notify)
+	replicator := service.NewReplicator(store, tg, poolHealth, cfg.CopyPools, replicate, cfg.ReplicateConcurrency, cfg.ReplicateBytesPerSecond, logger)
+	purger := service.NewPurger(store, tg, cfg.PurgeBatch, purge, logger)
+
+	poolConsumer := events.NewConsumer(rdb, poolEvents, consumerName, consumerName, poolHealth.Apply, poolHealth.Refresh, logger)
 
 	handler := httpx.Chain(api.New(svc),
 		httpx.RequestID,
@@ -83,18 +108,22 @@ func run() error {
 	// The workers outlive the HTTP server: a write that is still running at shutdown may wait for the packer.
 	workerCtx, stopWorkers := context.WithCancel(context.Background())
 	var workers sync.WaitGroup
-	workers.Add(4)
-	if cfg.ScrubBytesPerSecond > 0 {
-		scrubber := service.NewScrubber(store, tg, poolHealth, cfg.ScrubBytesPerSecond, cfg.ScrubPassInterval, logger)
-		workers.Add(1)
-		go func() {
-			defer workers.Done()
-			scrubber.Run(workerCtx)
-		}()
-	}
+	workers.Add(7)
 	go func() {
 		defer workers.Done()
-		poolHealth.Run(workerCtx, cfg.PoolHealthInterval)
+		poolHealth.Run(workerCtx)
+	}()
+	go func() {
+		defer workers.Done()
+		poolConsumer.Run(workerCtx)
+	}()
+	go func() {
+		defer workers.Done()
+		availability.Run(workerCtx)
+	}()
+	go func() {
+		defer workers.Done()
+		relay.Run(workerCtx)
 	}()
 	go func() {
 		defer workers.Done()
@@ -102,7 +131,7 @@ func run() error {
 	}()
 	go func() {
 		defer workers.Done()
-		purger.Run(workerCtx, cfg.PurgeInterval)
+		purger.Run(workerCtx)
 	}()
 	go func() {
 		defer workers.Done()
@@ -112,6 +141,8 @@ func run() error {
 	logger.Info("blobstore starting", "addr", cfg.ListenAddr, "chunk_size", cfg.ChunkSize)
 	err = httpx.Run(ctx, logger, srv)
 	stopWorkers()
+	// Closing the client ends a blocking read of the consumer, which the cancelled context does not.
+	_ = rdb.Close()
 	workers.Wait()
 	return err
 }

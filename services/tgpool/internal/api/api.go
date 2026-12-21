@@ -36,6 +36,7 @@ func New(svc *service.Service, admin *service.Admin) http.Handler {
 	mux.HandleFunc("POST /internal/v1/files/read", httpx.Handle(a.readFile))
 	mux.HandleFunc("POST /internal/v1/files/delete", httpx.Handle(a.deleteFile))
 	mux.HandleFunc("GET /internal/v1/pool/health", httpx.Handle(a.poolHealth))
+	mux.HandleFunc("GET /internal/v1/capacity", httpx.Handle(a.capacity))
 	a.registerAdmin(mux)
 	mux.Handle("/", httpx.NotFoundHandler())
 	return mux
@@ -94,6 +95,21 @@ func (a *handler) putFile(w http.ResponseWriter, r *http.Request) error {
 
 func (a *handler) poolHealth(w http.ResponseWriter, r *http.Request) error {
 	httpx.WriteJSON(w, http.StatusOK, a.admin.PoolHealth())
+	return nil
+}
+
+type capacityResponse struct {
+	// RetryAfterMS is the wait until a send slot is free; 0 when one is free now.
+	RetryAfterMS int64 `json:"retry_after_ms"`
+}
+
+func (a *handler) capacity(w http.ResponseWriter, r *http.Request) error {
+	wait, err := a.admin.Capacity(r.URL.Query().Get("pool"))
+	if err != nil {
+		return err
+	}
+	ms := int64((wait + time.Millisecond - 1) / time.Millisecond)
+	httpx.WriteJSON(w, http.StatusOK, capacityResponse{RetryAfterMS: ms})
 	return nil
 }
 

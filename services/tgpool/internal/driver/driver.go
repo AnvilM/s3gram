@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"time"
 )
 
 // Location identifies one stored file. Callers keep it and hand it back to read
@@ -45,6 +46,44 @@ type PutOptions struct {
 	Pool string
 	// Avoid lists pairs whose chat is never used and whose bot and domains are avoided while another choice exists.
 	Avoid []Pair
+	// Reserved, when set, is the pair that Reserve gave for this upload; the first attempt goes through it.
+	Reserved *Pair
+}
+
+// LimitError reports that a send limit stands in the way; nothing was sent.
+type LimitError struct {
+	// RetryAfter is the wait after which the call may be tried again.
+	RetryAfter time.Duration
+}
+
+func (e *LimitError) Error() string { return "send limit: retry after " + e.RetryAfter.String() }
+
+// DeleteOutcome says what one attempt to delete a message came to.
+type DeleteOutcome int
+
+const (
+	// DeleteDone: the message is gone.
+	DeleteDone DeleteOutcome = iota
+	// DeleteLimited: the bot must wait; nothing was done.
+	DeleteLimited
+	// DeleteTransient: the call failed for a reason that may pass.
+	DeleteTransient
+	// DeleteDenied: Telegram refused the bot or its link to the chat, and health is marked, so that another bot
+	// may be chosen.
+	DeleteDenied
+	// DeleteUnreachable: the chat is unreadable or no bot can act in it.
+	DeleteUnreachable
+	// DeleteRefused: Telegram refuses to delete the message, and retrying cannot change that.
+	DeleteRefused
+)
+
+// DeleteResult is the answer of Delete.
+type DeleteResult struct {
+	Outcome DeleteOutcome
+	// RetryAfter is the wait of DeleteLimited.
+	RetryAfter time.Duration
+	// Err is the cause of every outcome but DeleteDone.
+	Err error
 }
 
 // BotInfo is what Telegram reports about a bot token.
@@ -92,6 +131,8 @@ type Stream struct {
 // Driver stores and serves stored files. Files are given as paths of local
 // spool files so that every attempt of an upload can reopen its source.
 type Driver interface {
+	// Reserve takes a send slot for an upload by opts without waiting. It answers a LimitError when no slot is free.
+	Reserve(opts PutOptions) (Pair, error)
 	// Put stores the file at path in a pair chosen from the registry by opts.
 	Put(ctx context.Context, path string, size int64, opts PutOptions) (Location, error)
 	// Copy forwards the message of the file at src into a chat of the pool that a link with the duty replicate can
@@ -101,8 +142,8 @@ type Driver interface {
 	// Read returns Length bytes of the file starting at offset. A negative length
 	// means up to the end; a length beyond the end is clamped.
 	Read(ctx context.Context, loc Location, offset, length int64) (Stream, error)
-	// Delete removes the file. It succeeds without effect when the chat is unreadable or no bot can act in it.
-	Delete(ctx context.Context, loc Location) error
+	// Delete makes one attempt to delete the message of the file at loc, without waiting or retrying.
+	Delete(ctx context.Context, loc Location) DeleteResult
 	// GetMe asks Telegram who owns token. It answers ErrBotRejected when Telegram refuses the token.
 	GetMe(ctx context.Context, token string) (BotInfo, error)
 	// ChatMember asks Telegram for the membership of the bot botID in the chat, with token of that bot. It answers

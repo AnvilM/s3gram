@@ -16,6 +16,8 @@ type Limits struct {
 	ChatInterval time.Duration
 	// PairPerMinute is the number of sends through one (bot, chat) pair in any sliding minute.
 	PairPerMinute int
+	// PairInterval is the minimum spacing between two sends through one (bot, chat) pair.
+	PairInterval time.Duration
 }
 
 type botState struct {
@@ -28,7 +30,8 @@ type chatState struct {
 }
 
 type pairState struct {
-	window []time.Time
+	lastSend time.Time
+	window   []time.Time
 }
 
 // Pool is the in-memory limiter of the send limits. It knows nothing of the
@@ -66,6 +69,7 @@ func (p *Pool) Reserve(pair driver.Pair, now time.Time) {
 	p.botLocked(pair.BotID).lastSend = now
 	p.chatLocked(pair.ChatID).lastSend = now
 	pr := p.pairLocked(pair)
+	pr.lastSend = now
 	pr.window = append(pr.window, now)
 }
 
@@ -79,9 +83,23 @@ func (p *Pool) Block(botID int64, d time.Duration) {
 	}
 }
 
+// Blocked reports whether a block stops the sends of a bot at now.
+func (p *Pool) Blocked(botID int64, now time.Time) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.botLocked(botID).blockedUntil.After(now)
+}
+
+// BlockedFor returns how long the block of a bot lasts from now; 0 when it is not blocked.
+func (p *Pool) BlockedFor(botID int64, now time.Time) time.Duration {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return max(p.botLocked(botID).blockedUntil.Sub(now), 0)
+}
+
 // availableLocked returns the earliest time a send through pair is allowed.
 func (p *Pool) availableLocked(pair driver.Pair, now time.Time) time.Time {
-	// INV TGP-5: the bot spacing, the chat spacing, the per-pair window per minute and a 429 block all gate a send.
+	// INV TGP-5: the bot spacing, the chat spacing, the pair spacing, the per-pair window per minute and a 429 block all gate a send.
 	b := p.botLocked(pair.BotID)
 	c := p.chatLocked(pair.ChatID)
 	pr := p.pairLocked(pair)
@@ -90,6 +108,9 @@ func (p *Pool) availableLocked(pair driver.Pair, now time.Time) time.Time {
 		at = t
 	}
 	if t := c.lastSend.Add(p.limits.ChatInterval); t.After(at) {
+		at = t
+	}
+	if t := pr.lastSend.Add(p.limits.PairInterval); t.After(at) {
 		at = t
 	}
 	cut := now.Add(-time.Minute)

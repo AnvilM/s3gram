@@ -15,10 +15,12 @@ import (
 	"project/tgpool/internal/config"
 	"project/tgpool/internal/driver/telegram"
 	"project/tgpool/internal/keys"
+	"project/tgpool/internal/linkcheck"
+	"project/tgpool/internal/platform/events"
 	"project/tgpool/internal/platform/health"
 	"project/tgpool/internal/platform/httpx"
+	"project/tgpool/internal/platform/wake"
 	"project/tgpool/internal/pool"
-	"project/tgpool/internal/prober"
 	"project/tgpool/internal/registry"
 	"project/tgpool/internal/repo"
 	"project/tgpool/internal/service"
@@ -72,6 +74,7 @@ func run() error {
 		BotInterval:   time.Second / time.Duration(t.BotMessagesPerSecond),
 		ChatInterval:  t.ChatMinInterval,
 		PairPerMinute: t.PairMessagesPerMinute,
+		PairInterval:  t.PairMinInterval,
 	}))
 	writer := service.NewWriter(store, reg, sealer)
 	health := service.NewHealth(writer, logger)
@@ -79,18 +82,23 @@ func run() error {
 	if err != nil {
 		return fmt.Errorf("telegram driver: %w", err)
 	}
-	go sweep.Run(ctx, logger, cfg.TmpDir(), cfg.TmpMaxAge, cfg.SweepInterval)
 
-	probe := prober.New(reg, drv, health, cfg.ProbeInterval, logger)
-	admin := service.NewAdmin(writer, drv, probe, logger)
+	checker := linkcheck.New(reg, drv, health, logger)
+	admin := service.NewAdmin(writer, drv, checker, logger)
+	rdb, err := events.Open(cfg.RedisURL)
+	if err != nil {
+		return fmt.Errorf("redis: %w", err)
+	}
+	defer rdb.Close()
+	deleter := service.NewDeleter(store, drv, wake.New(rdb, "tgpool:wake:delete", logger), logger)
+	writer.OnRebuild(deleter.Unpark)
+	relay := events.NewRelay(rdb, store.EventSource(), writer.Gate, wake.New(rdb, "tgpool:wake:relay", logger), logger)
+	writer.OnWrite(relay.Signal)
 	if err := admin.Reload(ctx); err != nil {
 		return fmt.Errorf("load registry: %w", err)
 	}
 
-	// The first round probes the registry that was just loaded.
-	go probe.Run(ctx)
-
-	svc := service.New(drv, store, cfg.TmpDir(), cfg.MaxFileBytes, logger)
+	svc := service.New(drv, store, deleter, cfg.TmpDir(), cfg.MaxFileBytes, logger)
 
 	handler := httpx.Chain(api.New(svc, admin),
 		httpx.RequestID,
@@ -101,7 +109,24 @@ func run() error {
 
 	view := reg.Load()
 	logger.Info("tgpool starting", "addr", cfg.ListenAddr, "bots", len(view.Bots()), "chats", len(view.Chats()), "links", len(view.Links()))
-	return httpx.Run(ctx, logger, srv)
+
+	// The worker stops with the server and is awaited before the database pool closes.
+	workerCtx, stopWorker := context.WithCancel(ctx)
+	workerDone := make(chan struct{})
+	go func() {
+		defer close(workerDone)
+		deleter.Run(workerCtx)
+	}()
+	relayDone := make(chan struct{})
+	go func() {
+		defer close(relayDone)
+		relay.Run(workerCtx)
+	}()
+	err = httpx.Run(ctx, logger, srv)
+	stopWorker()
+	<-workerDone
+	<-relayDone
+	return err
 }
 
 func newDriver(cfg config.Config, reg *registry.Registry, health telegram.HealthSink, logger *slog.Logger) (*telegram.Driver, error) {
@@ -110,7 +135,6 @@ func newDriver(cfg config.Config, reg *registry.Registry, health telegram.Health
 		APIBase:         t.APIBase,
 		MaxAttempts:     t.MaxAttempts,
 		RetryBaseDelay:  t.RetryBaseDelay,
-		RetryAfterMax:   t.RetryAfterMax,
 		APITimeout:      t.APITimeout,
 		TransferTimeout: t.TransferTimeout,
 		CacheMaxBytes:   cfg.CacheMaxBytes,

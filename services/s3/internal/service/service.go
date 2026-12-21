@@ -20,12 +20,14 @@ type Options struct {
 	MaxObjectBytes int64
 	// IntentTTL is the age after which an upload intent is considered abandoned.
 	IntentTTL time.Duration
-	// IntentSweepInterval is the period of the intent cleaner.
-	IntentSweepInterval time.Duration
 	// MultipartTTL is the age after which an unfinished multipart upload is aborted.
 	MultipartTTL time.Duration
 	// DeliverTimeout bounds the delivery of outbox rows right after a commit.
 	DeliverTimeout time.Duration
+	// AdmissionMaxWait is the longest wait for a send limit with which an upload is accepted.
+	AdmissionMaxWait time.Duration
+	// ReadLimitWait is the longest total wait for send limits before a later blob of a running download.
+	ReadLimitWait time.Duration
 }
 
 // Service is the business logic of the s3 service.

@@ -46,7 +46,32 @@ CREATE TABLE links (
 );
 CREATE INDEX links_chat_id_idx ON links (chat_id);
 
+-- Messages whose deletion was accepted and that Telegram has not confirmed yet.
+CREATE TABLE pending_deletes (
+    id              bigserial PRIMARY KEY,
+    bot_id          bigint NOT NULL,
+    chat_id         bigint NOT NULL,
+    message_id      bigint NOT NULL,
+    state           text NOT NULL DEFAULT 'pending' CHECK (state IN ('pending', 'parked', 'failed')),
+    attempts        int NOT NULL DEFAULT 0,
+    next_attempt_at timestamptz NOT NULL DEFAULT now(),
+    last_error      text NOT NULL DEFAULT '',
+    created_at      timestamptz NOT NULL DEFAULT now(),
+    UNIQUE (chat_id, message_id)
+);
+CREATE INDEX pending_deletes_due_idx ON pending_deletes (next_attempt_at) WHERE state = 'pending';
+
+-- Events that are committed with their change and not yet in their Redis stream. Rows are removed once sent.
+CREATE TABLE event_outbox (
+    id         bigserial PRIMARY KEY,
+    stream     text NOT NULL,
+    payload    jsonb NOT NULL,
+    created_at timestamptz NOT NULL DEFAULT now()
+);
+
 -- +goose Down
+DROP TABLE event_outbox;
+DROP TABLE pending_deletes;
 DROP TABLE links;
 DROP TABLE chats;
 DROP TABLE bots;

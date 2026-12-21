@@ -11,7 +11,7 @@ import (
 )
 
 // Health records the health of bots, links and chats. The driver calls it for
-// what live traffic proves and the prober for what a probe proves. It changes
+// what live traffic proves and the link checker for what a check proves. It changes
 // health only: the administrative state of an entity is never touched.
 type Health struct {
 	*Writer
@@ -83,7 +83,7 @@ func (h *Health) RecomputeChatHealth(ctx context.Context, chatID int64) error {
 	return h.reload(ctx)
 }
 
-// Apply writes the outcome of a probe round in one transaction, derives the health of the chats whose links
+// Apply writes the outcome of a check in one transaction, derives the health of the chats whose links
 // were observed and rebuilds the view once. An observation of a bot or link that is gone is ignored.
 func (h *Health) Apply(ctx context.Context, o registry.Observation) error {
 	if len(o.Bots) == 0 && len(o.Links) == 0 {

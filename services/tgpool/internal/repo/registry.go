@@ -166,99 +166,126 @@ func (q *Queries) GetLink(ctx context.Context, botID, chatID int64) (registry.Li
 // InsertBot adds a bot with the id, label, domain, username, sealed token, state and health of b and returns the stored row.
 // It answers ErrExists when the id is taken, a tombstone included.
 func (q *Queries) InsertBot(ctx context.Context, b registry.Bot) (registry.Bot, error) {
-	out, err := scanBot(q.db.QueryRow(ctx, `
+	var out registry.Bot
+	err := q.inTx(ctx, func(q *Queries) (bool, error) {
+		var err error
+		out, err = scanBot(q.db.QueryRow(ctx, `
 INSERT INTO bots (id, label, domain, username, token_sealed, admin_state, health, health_reason)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
 RETURNING `+botColumns,
-		b.ID, b.Label, b.Domain, b.Username, b.TokenSealed, b.AdminState, b.Health, b.HealthReason))
-	if isUniqueViolation(err) {
-		return registry.Bot{}, ErrExists
-	}
-	if err != nil {
-		return registry.Bot{}, fmt.Errorf("insert bot %d: %w", b.ID, err)
-	}
-	return out, nil
+			b.ID, b.Label, b.Domain, b.Username, b.TokenSealed, b.AdminState, b.Health, b.HealthReason))
+		if isUniqueViolation(err) {
+			return false, ErrExists
+		}
+		if err != nil {
+			return false, fmt.Errorf("insert bot %d: %w", b.ID, err)
+		}
+		return true, nil
+	})
+	return out, err
 }
 
 // UpdateBot writes the label, domain, username, sealed token and state of a bot that is not deleted and returns
 // the stored row. Health is not touched. It answers ErrNotFound for a missing or deleted bot.
 func (q *Queries) UpdateBot(ctx context.Context, b registry.Bot) (registry.Bot, error) {
-	out, err := scanBot(q.db.QueryRow(ctx, `
+	var out registry.Bot
+	err := q.inTx(ctx, func(q *Queries) (bool, error) {
+		var err error
+		out, err = scanBot(q.db.QueryRow(ctx, `
 UPDATE bots
 SET label = $2, domain = $3, username = $4, token_sealed = $5, admin_state = $6, updated_at = now()
 WHERE id = $1 AND deleted_at IS NULL
 RETURNING `+botColumns,
-		b.ID, b.Label, b.Domain, b.Username, b.TokenSealed, b.AdminState))
-	if errors.Is(err, pgx.ErrNoRows) {
-		return registry.Bot{}, ErrNotFound
-	}
-	if err != nil {
-		return registry.Bot{}, fmt.Errorf("update bot %d: %w", b.ID, err)
-	}
-	return out, nil
+			b.ID, b.Label, b.Domain, b.Username, b.TokenSealed, b.AdminState))
+		if errors.Is(err, pgx.ErrNoRows) {
+			return false, ErrNotFound
+		}
+		if err != nil {
+			return false, fmt.Errorf("update bot %d: %w", b.ID, err)
+		}
+		return true, nil
+	})
+	return out, err
 }
 
 // InsertChat adds a chat with the id, label, domain, role, state and health of c and returns the stored row.
 // It answers ErrExists when the id is taken, a tombstone included.
 func (q *Queries) InsertChat(ctx context.Context, c registry.Chat) (registry.Chat, error) {
-	out, err := scanChat(q.db.QueryRow(ctx, `
+	var out registry.Chat
+	err := q.inTx(ctx, func(q *Queries) (bool, error) {
+		var err error
+		out, err = scanChat(q.db.QueryRow(ctx, `
 INSERT INTO chats (id, label, domain, role, admin_state, health, health_reason)
 VALUES ($1, $2, $3, $4, $5, $6, $7)
 RETURNING `+chatColumns,
-		c.ID, c.Label, c.Domain, c.Role, c.AdminState, c.Health, c.HealthReason))
-	if isUniqueViolation(err) {
-		return registry.Chat{}, ErrExists
-	}
-	if err != nil {
-		return registry.Chat{}, fmt.Errorf("insert chat %d: %w", c.ID, err)
-	}
-	return out, nil
+			c.ID, c.Label, c.Domain, c.Role, c.AdminState, c.Health, c.HealthReason))
+		if isUniqueViolation(err) {
+			return false, ErrExists
+		}
+		if err != nil {
+			return false, fmt.Errorf("insert chat %d: %w", c.ID, err)
+		}
+		return true, nil
+	})
+	return out, err
 }
 
 // UpdateChat writes the label, domain and state of a chat that is not deleted and returns the stored row.
 // The role and the health are not touched. It answers ErrNotFound for a missing or deleted chat.
 func (q *Queries) UpdateChat(ctx context.Context, c registry.Chat) (registry.Chat, error) {
-	out, err := scanChat(q.db.QueryRow(ctx, `
+	var out registry.Chat
+	err := q.inTx(ctx, func(q *Queries) (bool, error) {
+		var err error
+		out, err = scanChat(q.db.QueryRow(ctx, `
 UPDATE chats
 SET label = $2, domain = $3, admin_state = $4, updated_at = now()
 WHERE id = $1 AND deleted_at IS NULL
 RETURNING `+chatColumns,
-		c.ID, c.Label, c.Domain, c.AdminState))
-	if errors.Is(err, pgx.ErrNoRows) {
-		return registry.Chat{}, ErrNotFound
-	}
-	if err != nil {
-		return registry.Chat{}, fmt.Errorf("update chat %d: %w", c.ID, err)
-	}
-	return out, nil
+			c.ID, c.Label, c.Domain, c.AdminState))
+		if errors.Is(err, pgx.ErrNoRows) {
+			return false, ErrNotFound
+		}
+		if err != nil {
+			return false, fmt.Errorf("update chat %d: %w", c.ID, err)
+		}
+		return true, nil
+	})
+	return out, err
 }
 
 // UpsertLink creates the link of a pair with the duties, state and health of l, or, when the pair has one, changes
 // its duties and state and keeps its health and rights. It returns the stored row.
 func (q *Queries) UpsertLink(ctx context.Context, l registry.Link) (registry.Link, error) {
-	out, err := scanLink(q.db.QueryRow(ctx, `
+	var out registry.Link
+	err := q.inTx(ctx, func(q *Queries) (bool, error) {
+		var err error
+		out, err = scanLink(q.db.QueryRow(ctx, `
 INSERT INTO links (bot_id, chat_id, duties, admin_state, health, health_reason)
 VALUES ($1, $2, $3, $4, $5, $6)
 ON CONFLICT (bot_id, chat_id) DO UPDATE
 SET duties = EXCLUDED.duties, admin_state = EXCLUDED.admin_state, updated_at = now()
 RETURNING `+linkColumns,
-		l.BotID, l.ChatID, dutyStrings(l.Duties), l.AdminState, l.Health, l.HealthReason))
-	if err != nil {
-		return registry.Link{}, fmt.Errorf("upsert link %d:%d: %w", l.BotID, l.ChatID, err)
-	}
-	return out, nil
+			l.BotID, l.ChatID, dutyStrings(l.Duties), l.AdminState, l.Health, l.HealthReason))
+		if err != nil {
+			return false, fmt.Errorf("upsert link %d:%d: %w", l.BotID, l.ChatID, err)
+		}
+		return true, nil
+	})
+	return out, err
 }
 
 // DeleteLink removes the link of a pair. It answers ErrNotFound when the pair has none.
 func (q *Queries) DeleteLink(ctx context.Context, botID, chatID int64) error {
-	tag, err := q.db.Exec(ctx, `DELETE FROM links WHERE bot_id = $1 AND chat_id = $2`, botID, chatID)
-	if err != nil {
-		return fmt.Errorf("delete link %d:%d: %w", botID, chatID, err)
-	}
-	if tag.RowsAffected() == 0 {
-		return ErrNotFound
-	}
-	return nil
+	return q.inTx(ctx, func(q *Queries) (bool, error) {
+		tag, err := q.db.Exec(ctx, `DELETE FROM links WHERE bot_id = $1 AND chat_id = $2`, botID, chatID)
+		if err != nil {
+			return false, fmt.Errorf("delete link %d:%d: %w", botID, chatID, err)
+		}
+		if tag.RowsAffected() == 0 {
+			return false, ErrNotFound
+		}
+		return true, nil
+	})
 }
 
 // ListChatLinks returns the links of one chat.
@@ -285,56 +312,72 @@ func (q *Queries) ListChatLinks(ctx context.Context, chatID int64) ([]registry.L
 // SetBotHealth writes the health and its reason of a bot that is not deleted and reports whether anything
 // changed. The time of the change moves only when the health value changes. A missing or deleted bot changes nothing.
 func (q *Queries) SetBotHealth(ctx context.Context, id int64, health, reason string) (bool, error) {
-	// INV TGP-13: only the health columns are written; admin_state is never touched.
-	tag, err := q.db.Exec(ctx, `
+	var changed bool
+	err := q.inTx(ctx, func(q *Queries) (bool, error) {
+		// INV TGP-13: only the health columns are written; admin_state is never touched.
+		tag, err := q.db.Exec(ctx, `
 UPDATE bots
 SET health = $2, health_reason = $3,
     health_since = CASE WHEN health = $2 THEN health_since ELSE now() END,
     updated_at = now()
 WHERE id = $1 AND deleted_at IS NULL AND (health <> $2 OR health_reason <> $3)`, id, health, reason)
-	if err != nil {
-		return false, fmt.Errorf("set health of bot %d: %w", id, err)
-	}
-	return tag.RowsAffected() > 0, nil
+		if err != nil {
+			return false, fmt.Errorf("set health of bot %d: %w", id, err)
+		}
+		changed = tag.RowsAffected() > 0
+		return changed, nil
+	})
+	return changed, err
 }
 
 // SetChatHealth writes the health and its reason of a chat that is not deleted and reports whether anything
 // changed. The time of the change moves only when the health value changes. A missing or deleted chat changes nothing.
 func (q *Queries) SetChatHealth(ctx context.Context, id int64, health, reason string) (bool, error) {
-	// INV TGP-13: only the health columns are written; admin_state is never touched.
-	tag, err := q.db.Exec(ctx, `
+	var changed bool
+	err := q.inTx(ctx, func(q *Queries) (bool, error) {
+		// INV TGP-13: only the health columns are written; admin_state is never touched.
+		tag, err := q.db.Exec(ctx, `
 UPDATE chats
 SET health = $2, health_reason = $3,
     health_since = CASE WHEN health = $2 THEN health_since ELSE now() END,
     updated_at = now()
 WHERE id = $1 AND deleted_at IS NULL AND (health <> $2 OR health_reason <> $3)`, id, health, reason)
-	if err != nil {
-		return false, fmt.Errorf("set health of chat %d: %w", id, err)
-	}
-	return tag.RowsAffected() > 0, nil
+		if err != nil {
+			return false, fmt.Errorf("set health of chat %d: %w", id, err)
+		}
+		changed = tag.RowsAffected() > 0
+		return changed, nil
+	})
+	return changed, err
 }
 
 // SetLinkHealth writes the health and its reason of a link and reports whether anything changed. The time of
 // the change moves only when the health value changes. A missing link changes nothing.
 func (q *Queries) SetLinkHealth(ctx context.Context, botID, chatID int64, health, reason string) (bool, error) {
-	// INV TGP-13: only the health columns are written; admin_state is never touched.
-	tag, err := q.db.Exec(ctx, `
+	var changed bool
+	err := q.inTx(ctx, func(q *Queries) (bool, error) {
+		// INV TGP-13: only the health columns are written; admin_state is never touched.
+		tag, err := q.db.Exec(ctx, `
 UPDATE links
 SET health = $3, health_reason = $4,
     health_since = CASE WHEN health = $3 THEN health_since ELSE now() END,
     updated_at = now()
 WHERE bot_id = $1 AND chat_id = $2 AND (health <> $3 OR health_reason <> $4)`, botID, chatID, health, reason)
-	if err != nil {
-		return false, fmt.Errorf("set health of link %d:%d: %w", botID, chatID, err)
-	}
-	return tag.RowsAffected() > 0, nil
+		if err != nil {
+			return false, fmt.Errorf("set health of link %d:%d: %w", botID, chatID, err)
+		}
+		changed = tag.RowsAffected() > 0
+		return changed, nil
+	})
+	return changed, err
 }
 
-// ObserveBot writes what a probe learned about a bot that is not deleted: its health, the reason of it and,
-// when the probe got one, its username. A row that would not change is left alone. The administrative state is not touched.
+// ObserveBot writes what a check learned about a bot that is not deleted: its health, the reason of it and,
+// when the check got one, its username. A row that would not change is left alone. The administrative state is not touched.
 func (q *Queries) ObserveBot(ctx context.Context, o registry.BotObservation) error {
-	// INV TGP-13: only the health columns and the username are written; admin_state is never touched.
-	_, err := q.db.Exec(ctx, `
+	return q.inTx(ctx, func(q *Queries) (bool, error) {
+		// INV TGP-13: only the health columns and the username are written; admin_state is never touched.
+		tag, err := q.db.Exec(ctx, `
 UPDATE bots
 SET health = $2, health_reason = $3,
     health_since = CASE WHEN health = $2 THEN health_since ELSE now() END,
@@ -342,18 +385,31 @@ SET health = $2, health_reason = $3,
     updated_at = now()
 WHERE id = $1 AND deleted_at IS NULL
   AND (health <> $2 OR health_reason <> $3 OR ($4 <> '' AND username <> $4))`,
-		o.BotID, o.Health, o.Reason, o.Username)
-	if err != nil {
-		return fmt.Errorf("observe bot %d: %w", o.BotID, err)
-	}
-	return nil
+			o.BotID, o.Health, o.Reason, o.Username)
+		if err != nil {
+			return false, fmt.Errorf("observe bot %d: %w", o.BotID, err)
+		}
+		return tag.RowsAffected() > 0, nil
+	})
 }
 
-// ObserveLink writes what a probe learned about a link: its health, the reason of it and the observed rights, and
+// ObserveLink writes what a check learned about a link: its health, the reason of it and the observed rights, and
 // the time of the observation. A link that was removed meanwhile is left alone. The administrative state is not touched.
 func (q *Queries) ObserveLink(ctx context.Context, o registry.LinkObservation) error {
-	// INV TGP-13: only the health columns and the observed rights are written; admin_state is never touched.
-	_, err := q.db.Exec(ctx, `
+	return q.inTx(ctx, func(q *Queries) (bool, error) {
+		var health, reason string
+		var canPost, canDelete bool
+		err := q.db.QueryRow(ctx, `
+SELECT health, health_reason, can_post, can_delete FROM links WHERE bot_id = $1 AND chat_id = $2 FOR UPDATE`,
+			o.BotID, o.ChatID).Scan(&health, &reason, &canPost, &canDelete)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return false, nil
+		}
+		if err != nil {
+			return false, fmt.Errorf("lock link %d:%d: %w", o.BotID, o.ChatID, err)
+		}
+		// INV TGP-13: only the health columns and the observed rights are written; admin_state is never touched.
+		if _, err := q.db.Exec(ctx, `
 UPDATE links
 SET health = $3, health_reason = $4,
     health_since = CASE WHEN health = $3 THEN health_since ELSE now() END,
@@ -362,9 +418,9 @@ SET health = $3, health_reason = $4,
     can_post = $5, can_delete = $6,
     checked_at = now()
 WHERE bot_id = $1 AND chat_id = $2`,
-		o.BotID, o.ChatID, o.Health, o.Reason, o.CanPost, o.CanDelete)
-	if err != nil {
-		return fmt.Errorf("observe link %d:%d: %w", o.BotID, o.ChatID, err)
-	}
-	return nil
+			o.BotID, o.ChatID, o.Health, o.Reason, o.CanPost, o.CanDelete); err != nil {
+			return false, fmt.Errorf("observe link %d:%d: %w", o.BotID, o.ChatID, err)
+		}
+		return health != o.Health || reason != o.Reason || canPost != o.CanPost || canDelete != o.CanDelete, nil
+	})
 }

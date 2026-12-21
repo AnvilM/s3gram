@@ -30,6 +30,8 @@ type dbtx interface {
 // the connection pool; inside WithTx they run on one transaction.
 type Queries struct {
 	db dbtx
+	// pool is set on the Queries of a Repo, whose statements run outside a transaction; a write then opens one.
+	pool *pgxpool.Pool
 }
 
 // Repo is the PostgreSQL access layer.
@@ -40,7 +42,7 @@ type Repo struct {
 
 // New creates a Repo on top of pool.
 func New(pool *pgxpool.Pool) *Repo {
-	return &Repo{Queries: &Queries{db: pool}, pool: pool}
+	return &Repo{Queries: &Queries{db: pool, pool: pool}, pool: pool}
 }
 
 // Ping checks the database connection.

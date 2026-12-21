@@ -70,6 +70,6 @@ func (r *Repo) tombstone(ctx context.Context, s tombstoneSQL, id int64) error {
 		if _, err := q.db.Exec(ctx, s.links, id); err != nil {
 			return fmt.Errorf("remove links of entity %d: %w", id, err)
 		}
-		return nil
+		return q.emitPoolEvent(ctx)
 	})
 }

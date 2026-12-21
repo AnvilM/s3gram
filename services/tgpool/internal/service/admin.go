@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
+	"time"
 
 	"project/tgpool/internal/driver"
 	"project/tgpool/internal/platform/httpx"
@@ -21,12 +22,11 @@ type BotChecker interface {
 	GetMe(ctx context.Context, token string) (driver.BotInfo, error)
 }
 
-// LinkProber probes the registry on demand.
-type LinkProber interface {
-	// Round probes every bot and link of the registry and returns when the outcome is stored.
-	Round(ctx context.Context) error
-	// ProbeLinks asks Telegram about the links of the pairs and their bots and stores what it learns.
-	ProbeLinks(ctx context.Context, pairs []driver.Pair) error
+// LinkChecker checks links on demand.
+type LinkChecker interface {
+	// CheckLinks asks Telegram about the links of the pairs and their bots and stores what it learns. checked is
+	// false when a link got no answer for a transient reason.
+	CheckLinks(ctx context.Context, pairs []driver.Pair) (checked bool, err error)
 }
 
 // Admin changes the registry on behalf of the owner. Every change is written to
@@ -34,13 +34,20 @@ type LinkProber interface {
 type Admin struct {
 	*Writer
 	checker BotChecker
-	prober  LinkProber
+	links   LinkChecker
 	log     *slog.Logger
 }
 
 // NewAdmin creates an Admin on the writer of the registry.
-func NewAdmin(w *Writer, checker BotChecker, prober LinkProber, log *slog.Logger) *Admin {
-	return &Admin{Writer: w, checker: checker, prober: prober, log: log}
+func NewAdmin(w *Writer, checker BotChecker, links LinkChecker, log *slog.Logger) *Admin {
+	return &Admin{Writer: w, checker: checker, links: links, log: log}
+}
+
+// LinkResult is the answer to saving a link.
+type LinkResult struct {
+	registry.Link
+	// Checked is false when Telegram could not be asked about the link; its health is then unchanged.
+	Checked bool `json:"checked"`
 }
 
 // Overview is the answer of the overview of the pool.
@@ -53,6 +60,8 @@ type Overview struct {
 	Links []registry.Link `json:"links"`
 	// Warnings list what the owner should fix.
 	Warnings []string `json:"warnings"`
+	// FailedDeletes is the number of accepted deletions that Telegram refused for good; read from the database.
+	FailedDeletes int64 `json:"failed_deletes"`
 }
 
 // CreateBotInput is the body that registers a bot.
@@ -108,19 +117,27 @@ type PutLinkInput struct {
 }
 
 // Overview returns the registry with its warnings. Deleted bots and chats are left out unless includeDeleted is set.
-func (a *Admin) Overview(includeDeleted bool) Overview {
+func (a *Admin) Overview(ctx context.Context, includeDeleted bool) (Overview, error) {
+	failed, err := a.repo.CountFailedDeletes(ctx)
+	if err != nil {
+		return Overview{}, err
+	}
 	view := a.reg.Load()
 	out := Overview{
-		Bots:     make([]registry.Bot, 0, len(view.Bots())),
-		Chats:    make([]registry.Chat, 0, len(view.Chats())),
-		Links:    view.Links(),
-		Warnings: view.Warnings(),
+		Bots:          make([]registry.Bot, 0, len(view.Bots())),
+		Chats:         make([]registry.Chat, 0, len(view.Chats())),
+		Links:         view.Links(),
+		Warnings:      view.Warnings(),
+		FailedDeletes: failed,
 	}
 	if out.Links == nil {
 		out.Links = []registry.Link{}
 	}
 	if out.Warnings == nil {
 		out.Warnings = []string{}
+	}
+	if failed > 0 {
+		out.Warnings = append(out.Warnings, fmt.Sprintf("%d accepted deletions were refused by Telegram and will not be retried", failed))
 	}
 	for _, b := range view.Bots() {
 		if includeDeleted || b.DeletedAt == nil {
@@ -132,17 +149,26 @@ func (a *Admin) Overview(includeDeleted bool) Overview {
 			out.Chats = append(out.Chats, c)
 		}
 	}
-	return out
-}
-
-// Probe runs a probe round now and returns when its outcome is stored.
-func (a *Admin) Probe(ctx context.Context) error {
-	return a.prober.Round(ctx)
+	return out, nil
 }
 
 // PoolHealth returns the bots and chats that are unreadable or draining and the chats that can be forwarded from.
 func (a *Admin) PoolHealth() registry.PoolHealth {
 	return a.reg.Load().PoolHealth()
+}
+
+// Capacity answers how long until an ingest into the pool finds a free send slot.
+func (a *Admin) Capacity(pool string) (time.Duration, error) {
+	var p httpx.Problems
+	registry.ValidateRole(&p, "pool", pool)
+	if err := p.Err(); err != nil {
+		return 0, err
+	}
+	wait, err := a.reg.Capacity(registry.Query{Purpose: registry.DutyIngest, Pool: pool})
+	if errors.Is(err, registry.ErrNoTarget) {
+		return 0, httpx.NoTarget(noTargetRetryAfter)
+	}
+	return wait, err
 }
 
 // Bot returns one bot, a deleted one included.
@@ -274,7 +300,7 @@ func (a *Admin) UpdateBot(ctx context.Context, id int64, in PatchBotInput) (regi
 		return registry.Bot{}, notFound("bot", err)
 	}
 	if sealed != nil {
-		// Telegram accepted the new token a moment ago, which is what a probe of the bot would find.
+		// Telegram accepted the new token a moment ago, which is what a check of the bot would find.
 		if _, err := a.repo.SetBotHealth(ctx, id, registry.HealthOK, ""); err != nil {
 			return registry.Bot{}, err
 		}
@@ -415,21 +441,23 @@ func (a *Admin) DeleteChat(ctx context.Context, id int64) error {
 	return nil
 }
 
-// PutLink creates the link of a pair or changes its duties and state, and probes it at once. Both the bot and the
-// chat must be registered and not deleted. A probe that fails leaves the link as it was written; the next round tries again.
-func (a *Admin) PutLink(ctx context.Context, botID, chatID int64, in PutLinkInput) (registry.Link, error) {
+// PutLink creates the link of a pair or changes its duties and state, and checks it at once. Both the bot and the
+// chat must be registered and not deleted. A check that cannot be done leaves a new link pending and an existing
+// link with its health.
+func (a *Admin) PutLink(ctx context.Context, botID, chatID int64, in PutLinkInput) (LinkResult, error) {
 	out, err := a.putLink(ctx, botID, chatID, in)
 	if err != nil {
-		return registry.Link{}, err
+		return LinkResult{}, err
 	}
-	if err := a.prober.ProbeLinks(ctx, []driver.Pair{{BotID: botID, ChatID: chatID}}); err != nil {
-		a.log.Warn("probe of a stored link failed", "bot_id", botID, "chat_id", chatID, "err", err)
-		return out, nil
+	checked, err := a.links.CheckLinks(ctx, []driver.Pair{{BotID: botID, ChatID: chatID}})
+	if err != nil {
+		a.log.Warn("check of a stored link failed", "bot_id", botID, "chat_id", chatID, "err", err)
+		return LinkResult{Link: out}, nil
 	}
-	if probed, ok := a.reg.Load().Link(botID, chatID); ok {
-		return probed, nil
+	if fresh, ok := a.reg.Load().Link(botID, chatID); ok {
+		out = fresh
 	}
-	return out, nil
+	return LinkResult{Link: out, Checked: checked}, nil
 }
 
 // putLink writes the link and rebuilds the view.
@@ -528,7 +556,10 @@ func (a *Admin) Plan(purpose, pool string, avoid []driver.Pair) (registry.Target
 // checkToken asks Telegram who owns token and requires that it is the bot with the given id.
 func (a *Admin) checkToken(ctx context.Context, token string, id int64) (driver.BotInfo, error) {
 	info, err := a.checker.GetMe(ctx, token)
+	var le *driver.LimitError
 	switch {
+	case errors.As(err, &le):
+		return driver.BotInfo{}, httpx.RateLimited(http.StatusTooManyRequests, le.RetryAfter)
 	case errors.Is(err, driver.ErrBotRejected):
 		return driver.BotInfo{}, httpx.ValidationFailed(httpx.Problem{Field: "token", Problem: "rejected by Telegram"})
 	case errors.Is(err, driver.ErrUnavailable):

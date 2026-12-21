@@ -45,6 +45,8 @@ It has two servers: the main one (admin routes, JSON errors) and the S3 endpoint
 ## Failure behavior
 - `iam` unreachable, timing out or failing -> `500 internal` on the main server and `500 InternalError` XML on the S3 endpoint; the request is not passed on.
 - A routed service unreachable or timing out (nginx-made `502`/`504`) -> `502 upstream_unavailable` on the main server and `503 ServiceUnavailable` XML on the S3 endpoint. A `502`/`503`/`504` that a service sends itself passes through with the service's own body.
+- With `proxy_request_buffering off` nginx may accept some body bytes before a service rejects an upload.
+- `GATEWAY_PROXY_TIMEOUT` must exceed the idle timeouts of the services behind the S3 endpoint.
 - Body over the location limit -> `413 payload_too_large`; the request never reaches the service. The S3 endpoint has no limit.
 - Verdict `401` from `iam` on the S3 endpoint -> `403 SignatureDoesNotMatch`; verdict `403` -> `403 AccessDenied`.
 - Method outside `limit_except` -> `403 forbidden`.

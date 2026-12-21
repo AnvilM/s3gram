@@ -2,7 +2,6 @@ package registry
 
 import (
 	"cmp"
-	"context"
 	"errors"
 	"fmt"
 	"slices"
@@ -49,7 +48,16 @@ type View struct {
 	botList  []Bot
 	chatList []Chat
 	linkList []Link
+	// revision is the id of the last pool event that the rows of the view contain.
+	revision int64
 }
+
+// SetRevision records the last pool event that the rows of the view contain. It is called before the view is
+// published.
+func (s *View) SetRevision(r int64) { s.revision = r }
+
+// Revision returns the last pool event that the rows of the view contain.
+func (s *View) Revision() int64 { return s.revision }
 
 // Build makes a View of the rows of the registry, tombstones included. It
 // opens the sealed token of every bot that is not deleted; the tokens live in
@@ -158,7 +166,8 @@ func (s *View) Adoptable(botID, chatID int64) bool {
 }
 
 // Actor chooses the bot that acts on a stored message of a chat, for example to
-// delete it. The bot that holds the message does it when it is usable. Otherwise
+// delete it. The bot that holds the message does it when it is usable and its
+// link to the chat is not dead. Otherwise
 // it is the usable bot with the lowest id that has a healthy link to the chat
 // with the right to delete. A chat that is deleted, dead or unknown has no actor.
 func (s *View) Actor(botID, chatID int64) (int64, bool) {
@@ -166,7 +175,8 @@ func (s *View) Actor(botID, chatID int64) (int64, bool) {
 	if !ok || chat.Unreadable() {
 		return 0, false
 	}
-	if bot, ok := s.bots[botID]; ok && bot.Usable() {
+	own, linked := s.links[driver.Pair{BotID: botID, ChatID: chatID}]
+	if bot, ok := s.bots[botID]; ok && bot.Usable() && !(linked && own.Health == HealthDead) {
 		return botID, true
 	}
 	for _, l := range s.linkList {
@@ -189,6 +199,12 @@ type PoolHealth struct {
 	DrainingChats []int64 `json:"draining_chats"`
 	// ForwardableChats are the readable chats from which a healthy bot can forward a message.
 	ForwardableChats []int64 `json:"forwardable_chats"`
+	// DeletedBots are the tombstoned bots; they are listed as unreadable too.
+	DeletedBots []int64 `json:"deleted_bots"`
+	// DeletedChats are the tombstoned chats; they are listed as unreadable too.
+	DeletedChats []int64 `json:"deleted_chats"`
+	// Revision is the last pool event that these sets contain.
+	Revision int64 `json:"revision"`
 }
 
 // PoolHealth computes the sets of PoolHealth. Every list is in id order and none is nil.
@@ -199,8 +215,14 @@ func (s *View) PoolHealth() PoolHealth {
 		DrainingBots:     []int64{},
 		DrainingChats:    []int64{},
 		ForwardableChats: []int64{},
+		DeletedBots:      []int64{},
+		DeletedChats:     []int64{},
+		Revision:         s.revision,
 	}
 	for _, b := range s.botList {
+		if b.DeletedAt != nil {
+			out.DeletedBots = append(out.DeletedBots, b.ID)
+		}
 		switch {
 		case b.Unreadable():
 			out.UnreadableBots = append(out.UnreadableBots, b.ID)
@@ -209,6 +231,9 @@ func (s *View) PoolHealth() PoolHealth {
 		}
 	}
 	for _, c := range s.chatList {
+		if c.DeletedAt != nil {
+			out.DeletedChats = append(out.DeletedChats, c.ID)
+		}
 		switch {
 		case c.Unreadable():
 			out.UnreadableChats = append(out.UnreadableChats, c.ID)
@@ -228,7 +253,8 @@ type poolDuty struct {
 	duty Duty
 }
 
-// Warnings lists what the owner should fix: every bot, chat and link that is dead (tombstones left out),
+// Warnings lists what the owner should fix: every bot, chat and link that is dead (tombstones left out), every
+// pending link,
 // and every pool that has links for a duty but none that is usable for it.
 func (s *View) Warnings() []string {
 	var out []string
@@ -245,6 +271,14 @@ func (s *View) Warnings() []string {
 	for _, l := range s.linkList {
 		if l.Health == HealthDead {
 			out = append(out, fmt.Sprintf("link %d:%d is dead: %s", l.BotID, l.ChatID, l.HealthReason))
+		}
+		if l.Health == HealthPending {
+			out = append(out, fmt.Sprintf("link %d:%d is pending: save it again to check it", l.BotID, l.ChatID))
+		}
+	}
+	for _, c := range s.chatList {
+		if c.DeletedAt == nil && s.lacksSecondBot(c.ID) {
+			out = append(out, fmt.Sprintf("chat %d has no second bot with the replicate duty", c.ID))
 		}
 	}
 	declared := make(map[poolDuty]bool)
@@ -272,6 +306,27 @@ func (s *View) Warnings() []string {
 		}
 	}
 	return out
+}
+
+// lacksSecondBot reports whether a bot has the ingest duty in the chat and no other usable bot has a usable link
+// with the replicate duty to it, so that the chat cannot be the source of a forward when that bot dies.
+func (s *View) lacksSecondBot(chatID int64) bool {
+	for _, in := range s.linkList {
+		if in.ChatID != chatID || !in.HasDuty(DutyIngest) {
+			continue
+		}
+		found := false
+		for _, l := range s.linkList {
+			if l.ChatID == chatID && l.BotID != in.BotID && l.HasDuty(DutyReplicate) && l.Usable() && s.bots[l.BotID].Usable() {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return true
+		}
+	}
+	return false
 }
 
 // Query describes a send for Select.
@@ -399,54 +454,63 @@ func (r *Registry) Replace(s *View) { r.view.Store(s) }
 // Block stops all sends of a bot for d, for example after a 429 answer.
 func (r *Registry) Block(botID int64, d time.Duration) { r.limiter.Block(botID, d) }
 
+// BlockedFor returns how long a block still stops the sends of a bot; 0 when none does.
+func (r *Registry) BlockedFor(botID int64) time.Duration { return r.limiter.BlockedFor(botID, time.Now()) }
+
 func rotationKey(q Query) string { return string(q.Purpose) + "/" + q.Pool }
 
-// Select chooses the pair of a send and reserves its send slot. It takes the
-// first non-empty tier, rotates round-robin over its links and takes the first
-// link whose limits allow a send now; otherwise it waits for the earliest one,
-// bounded by ctx. The tier is chosen again on every wait, because the registry
-// may change meanwhile. It answers ErrNoTarget when no tier has a link.
-func (r *Registry) Select(ctx context.Context, q Query) (Target, error) {
-	for {
-		tier, links := r.view.Load().tier(q)
-		if len(links) == 0 {
-			return Target{}, ErrNoTarget
-		}
-		target, wait, ok := r.take(q, tier, links)
-		if ok {
-			return target, nil
-		}
-		if err := driver.Sleep(ctx, wait); err != nil {
-			return Target{}, err
-		}
+// Select chooses the pair of a send and reserves its send slot, without waiting.
+// It takes the first non-empty tier, rotates round-robin over its links and takes
+// the first link whose limits allow a send now. It answers ErrNoTarget when no
+// tier has a link and a driver.LimitError, with the shortest wait among the
+// links of the tier, when every one is limited.
+func (r *Registry) Select(q Query) (Target, error) {
+	tier, links := r.view.Load().tier(q)
+	if len(links) == 0 {
+		return Target{}, ErrNoTarget
 	}
+	// INV TGP-15: a send never waits for a slot.
+	target, wait, ok := r.take(q, tier, links)
+	if !ok {
+		return Target{}, &driver.LimitError{RetryAfter: wait}
+	}
+	return target, nil
 }
 
-// take reserves a send slot on the first link of the tier, in rotation order,
-// whose limits allow a send now. Otherwise it reports how long until one does.
-func (r *Registry) take(q Query, tier int, links []Link) (Target, time.Duration, bool) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
+// Capacity answers how long until a send by q finds a free slot, 0 when one is free now. It reserves nothing and
+// leaves the rotation alone. It answers ErrNoTarget when no tier has a link.
+func (r *Registry) Capacity(q Query) (time.Duration, error) {
+	_, links := r.view.Load().tier(q)
+	if len(links) == 0 {
+		return 0, ErrNoTarget
+	}
 	now := time.Now()
-	key := rotationKey(q)
-	n := len(links)
-	start := r.rotation[key] % n
 	wait := time.Duration(-1)
-	for i := 0; i < n; i++ {
-		idx := (start + i) % n
-		l := links[idx]
-		pair := driver.Pair{BotID: l.BotID, ChatID: l.ChatID}
-		at := r.limiter.Available(pair, now)
-		if !at.After(now) {
-			r.limiter.Reserve(pair, now)
-			r.rotation[key] = idx + 1
-			return Target{BotID: l.BotID, ChatID: l.ChatID, Tier: tier}, 0, true
-		}
-		if d := at.Sub(now); wait < 0 || d < wait {
+	for _, l := range links {
+		d := max(r.limiter.Available(driver.Pair{BotID: l.BotID, ChatID: l.ChatID}, now).Sub(now), 0)
+		if wait < 0 || d < wait {
 			wait = d
 		}
 	}
-	return Target{}, wait, false
+	return wait, nil
+}
+
+// Reuse records a send through pair without gating it, for the retry of a send that found no free slot. It reports
+// false, and records nothing, when the pair can no longer carry the send or its bot is blocked by a 429.
+func (r *Registry) Reuse(q Query, pair driver.Pair) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	now := time.Now()
+	if r.limiter.Blocked(pair.BotID, now) {
+		return false
+	}
+	for _, l := range r.view.Load().candidates(q) {
+		if l.BotID == pair.BotID && l.ChatID == pair.ChatID {
+			r.limiter.Reserve(pair, now)
+			return true
+		}
+	}
+	return false
 }
 
 // Plan answers what Select would choose now, without reserving a send slot or

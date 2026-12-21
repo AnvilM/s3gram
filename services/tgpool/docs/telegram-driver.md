@@ -29,17 +29,21 @@ How `tgpool` uses the Bot API. The facts about Telegram it relies on are in [../
 
 ## Targets and rate limits
 - An upload names its purpose, its pool and the pairs to avoid; the registry chooses the target, again on every attempt of the upload.
-- When no link is free the call waits for the earliest availability, bounded by the request context.
-- Three limits apply, all in memory: minimum spacing per bot, minimum spacing per chat, and a sliding one-minute window per (bot, chat) pair.
+- An upload takes its send slot before its body is read; with no free slot the call fails at once as limited (BD-0015).
+- A forward without a free slot fails the same way.
+- The limits, all in memory: minimum spacing per bot, minimum spacing per chat, and per (bot, chat) pair a minimum spacing and a sliding one-minute window.
+- The pair spacing spreads the sends of a minute: it trades burst speed for short stalls instead of one long one.
+- Sequential small uploads get faster with more (bot, chat) pairs.
 - The send slot of the chosen pair is reserved when the target is chosen.
-- A `429` blocks the whole bot until `retry_after` has passed.
+- A `429` blocks the whole bot until the full `retry_after` has passed.
 - The limiter state is kept apart from the registry view, so it survives every rebuild of it.
-- A read or a delete uses the bot of the location, and no send slot.
+- A read or a delete uses no send slot; a read uses the bot of the location, a delete uses the actor chosen by the registry view.
 - All limits are configuration; the values of a chosen chat type are measured, not assumed.
 
 ## Retries
 - Network errors, `5xx` answers and unparsable answers are retried with exponential backoff, starting at the base delay and capped at 30 seconds.
-- A `429` is retried after `retry_after`; a `retry_after` above the configured maximum fails that attempt and the next one backs off normally.
+- A `429` is not retried and uses no attempt: the call answers the limit with its `retry_after` at once.
+- A retry of a send takes a free pair; with none it reuses its pair and records the send without gating it.
 - A `4xx` answer other than `429` is not retried.
 - A permanent answer of the classes in [health.md](health.md#classification-of-answers) marks health at once; an upload then chooses another target without using up an attempt.
 - After the last attempt the call fails as storage unavailable.
@@ -76,4 +80,16 @@ How `tgpool` uses the Bot API. The facts about Telegram it relies on are in [../
 ## Temporary files
 - Spool files and cache downloads live in `tmp/`.
 - At start everything in `tmp/` is removed.
-- A periodic sweep removes entries older than the configured age.
+
+## Deletion queue
+- A delete request is recorded in `pending_deletes` and answered `204`; the worker carries it out later (TGP-16).
+- A request for a message that is recorded already changes nothing.
+- The worker claims one due `pending` row at a time with `FOR UPDATE SKIP LOCKED`, moves its due time forward by a lease and makes one Telegram attempt; no transaction is open meanwhile.
+- A deleted message and a message that Telegram no longer has end the row.
+- A `429` or a blocked bot postpones the row by the wait given, without counting an attempt.
+- A transient failure postpones the row with a backoff of 5 seconds doubling to 1 hour.
+- A `401` or `403` marks health as a send does; the row is tried again and the registry chooses another actor.
+- An unreadable chat, or a chat with no bot that may delete, parks the row; every rebuild of the registry view releases the parked rows whose chat has an actor again.
+- Any other refusal makes the row `failed`; it is kept for the owner and counted in the overview.
+- The worker sleeps until a signal or the earliest due time, and waits for a signal only when no row is pending.
+- A new or released row signals the worker, see [wake-up signals](../../../docs/shared.md#wake-up-signals).
