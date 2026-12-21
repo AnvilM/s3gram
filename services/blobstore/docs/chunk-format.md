@@ -44,4 +44,3 @@ How a blob is cut, sealed and addressed.
 
 ## Hashes
 - MD5 and SHA-256 of the plaintext are computed while the stream is read and returned with the size.
-- The SHA-256 of every chunk file is recorded with the chunk.

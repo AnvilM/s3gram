@@ -69,7 +69,7 @@ async function route() {
     renderLogin();
     return;
   }
-  // "#/pool/links" -> name "pool", sub "links".
+  // "#/pool/chats" -> name "pool", sub "chats".
   const [name = '', sub = ''] = location.hash.replace(/^#\/?/, '').split('/');
   const mod = ROUTES[name];
   topbar.hidden = false;

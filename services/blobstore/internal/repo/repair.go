@@ -4,23 +4,12 @@ import (
 	"context"
 	"fmt"
 	"time"
-
-	"github.com/google/uuid"
 )
 
 // Group is a row of file_groups.
 type Group struct {
 	ID   int64
 	Size int64
-}
-
-// GroupChunk is a chunk of a group as a resend verifies it.
-type GroupChunk struct {
-	BlobID           uuid.UUID
-	Index            int
-	Offset           int64
-	Size             int64
-	CiphertextSHA256 []byte
 }
 
 // ScheduleRepairOfFile makes the group of a stored file due for repair at the given time, unless it is due earlier already.
@@ -97,21 +86,42 @@ UPDATE file_groups SET repair_due_at = $3 WHERE id = $1 AND repair_due_at = $2`,
 	return nil
 }
 
-// UnparkGroups makes due every group that is not scheduled, that a chunk refers to and that lacks a copy for a
-// slot of pools. An ok file of the pool fills a slot when its bot is not in excludedBots and its chat is not in
-// excludedChats; both slices are non-nil. It returns the number of groups it made due.
-func (r *Repo) UnparkGroups(ctx context.Context, pools []string, excludedBots, excludedChats []int64) (int64, error) {
+// Requirements is what the chats of the pool require of every file group. A file is excluded when its bot or
+// chat is unreadable or draining. Every slice is non-nil.
+type Requirements struct {
+	// StorageChats are the storage chats; a group needs a counted file in one of them.
+	StorageChats []int64
+	// ForwardChats and SourceChats are parallel: a group with a file in SourceChats[i] needs a counted file in ForwardChats[i].
+	ForwardChats []int64
+	SourceChats  []int64
+	ExcludedBots  []int64
+	ExcludedChats []int64
+}
+
+func (q Requirements) args() []any {
+	return []any{q.StorageChats, q.ForwardChats, q.SourceChats, q.ExcludedBots, q.ExcludedChats}
+}
+
+// missingRequirement is true for a group g that misses a requirement; its parameters are Requirements.args.
+const missingRequirement = `(
+    (cardinality($1::bigint[]) > 0 AND NOT EXISTS (
+        SELECT 1 FROM stored_files s WHERE s.group_id = g.id AND s.state = 'ok'
+          AND s.chat_id = ANY($1::bigint[]) AND s.bot_id <> ALL($4::bigint[]) AND s.chat_id <> ALL($5::bigint[])))
+    OR EXISTS (
+        SELECT 1 FROM unnest($2::bigint[], $3::bigint[]) AS p(forward_id, source_id)
+        WHERE EXISTS (SELECT 1 FROM stored_files s WHERE s.group_id = g.id AND s.chat_id = p.source_id)
+          AND NOT EXISTS (SELECT 1 FROM stored_files s WHERE s.group_id = g.id AND s.state = 'ok'
+              AND s.chat_id = p.forward_id AND s.bot_id <> ALL($4::bigint[]) AND s.chat_id <> ALL($5::bigint[])))
+)`
+
+// UnparkGroups makes due every group that is not scheduled, that a chunk refers to and that misses a
+// requirement. It returns the number of groups it made due.
+func (r *Repo) UnparkGroups(ctx context.Context, need Requirements) (int64, error) {
 	tag, err := r.pool.Exec(ctx, `
 UPDATE file_groups g SET repair_due_at = now()
 WHERE g.repair_due_at IS NULL
   AND EXISTS (SELECT 1 FROM chunks c WHERE c.group_id = g.id)
-  AND EXISTS (
-      SELECT 1
-      FROM (SELECT pool, count(*) AS slots FROM unnest($1::text[]) AS p(pool) GROUP BY pool) AS want
-      WHERE (SELECT count(*) FROM stored_files s
-             WHERE s.group_id = g.id AND s.state = 'ok' AND s.pool = want.pool
-               AND s.bot_id <> ALL($2::bigint[]) AND s.chat_id <> ALL($3::bigint[])) < want.slots)`,
-		pools, excludedBots, excludedChats)
+  AND `+missingRequirement, need.args()...)
 	if err != nil {
 		return 0, fmt.Errorf("unpark groups: %w", err)
 	}
@@ -160,44 +170,27 @@ func (r *Repo) ScheduleRepairForChat(ctx context.Context, chatID int64, due time
 	return r.scheduleForEntity(ctx, "chat_id", chatID, due, unreadableBots, unreadableChats)
 }
 
-// GroupChunks returns the chunks that refer to a group, in the order of their offsets.
-func (r *Repo) GroupChunks(ctx context.Context, groupID int64) ([]GroupChunk, error) {
-	rows, err := r.pool.Query(ctx, `
-SELECT blob_id, idx, group_offset, stored_size, ciphertext_sha256
-FROM chunks
-WHERE group_id = $1
-ORDER BY group_offset`, groupID)
-	if err != nil {
-		return nil, fmt.Errorf("select group chunks: %w", err)
+// GroupHasChunks reports whether a chunk refers to the group.
+func (r *Repo) GroupHasChunks(ctx context.Context, groupID int64) (bool, error) {
+	var used bool
+	if err := r.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM chunks WHERE group_id = $1)`, groupID).Scan(&used); err != nil {
+		return false, fmt.Errorf("select group chunks: %w", err)
 	}
-	defer rows.Close()
-	var out []GroupChunk
-	for rows.Next() {
-		var c GroupChunk
-		if err := rows.Scan(&c.BlobID, &c.Index, &c.Offset, &c.Size, &c.CiphertextSHA256); err != nil {
-			return nil, fmt.Errorf("scan group chunk: %w", err)
-		}
-		out = append(out, c)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("read group chunks: %w", err)
-	}
-	return out, nil
+	return used, nil
 }
 
-// AddReplica records a new file of a group in the state ok, stored for the
-// given copy pool. It reports false and records nothing when no chunk refers
-// to the group any more, because the purge may have removed it meanwhile.
-func (r *Repo) AddReplica(ctx context.Context, groupID int64, pool string, l Location) (bool, error) {
+// AddReplica records a new file of a group in the state ok. It reports false and records nothing when no chunk
+// refers to the group any more, because the purge may have removed it meanwhile.
+func (r *Repo) AddReplica(ctx context.Context, groupID int64, l Location) (bool, error) {
 	tag, err := r.pool.Exec(ctx, `
 WITH added AS (
-    INSERT INTO stored_files (group_id, bot_id, chat_id, message_id, file_id, file_unique_id, pool, state)
-    SELECT $1, $2, $3, $4, $5, $6, $7, 'ok'
+    INSERT INTO stored_files (group_id, bot_id, chat_id, message_id, file_id, file_unique_id, state)
+    SELECT $1, $2, $3, $4, $5, $6, 'ok'
     WHERE EXISTS (SELECT 1 FROM chunks WHERE group_id = $1)
     RETURNING group_id
 )
 UPDATE file_groups SET availability_dirty = true WHERE id IN (SELECT group_id FROM added)`,
-		groupID, l.BotID, l.ChatID, l.MessageID, l.FileID, l.FileUniqueID, pool)
+		groupID, l.BotID, l.ChatID, l.MessageID, l.FileID, l.FileUniqueID)
 	if err != nil {
 		return false, fmt.Errorf("insert replica: %w", err)
 	}

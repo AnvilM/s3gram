@@ -34,8 +34,6 @@ type Options struct {
 	ChunkSize int
 	// MaxConcurrentWrites bounds the writes that run at once.
 	MaxConcurrentWrites int
-	// CopyPools names the pool of each copy slot of a stored file, in order; the first is the pool of the synchronous first copy.
-	CopyPools []string
 	// PackMaxBlobBytes is the largest blob that is packed with others into one stored file; 0 disables packing.
 	PackMaxBlobBytes int
 	// MaxStoredFileBytes is the largest stored file, which bounds a pack.
@@ -51,7 +49,6 @@ type Service struct {
 	tg        *tgpool.Client
 	health    *PoolHealth
 	chunkSize int
-	pools     []string
 	packMax   int
 	packer    *packer
 	writes    chan struct{}
@@ -70,7 +67,6 @@ func New(r *repo.Repo, k *keys.Wrapper, tg *tgpool.Client, health *PoolHealth, o
 		tg:           tg,
 		health:       health,
 		chunkSize:    opts.ChunkSize,
-		pools:        opts.CopyPools,
 		packMax:      opts.PackMaxBlobBytes,
 		writes:       make(chan struct{}, opts.MaxConcurrentWrites),
 		maxLimitWait: opts.MaxLimitWait,
@@ -148,17 +144,15 @@ func (s *Service) writeSmall(ctx context.Context, id uuid.UUID, dataKey, plainte
 	if err != nil {
 		return Written{}, fmt.Errorf("seal chunk 0: %w", err)
 	}
-	sum := sha256.Sum256(file)
 	md5sum := md5.Sum(plaintext)
 	sha := sha256.Sum256(plaintext)
 	// The slot bounds the memory of chunk buffers; a small blob holds none of them.
 	release()
 	err = s.packer.submit(ctx, file, repo.NewChunk{
-		BlobID:           id,
-		Index:            0,
-		PlaintextSize:    len(plaintext),
-		StoredSize:       len(file),
-		CiphertextSHA256: sum[:],
+		BlobID:        id,
+		Index:         0,
+		PlaintextSize: len(plaintext),
+		StoredSize:    len(file),
 	})
 	if err != nil {
 		return Written{}, fmt.Errorf("pack chunk 0: %w", err)
@@ -215,17 +209,15 @@ func (s *Service) storeChunk(ctx context.Context, id uuid.UUID, dataKey []byte, 
 	if err != nil {
 		return fmt.Errorf("seal chunk %d: %w", index, err)
 	}
-	sum := sha256.Sum256(file)
 	loc, err := s.putFile(ctx, file)
 	if err != nil {
 		return fmt.Errorf("chunk %d: %w", index, err)
 	}
 	err = s.repo.InsertGroup(ctx, s.newGroup(int64(len(file)), loc, []repo.NewChunk{{
-		BlobID:           id,
-		Index:            index,
-		PlaintextSize:    len(plaintext),
-		StoredSize:       len(file),
-		CiphertextSHA256: sum[:],
+		BlobID:        id,
+		Index:         index,
+		PlaintextSize: len(plaintext),
+		StoredSize:    len(file),
 	}}))
 	if err != nil {
 		s.dropFile(ctx, loc, int64(len(file)))

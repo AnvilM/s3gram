@@ -52,17 +52,17 @@ type Stored struct {
 	Size     int64
 }
 
-// Put stores one file in a pair chosen by opts.
-func (s *Service) Put(ctx context.Context, body io.Reader, contentLength int64, opts driver.PutOptions) (Stored, error) {
+// Put stores one file in a storage chat, through a bot that the registry selects.
+func (s *Service) Put(ctx context.Context, body io.Reader, contentLength int64) (Stored, error) {
 	if err := s.checkSize(contentLength); err != nil {
 		return Stored{}, err
 	}
 	// The slot is taken before the body is read: a limited upload reads and stores nothing.
-	pair, err := s.drv.Reserve(opts)
+	pair, err := s.drv.Reserve()
 	if err != nil {
 		return Stored{}, s.mapErr("put", err)
 	}
-	opts.Reserved = &pair
+	opts := driver.PutOptions{Reserved: &pair}
 	path, size, err := s.spool(body, contentLength)
 	if err != nil {
 		return Stored{}, err
@@ -81,13 +81,11 @@ type CopyRequest struct {
 	Source driver.Location
 	// Size is the size of the source file in bytes; the forwarded file must have the same.
 	Size int64
-	// Pool is the role of the chats that may receive the copy.
-	Pool string
-	// Avoid lists the pairs of the copies that exist; their chats are never used.
-	Avoid []driver.Pair
+	// TargetChatIDs are the chats that may receive the copy; the caller names them and the list is not empty.
+	TargetChatIDs []int64
 }
 
-// Copy forwards a stored file into a chat of the pool. It does not move the bytes through tgpool.
+// Copy forwards a stored file into one of the target chats. It does not move the bytes through tgpool.
 func (s *Service) Copy(ctx context.Context, req CopyRequest) (Stored, error) {
 	var problems httpx.Problems
 	if req.Source.FileID == "" {
@@ -105,11 +103,19 @@ func (s *Service) Copy(ctx context.Context, req CopyRequest) (Stored, error) {
 	if req.Size <= 0 {
 		problems.Add("size", "must be positive")
 	}
-	registry.ValidateRole(&problems, "pool", req.Pool)
+	if len(req.TargetChatIDs) == 0 {
+		problems.Add("target_chat_ids", "must not be empty")
+	}
+	for _, id := range req.TargetChatIDs {
+		if id == 0 {
+			problems.Add("target_chat_ids", "must not contain zero")
+			break
+		}
+	}
 	if err := problems.Err(); err != nil {
 		return Stored{}, err
 	}
-	loc, err := s.drv.Copy(ctx, req.Source, req.Size, req.Pool, req.Avoid)
+	loc, err := s.drv.Copy(ctx, req.Source, req.Size, req.TargetChatIDs)
 	if err != nil {
 		return Stored{}, s.mapErr("copy", err)
 	}

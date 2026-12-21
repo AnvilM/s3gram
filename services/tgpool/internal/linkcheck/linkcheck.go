@@ -3,7 +3,6 @@
 package linkcheck
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"log/slog"
@@ -101,7 +100,7 @@ func (c *Checker) CheckLinks(ctx context.Context, pairs []driver.Pair) (checked 
 		member, err := c.tg.ChatMember(ctx, token, pr.BotID, pr.ChatID)
 		switch {
 		case err == nil:
-			obs.Links = append(obs.Links, linkObservation(pr, member))
+			obs.Links = append(obs.Links, registry.ObserveMember(pr, member))
 		case errors.Is(err, driver.ErrChatNotFound):
 			obs.Links = append(obs.Links, deadLink(pr, registry.ReasonChatNotFound))
 		case errors.Is(err, driver.ErrForbidden):
@@ -121,22 +120,6 @@ func (c *Checker) CheckLinks(ctx context.Context, pairs []driver.Pair) (checked 
 		return false, err
 	}
 	return checked, nil
-}
-
-// linkObservation judges the membership of a bot: an administrator or the creator that may post is healthy,
-// an administrator that may not post and any other status make the link dead.
-func linkObservation(pr driver.Pair, m driver.Member) registry.LinkObservation {
-	o := registry.LinkObservation{BotID: pr.BotID, ChatID: pr.ChatID, CanPost: m.CanPost, CanDelete: m.CanDelete}
-	switch {
-	case m.Status != "creator" && m.Status != "administrator":
-		o.Health, o.Reason = registry.HealthDead, cmp.Or(m.Status, "unknown_status")
-		o.CanPost, o.CanDelete = false, false
-	case !m.CanPost:
-		o.Health, o.Reason = registry.HealthDead, registry.ReasonNoPostRight
-	default:
-		o.Health = registry.HealthOK
-	}
-	return o
 }
 
 // deadLink is the observation of a link that Telegram does not let the bot use; it holds no rights.

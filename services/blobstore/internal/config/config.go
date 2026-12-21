@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
-	"regexp"
 	"strings"
 	"time"
 
@@ -21,9 +20,6 @@ const (
 	minChunkSize           = 1 << 20
 	maxChunkSize           = 19 << 20
 )
-
-// poolNameRE is the form of a pool name: the role of the chats of the pool.
-var poolNameRE = regexp.MustCompile(`^[a-z][a-z0-9_]{0,31}$`)
 
 // Config is the blobstore configuration.
 type Config struct {
@@ -50,14 +46,10 @@ type Config struct {
 	// MaxStoredFileBytes is the largest stored file.
 	MaxStoredFileBytes      int64
 	MaxConcurrentWrites     int
-	// CopyPools names the pool of each copy slot of a stored file, in order; the first is the pool of the first copy.
-	CopyPools               []string
 	// RepairGrace is the wait before the copies of a bot or chat that became unreadable are replaced.
 	RepairGrace             time.Duration
 	// ReplicateConcurrency is the number of groups the replicator repairs at the same time.
 	ReplicateConcurrency    int
-	// ReplicateBytesPerSecond throttles the resend path of the replicator.
-	ReplicateBytesPerSecond int64
 	// PackMaxBlobBytes is the largest blob that is packed with others into one stored file; 0 disables packing.
 	PackMaxBlobBytes        int
 	// PurgeBatch is the number of blobs one purge round clears.
@@ -85,10 +77,8 @@ func Load() (Config, error) {
 		PackMaxBlobBytes:        r.IntOr("BLOBSTORE_PACK_MAX_BLOB_BYTES", 262144),
 		RepairGrace:             r.DurationOr("BLOBSTORE_REPAIR_GRACE", 10*time.Minute),
 		ReplicateConcurrency:    r.IntOr("BLOBSTORE_REPLICATE_CONCURRENCY", 2),
-		ReplicateBytesPerSecond: r.Int64Or("BLOBSTORE_REPLICATE_BYTES_PER_SECOND", 4194304),
 		PurgeBatch:              r.IntOr("BLOBSTORE_PURGE_BATCH", 100),
 	}
-	copyPools := splitList(r.StringOr("BLOBSTORE_COPY_POOLS", "data"))
 	masterKey := r.String("BLOBSTORE_MASTER_KEY")
 	if err := r.Err(); err != nil {
 		return Config{}, err
@@ -129,18 +119,6 @@ func Load() (Config, error) {
 	if c.ReplicateConcurrency <= 0 {
 		errs = append(errs, errors.New("BLOBSTORE_REPLICATE_CONCURRENCY must be positive"))
 	}
-	if c.ReplicateBytesPerSecond <= 0 {
-		errs = append(errs, errors.New("BLOBSTORE_REPLICATE_BYTES_PER_SECOND must be positive"))
-	}
-	if len(copyPools) == 0 {
-		errs = append(errs, errors.New("BLOBSTORE_COPY_POOLS must name at least one pool"))
-	}
-	for _, name := range copyPools {
-		if !poolNameRE.MatchString(name) {
-			errs = append(errs, fmt.Errorf("BLOBSTORE_COPY_POOLS entry %q must be a lower-case role name", name))
-		}
-	}
-	c.CopyPools = copyPools
 
 	// INV BLB-1: a stored file stays below the 20,000,000 bytes a bot can download.
 	if c.MaxStoredFileBytes <= 0 || c.MaxStoredFileBytes > hardMaxStoredFileBytes {
@@ -170,15 +148,4 @@ func Load() (Config, error) {
 		return Config{}, err
 	}
 	return c, nil
-}
-
-// splitList splits a comma-separated list and drops blank entries.
-func splitList(s string) []string {
-	var out []string
-	for _, part := range strings.Split(s, ",") {
-		if part = strings.TrimSpace(part); part != "" {
-			out = append(out, part)
-		}
-	}
-	return out
 }

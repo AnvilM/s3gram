@@ -1,17 +1,17 @@
-// Pool registry of tgpool: bots, chats, links and the selection plan.
+// Pool registry of tgpool: bots, and chats with their bots, sources and links.
 import * as api from '../api.js';
-import { h, badge, button, confirmDialog, details, errorPanel, errorText, fmtDate, formModal, healthBadge, infoDialog, attempt, parseLines, table, toast } from '../ui.js';
+import { h, badge, button, confirmDialog, details, errorPanel, errorText, fmtDate, formModal, healthBadge, infoDialog, attempt, table, toast } from '../ui.js';
 
-const TABS = ['bots', 'chats', 'links', 'tools'];
-const TITLES = { bots: 'Bots', chats: 'Chats', links: 'Links', tools: 'Plan' };
+const TABS = ['bots', 'chats'];
+const TITLES = { bots: 'Bots', chats: 'Chats' };
 const ENTITY_STATES = ['active', 'disabled', 'draining'];
-const LINK_STATES = ['active', 'disabled'];
+const CHAT_TYPES = ['storage', 'forward'];
 
 // Kept while the person moves between tabs and views.
 let showDeleted = false;
 
 const botTitle = (b) => `${b.label || 'bot ' + b.id}${b.username ? ' (@' + b.username + ')' : ''}`;
-const chatTitle = (c) => `${c.label || 'chat'} (${c.id}, ${c.role})`;
+const chatTitle = (c) => `${c.label || 'chat'} (${c.id}, ${c.type})`;
 const yes = (v) => (v ? 'yes' : 'no');
 
 function stateCell(e) {
@@ -36,9 +36,8 @@ async function createBot(reload) {
     fields: [
       { name: 'token', label: 'Bot token', type: 'password', required: true, placeholder: '123456:ABC…' },
       { name: 'label', label: 'Label', hint: 'Optional, at most 64 characters.' },
-      { name: 'domain', label: 'Failure domain', hint: 'Optional. Typically the Telegram account that owns the bot.' },
     ],
-    onSubmit: (v) => api.pool.createBot({ token: v.token.trim(), label: v.label.trim(), domain: v.domain.trim() }),
+    onSubmit: (v) => api.pool.createBot({ token: v.token.trim(), label: v.label.trim() }),
   });
   if (bot) {
     toast(`Bot ${bot.id} registered`, 'ok');
@@ -54,7 +53,6 @@ async function showBot(id) {
       content: details([
         ['Label', b.label],
         ['Username', b.username && '@' + b.username],
-        ['Domain', b.domain],
         ['State', b.deleted_at ? 'deleted' : b.admin_state],
         ['Health', healthBadge(b.health, b.health_reason)],
         ['Health since', fmtDate(b.health_since)],
@@ -73,14 +71,12 @@ async function editBot(bot, reload) {
     title: 'Edit bot ' + bot.id,
     fields: [
       { name: 'label', label: 'Label', value: bot.label },
-      { name: 'domain', label: 'Failure domain', value: bot.domain },
       { name: 'admin_state', label: 'State', type: 'select', options: ENTITY_STATES, value: bot.admin_state },
       { name: 'token', label: 'Replace token', type: 'password', hint: 'Leave empty to keep the current token. The new token must belong to the same bot.' },
     ],
     onSubmit: async (v) => {
       const body = {};
       if (v.label.trim() !== bot.label) body.label = v.label.trim();
-      if (v.domain.trim() !== bot.domain) body.domain = v.domain.trim();
       if (v.admin_state !== bot.admin_state) body.admin_state = v.admin_state;
       if (v.token.trim()) body.token = v.token.trim();
       if (!Object.keys(body).length) return 'unchanged';
@@ -114,7 +110,6 @@ function botsTab(data, reload) {
         { title: 'ID', render: (b) => h('code', {}, b.id) },
         { title: 'Label', render: (b) => b.label || '—' },
         { title: 'Username', render: (b) => (b.username ? '@' + b.username : '—') },
-        { title: 'Domain', render: (b) => b.domain || '—' },
         { title: 'State', render: stateCell },
         { title: 'Health', render: (b) => healthBadge(b.health, b.health_reason) },
         { title: 'Since', render: (b) => fmtDate(b.health_since) },
@@ -137,27 +132,26 @@ function botsTab(data, reload) {
 
 // ---- chats ----
 
-async function createChat(data, reload) {
-  const roles = [...new Set(data.chats.map((c) => c.role))];
+async function createChat(reload) {
   const chat = await formModal({
     title: 'Register chat',
     submitLabel: 'Register',
     fields: [
       { name: 'id', label: 'Telegram chat ID', required: true, placeholder: '-1001234567890' },
       {
-        name: 'role',
-        label: 'Role (pool)',
-        required: true,
-        value: roles.includes('data') || !roles.length ? 'data' : roles[0],
-        hint: `Lower-case name of the pool, for example data or mirror${roles.length ? '. In use: ' + roles.join(', ') : ''}. The role never changes.`,
+        name: 'type',
+        label: 'Type',
+        type: 'select',
+        options: CHAT_TYPES,
+        value: 'storage',
+        hint: 'A storage chat receives new files; a forward chat holds copies of the files of its source chats. The type never changes.',
       },
       { name: 'label', label: 'Label', hint: 'Optional, at most 64 characters.' },
-      { name: 'domain', label: 'Failure domain', hint: 'Optional. Typically the Telegram account that owns the chat.' },
     ],
     onSubmit: (v) => {
       const id = Number(v.id.trim());
       if (!/^-?\d+$/.test(v.id.trim()) || !Number.isSafeInteger(id)) throw new Error('Chat ID must be an integer');
-      return api.pool.createChat({ id, role: v.role.trim(), label: v.label.trim(), domain: v.domain.trim() });
+      return api.pool.createChat({ id, type: v.type, label: v.label.trim() });
     },
   });
   if (chat) {
@@ -166,22 +160,58 @@ async function createChat(data, reload) {
   }
 }
 
-async function showChat(id) {
+/** The details of a chat with the links of its bots; a check reloads the page data and repaints the list. */
+async function showChat(id, getData, reload) {
   try {
     const c = await api.pool.getChat(id);
+    const links = h('div');
+    const check = async (botId) => {
+      try {
+        const res = await api.pool.checkChatBot(c.id, botId);
+        toast(res.checked ? 'Link checked' : 'Telegram could not be asked', res.checked ? 'ok' : 'error');
+        await reload();
+        paint();
+      } catch (e) {
+        toast(errorText(e), 'error');
+      }
+    };
+    const paint = () => {
+      const data = getData();
+      const bot = (botId) => data.bots.find((b) => b.id === botId);
+      links.replaceChildren(
+        table(
+          [
+            { title: 'Bot', render: (l) => (bot(l.bot_id) ? [botTitle(bot(l.bot_id)), ' ', h('code', {}, l.bot_id)] : h('code', {}, l.bot_id)) },
+            { title: 'Health', render: (l) => healthBadge(l.health, l.health_reason) },
+            { title: 'Post / delete', render: (l) => [yes(l.can_post), yes(l.can_delete)].join(' / ') },
+            { title: 'Checked', render: (l) => fmtDate(l.checked_at) },
+            { title: '', class: 'actions-col', render: (l) => button('Check', { small: true, onClick: () => check(l.bot_id) }) },
+          ],
+          data.links.filter((l) => l.chat_id === c.id),
+          'No links.'
+        )
+      );
+    };
+    paint();
     infoDialog({
       title: 'Chat ' + c.id,
-      content: details([
-        ['Label', c.label],
-        ['Role', c.role],
-        ['Domain', c.domain],
-        ['State', c.deleted_at ? 'deleted' : c.admin_state],
-        ['Health', healthBadge(c.health, c.health_reason)],
-        ['Health since', fmtDate(c.health_since)],
-        ['Created', fmtDate(c.created_at)],
-        ['Updated', fmtDate(c.updated_at)],
-        ['Deleted', fmtDate(c.deleted_at)],
-      ]),
+      wide: true,
+      content: h(
+        'div',
+        {},
+        details([
+          ['Label', c.label],
+          ['Type', c.type],
+          ['State', c.deleted_at ? 'deleted' : c.admin_state],
+          ['Health', healthBadge(c.health, c.health_reason)],
+          ['Health since', fmtDate(c.health_since)],
+          ['Created', fmtDate(c.created_at)],
+          ['Updated', fmtDate(c.updated_at)],
+          ['Deleted', fmtDate(c.deleted_at)],
+        ]),
+        h('h2', {}, 'Links'),
+        links
+      ),
     });
   } catch (e) {
     toast(errorText(e), 'error');
@@ -193,13 +223,11 @@ async function editChat(chat, reload) {
     title: 'Edit chat ' + chat.id,
     fields: [
       { name: 'label', label: 'Label', value: chat.label },
-      { name: 'domain', label: 'Failure domain', value: chat.domain },
       { name: 'admin_state', label: 'State', type: 'select', options: ENTITY_STATES, value: chat.admin_state },
     ],
     onSubmit: async (v) => {
       const body = {};
       if (v.label.trim() !== chat.label) body.label = v.label.trim();
-      if (v.domain.trim() !== chat.domain) body.domain = v.domain.trim();
       if (v.admin_state !== chat.admin_state) body.admin_state = v.admin_state;
       if (!Object.keys(body).length) return 'unchanged';
       await api.pool.patchChat(chat.id, body);
@@ -212,37 +240,97 @@ async function editChat(chat, reload) {
   } else if (res === 'unchanged') toast('Nothing to change');
 }
 
+/** A dialog with checkboxes that replaces one list of a chat. */
+async function setList({ title, intro, label, options, selected, save, okMessage, reload }) {
+  const res = await formModal({
+    title,
+    intro,
+    fields: [{ name: 'ids', label, type: 'checkboxes', value: selected.map(String), options }],
+    onSubmit: (v) => save(v.ids.map(Number)),
+  });
+  if (!res) return;
+  if (res.checked) toast(okMessage, 'ok');
+  else toast(okMessage + '. Telegram could not be asked about the new links.', 'error');
+  await reload();
+}
+
+function setBots(chat, data, reload) {
+  const bots = data.bots.filter((b) => !b.deleted_at);
+  if (!bots.length) {
+    toast('Register a bot first', 'error');
+    return;
+  }
+  return setList({
+    title: 'Bots of chat ' + chat.id,
+    intro: 'Every bot must be an administrator with the right to post in the chat and in its source chats.',
+    label: 'Bots',
+    options: bots.map((b) => ({ value: String(b.id), label: botTitle(b) + ' — ' + b.id })),
+    selected: chat.bot_ids,
+    save: (ids) => api.pool.setChatBots(chat.id, ids),
+    okMessage: 'Bots saved',
+    reload,
+  });
+}
+
+function setSources(chat, data, reload) {
+  const storage = data.chats.filter((c) => !c.deleted_at && c.type === 'storage');
+  if (!storage.length) {
+    toast('Register a storage chat first', 'error');
+    return;
+  }
+  return setList({
+    title: 'Sources of chat ' + chat.id,
+    intro: 'The forward chat holds a copy of every file of its sources.',
+    label: 'Storage chats',
+    options: storage.map((c) => ({ value: String(c.id), label: chatTitle(c) })),
+    selected: chat.source_chat_ids,
+    save: (ids) => api.pool.setChatSources(chat.id, ids),
+    okMessage: 'Sources saved',
+    reload,
+  });
+}
+
 async function deleteChat(chat, reload) {
   const ok = await confirmDialog({
     title: 'Delete chat',
-    message: `Delete ${chatTitle(chat)}? Its links are removed and its id can never be registered again. Only a disabled or draining chat can be deleted.`,
+    message: `Delete ${chatTitle(chat)}? Its bots, sources and links are removed and its id can never be registered again. Only a disabled or draining chat can be deleted.`,
     confirmLabel: 'Delete',
     danger: true,
   });
   if (ok) await run(() => api.pool.deleteChat(chat.id), 'Chat deleted', reload);
 }
 
-function chatsTab(data, reload) {
+function chatsTab(data, reload, getData) {
+  const botName = (id) => {
+    const b = data.bots.find((x) => x.id === id);
+    return b ? b.label || (b.username && '@' + b.username) || String(id) : String(id);
+  };
+  const chatName = (id) => {
+    const c = data.chats.find((x) => x.id === id);
+    return (c && c.label) || String(id);
+  };
   return h(
     'div',
     {},
-    h('div', { class: 'toolbar end' }, button('Register chat', { kind: 'primary', onClick: () => createChat(data, reload) })),
+    h('div', { class: 'toolbar end' }, button('Register chat', { kind: 'primary', onClick: () => createChat(reload) })),
     table(
       [
         { title: 'ID', render: (c) => h('code', {}, c.id) },
-        { title: 'Role', render: (c) => c.role },
+        { title: 'Type', render: (c) => c.type },
         { title: 'Label', render: (c) => c.label || '—' },
-        { title: 'Domain', render: (c) => c.domain || '—' },
+        { title: 'Bots', render: (c) => c.bot_ids.map(botName).join(', ') || '—' },
+        { title: 'Sources', render: (c) => c.source_chat_ids.map(chatName).join(', ') || '—' },
         { title: 'State', render: stateCell },
         { title: 'Health', render: (c) => healthBadge(c.health, c.health_reason) },
-        { title: 'Since', render: (c) => fmtDate(c.health_since) },
         {
           title: '',
           class: 'actions-col',
           render: (c) =>
             rowActions(
-              button('Details', { small: true, onClick: () => showChat(c.id) }),
+              button('Details', { small: true, onClick: () => showChat(c.id, getData, reload) }),
               !c.deleted_at && button('Edit', { small: true, onClick: () => editChat(c, reload) }),
+              !c.deleted_at && button('Set bots', { small: true, onClick: () => setBots(c, data, reload) }),
+              !c.deleted_at && c.type === 'forward' && button('Set sources', { small: true, onClick: () => setSources(c, data, reload) }),
               !c.deleted_at && button('Delete', { small: true, kind: 'danger', onClick: () => deleteChat(c, reload) })
             ),
         },
@@ -253,126 +341,7 @@ function chatsTab(data, reload) {
   );
 }
 
-// ---- links ----
-
-/** The duties a link may carry. */
-const DUTIES = ['ingest', 'replicate'];
-
-async function saveLink(data, reload, link) {
-  const bots = data.bots.filter((b) => !b.deleted_at);
-  const chats = data.chats.filter((c) => !c.deleted_at);
-  if (!link && (!bots.length || !chats.length)) {
-    toast('Register at least one bot and one chat first', 'error');
-    return;
-  }
-  const res = await formModal({
-    title: link ? `Edit link ${link.bot_id} → ${link.chat_id}` : 'Create link',
-    submitLabel: 'Save',
-    intro: 'A link lets one bot act in one chat. Saving checks the link at once.',
-    fields: [
-      link
-        ? { name: 'bot_label', label: 'Bot', value: String(link.bot_id), disabled: true }
-        : { name: 'bot_id', label: 'Bot', type: 'select', options: bots.map((b) => ({ value: String(b.id), label: botTitle(b) + ' — ' + b.id })) },
-      link
-        ? { name: 'chat_label', label: 'Chat', value: String(link.chat_id), disabled: true }
-        : { name: 'chat_id', label: 'Chat', type: 'select', options: chats.map((c) => ({ value: String(c.id), label: chatTitle(c) })) },
-      {
-        name: 'duties',
-        label: 'Duties',
-        type: 'checkboxes',
-        value: link ? link.duties : DUTIES,
-        options: DUTIES,
-        hint: 'ingest and/or replicate.',
-      },
-      { name: 'admin_state', label: 'State', type: 'select', options: LINK_STATES, value: link ? link.admin_state : 'active' },
-    ],
-    onSubmit: async (v) => {
-      const botId = link ? link.bot_id : Number(v.bot_id);
-      const chatId = link ? link.chat_id : Number(v.chat_id);
-      return api.pool.putLink(botId, chatId, { duties: v.duties, admin_state: v.admin_state });
-    },
-  });
-  if (res) {
-    toast('Link saved', 'ok');
-    await reload();
-  }
-}
-
-async function deleteLink(link, reload) {
-  const ok = await confirmDialog({
-    title: 'Delete link',
-    message: `Remove the right of bot ${link.bot_id} to act in chat ${link.chat_id}? Files already uploaded through it stay readable.`,
-    confirmLabel: 'Delete',
-    danger: true,
-  });
-  if (ok) await run(() => api.pool.deleteLink(link.bot_id, link.chat_id), 'Link deleted', reload);
-}
-
-function linksTab(data, reload) {
-  const bot = (id) => data.bots.find((b) => b.id === id);
-  const chat = (id) => data.chats.find((c) => c.id === id);
-  return h(
-    'div',
-    {},
-    h('div', { class: 'toolbar end' }, button('Create link', { kind: 'primary', onClick: () => saveLink(data, reload, null) })),
-    table(
-      [
-        { title: 'Bot', render: (l) => (bot(l.bot_id) ? [botTitle(bot(l.bot_id)), ' ', h('code', {}, l.bot_id)] : h('code', {}, l.bot_id)) },
-        { title: 'Chat', render: (l) => (chat(l.chat_id) ? [chatTitle(chat(l.chat_id)), ' ', h('code', {}, l.chat_id)] : h('code', {}, l.chat_id)) },
-        { title: 'Duties', render: (l) => l.duties.join(', ') },
-        { title: 'State', render: (l) => badge(l.admin_state) },
-        { title: 'Health', render: (l) => healthBadge(l.health, l.health_reason) },
-        { title: 'Post / delete / pin', render: (l) => [yes(l.can_post), yes(l.can_delete), yes(l.can_pin)].join(' / ') },
-        { title: 'Checked', render: (l) => fmtDate(l.checked_at) },
-        {
-          title: '',
-          class: 'actions-col',
-          render: (l) =>
-            rowActions(button('Edit', { small: true, onClick: () => saveLink(data, reload, l) }), button('Delete', { small: true, kind: 'danger', onClick: () => deleteLink(l, reload) })),
-        },
-      ],
-      data.links,
-      'No links. A bot sends only into the chats it is linked to.'
-    )
-  );
-}
-
-// ---- plan ----
-
-function toolsTab(data) {
-  const roles = [...new Set(data.chats.map((c) => c.role))];
-  const result = h('div', { class: 'plan-result' });
-
-  const purpose = h('select', { id: 'plan-purpose' }, DUTIES.map((p) => h('option', { value: p }, p)));
-  const poolName = h('input', { id: 'plan-pool', type: 'text', value: roles.includes('data') || !roles.length ? 'data' : roles[0], list: 'plan-roles' });
-  const avoid = h('textarea', { id: 'plan-avoid', rows: 3, placeholder: '123456:-1001234567890' });
-  const planBtn = button('Show plan', { kind: 'primary', type: 'submit' });
-  const form = h(
-    'form',
-    { class: 'form inline-form', novalidate: true },
-    h('div', { class: 'field' }, h('label', { for: 'plan-purpose' }, 'Purpose'), purpose),
-    h('div', { class: 'field' }, h('label', { for: 'plan-pool' }, 'Pool (chat role)'), poolName, h('datalist', { id: 'plan-roles' }, roles.map((r) => h('option', { value: r })))),
-    h('div', { class: 'field' }, h('label', { for: 'plan-avoid' }, 'Avoid pairs'), avoid, h('small', { class: 'hint' }, 'One <bot id>:<chat id> per line. Optional.')),
-    h('div', { class: 'actions' }, planBtn)
-  );
-  form.addEventListener('submit', async (e) => {
-    e.preventDefault();
-    planBtn.disabled = true;
-    try {
-      const t = await api.pool.plan({ purpose: purpose.value, pool: poolName.value.trim(), avoid: parseLines(avoid.value) });
-      result.replaceChildren(
-        h('div', { class: 'panel' }, h('strong', {}, 'A send would go through'), details([['Bot', h('code', {}, t.bot_id)], ['Chat', h('code', {}, t.chat_id)], ['Tier', t.tier + ' (a higher tier means more of the avoid list was relaxed)']]))
-      );
-    } catch (err) {
-      result.replaceChildren(errorPanel(err));
-    }
-    planBtn.disabled = false;
-  });
-
-  return h('section', { class: 'card' }, h('h2', {}, 'Selection plan'), h('p', { class: 'muted' }, 'Shows which bot and chat a send would choose right now. It reserves nothing.'), form, result);
-}
-
-const RENDER = { bots: botsTab, chats: chatsTab, links: linksTab, tools: toolsTab };
+const RENDER = { bots: botsTab, chats: chatsTab };
 
 export async function mount(root, ctx) {
   const tab = TABS.includes(ctx.sub) ? ctx.sub : 'bots';
@@ -385,7 +354,7 @@ export async function mount(root, ctx) {
       data.warnings.length ? h('div', { class: 'panel panel-warn' }, h('strong', {}, 'Warnings'), h('ul', { class: 'warnings' }, data.warnings.map((w) => h('li', {}, w)))) : null,
       h('p', { class: 'muted' }, 'Failed deletions: ' + data.failed_deletes)
     );
-    body.replaceChildren(RENDER[tab](data, reload));
+    body.replaceChildren(RENDER[tab](data, reload, () => data));
   }
   async function reload() {
     try {
@@ -404,7 +373,7 @@ export async function mount(root, ctx) {
 
   root.append(
     h('div', { class: 'page-head' }, h('h1', {}, 'Pool'), h('div', { class: 'toolbar' }, h('label', { class: 'check' }, toggle, ' Show deleted'), button('Refresh', { onClick: reload }))),
-    h('p', { class: 'muted' }, 'The Telegram bots and chats that data is stored through, and the links between them.'),
+    h('p', { class: 'muted' }, 'The Telegram bots and chats that data is stored through.'),
     warnings,
     h('nav', { class: 'tabs' }, TABS.map((t) => h('a', { class: 'tab' + (t === tab ? ' active' : ''), href: '#/pool/' + t }, TITLES[t]))),
     body

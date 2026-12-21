@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -43,10 +44,17 @@ func NewAdmin(w *Writer, checker BotChecker, links LinkChecker, log *slog.Logger
 	return &Admin{Writer: w, checker: checker, links: links, log: log}
 }
 
-// LinkResult is the answer to saving a link.
+// LinkResult is the answer to checking a link.
 type LinkResult struct {
 	registry.Link
 	// Checked is false when Telegram could not be asked about the link; its health is then unchanged.
+	Checked bool `json:"checked"`
+}
+
+// ChatResult is the answer to changing the bots or the sources of a chat.
+type ChatResult struct {
+	registry.Chat
+	// Checked is false when Telegram could not be asked about the new links; their health is then unchanged.
 	Checked bool `json:"checked"`
 }
 
@@ -70,16 +78,12 @@ type CreateBotInput struct {
 	Token string `json:"token"`
 	// Label is an optional free-form name, at most 64 characters.
 	Label string `json:"label"`
-	// Domain is an optional failure domain, at most 64 characters.
-	Domain string `json:"domain"`
 }
 
 // PatchBotInput is the body that changes a bot. Absent fields stay as they are; at least one field is required.
 type PatchBotInput struct {
 	// Label replaces the label.
 	Label *string `json:"label"`
-	// Domain replaces the domain.
-	Domain *string `json:"domain"`
 	// AdminState is active, disabled or draining.
 	AdminState *string `json:"admin_state"`
 	// Token replaces the token; it must belong to the same bot id and is validated with Telegram.
@@ -90,30 +94,30 @@ type PatchBotInput struct {
 type CreateChatInput struct {
 	// ID is the Telegram chat id.
 	ID int64 `json:"id"`
-	// Role is the pool of the chat; it never changes.
-	Role string `json:"role"`
+	// Type is storage or forward; it never changes.
+	Type string `json:"type"`
 	// Label is an optional free-form name, at most 64 characters.
 	Label string `json:"label"`
-	// Domain is an optional failure domain, at most 64 characters.
-	Domain string `json:"domain"`
 }
 
 // PatchChatInput is the body that changes a chat. Absent fields stay as they are; at least one field is required.
 type PatchChatInput struct {
 	// Label replaces the label.
 	Label *string `json:"label"`
-	// Domain replaces the domain.
-	Domain *string `json:"domain"`
 	// AdminState is active, disabled or draining.
 	AdminState *string `json:"admin_state"`
 }
 
-// PutLinkInput is the body that creates or changes a link.
-type PutLinkInput struct {
-	// Duties are what the bot may do in the chat: ingest, replicate or both.
-	Duties []registry.Duty `json:"duties"`
-	// AdminState is active or disabled; absent means active for a new link and unchanged for an existing one.
-	AdminState *string `json:"admin_state"`
+// SetChatBotsInput is the body that replaces the bots of a chat.
+type SetChatBotsInput struct {
+	// BotIDs are the bots to attach; an empty list detaches every bot. Absent or null is refused.
+	BotIDs []int64 `json:"bot_ids"`
+}
+
+// SetChatSourcesInput is the body that replaces the sources of a forward chat.
+type SetChatSourcesInput struct {
+	// ChatIDs are the storage chats to copy from; an empty list removes every source. Absent or null is refused.
+	ChatIDs []int64 `json:"chat_ids"`
 }
 
 // Overview returns the registry with its warnings. Deleted bots and chats are left out unless includeDeleted is set.
@@ -157,14 +161,9 @@ func (a *Admin) PoolHealth() registry.PoolHealth {
 	return a.reg.Load().PoolHealth()
 }
 
-// Capacity answers how long until an ingest into the pool finds a free send slot.
-func (a *Admin) Capacity(pool string) (time.Duration, error) {
-	var p httpx.Problems
-	registry.ValidateRole(&p, "pool", pool)
-	if err := p.Err(); err != nil {
-		return 0, err
-	}
-	wait, err := a.reg.Capacity(registry.Query{Purpose: registry.DutyIngest, Pool: pool})
+// Capacity answers how long until an upload finds a free send slot.
+func (a *Admin) Capacity() (time.Duration, error) {
+	wait, err := a.reg.Capacity()
 	if errors.Is(err, registry.ErrNoTarget) {
 		return 0, httpx.NoTarget(noTargetRetryAfter)
 	}
@@ -191,14 +190,13 @@ func (a *Admin) Chat(id int64) (registry.Chat, error) {
 
 // CreateBot validates the token with Telegram and registers the bot as active.
 func (a *Admin) CreateBot(ctx context.Context, in CreateBotInput) (registry.Bot, error) {
-	in.Label, in.Domain = strings.TrimSpace(in.Label), strings.TrimSpace(in.Domain)
+	in.Label = strings.TrimSpace(in.Label)
 	var p httpx.Problems
 	id, ok := registry.BotID(in.Token)
 	if !ok {
 		p.Add("token", "must be <bot id>:<secret>")
 	}
 	registry.ValidateText(&p, "label", in.Label)
-	registry.ValidateText(&p, "domain", in.Domain)
 	if err := p.Err(); err != nil {
 		return registry.Bot{}, err
 	}
@@ -216,7 +214,6 @@ func (a *Admin) CreateBot(ctx context.Context, in CreateBotInput) (registry.Bot,
 	bot, err := a.repo.InsertBot(ctx, registry.Bot{
 		ID:          id,
 		Label:       in.Label,
-		Domain:      in.Domain,
 		Username:    info.Username,
 		TokenSealed: sealed,
 		AdminState:  registry.StateActive,
@@ -235,19 +232,15 @@ func (a *Admin) CreateBot(ctx context.Context, in CreateBotInput) (registry.Bot,
 	return bot, nil
 }
 
-// UpdateBot changes the label, domain, state or token of a bot that is not deleted.
+// UpdateBot changes the label, state or token of a bot that is not deleted.
 func (a *Admin) UpdateBot(ctx context.Context, id int64, in PatchBotInput) (registry.Bot, error) {
 	var p httpx.Problems
-	if in.Label == nil && in.Domain == nil && in.AdminState == nil && in.Token == nil {
+	if in.Label == nil && in.AdminState == nil && in.Token == nil {
 		p.Add("body", "at least one field is required")
 	}
 	if in.Label != nil {
 		*in.Label = strings.TrimSpace(*in.Label)
 		registry.ValidateText(&p, "label", *in.Label)
-	}
-	if in.Domain != nil {
-		*in.Domain = strings.TrimSpace(*in.Domain)
-		registry.ValidateText(&p, "domain", *in.Domain)
 	}
 	if in.AdminState != nil {
 		registry.ValidateEntityState(&p, "admin_state", *in.AdminState)
@@ -285,9 +278,6 @@ func (a *Admin) UpdateBot(ctx context.Context, id int64, in PatchBotInput) (regi
 	if in.Label != nil {
 		bot.Label = *in.Label
 	}
-	if in.Domain != nil {
-		bot.Domain = *in.Domain
-	}
 	if in.AdminState != nil {
 		bot.AdminState = *in.AdminState
 	}
@@ -319,12 +309,7 @@ func (a *Admin) UpdateBot(ctx context.Context, id int64, in PatchBotInput) (regi
 func (a *Admin) DeleteBot(ctx context.Context, id int64) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	var chatIDs []int64
-	for _, l := range a.reg.Load().Links() {
-		if l.BotID == id {
-			chatIDs = append(chatIDs, l.ChatID)
-		}
-	}
+	chatIDs := a.chatsOfBots([]int64{id})
 	if err := a.repo.TombstoneBot(ctx, id); err != nil {
 		return deleteError("bot", err)
 	}
@@ -340,16 +325,15 @@ func (a *Admin) DeleteBot(ctx context.Context, id int64) error {
 	return nil
 }
 
-// CreateChat registers a chat as active.
+// CreateChat registers a chat as active, with no bots and no sources.
 func (a *Admin) CreateChat(ctx context.Context, in CreateChatInput) (registry.Chat, error) {
-	in.Label, in.Domain = strings.TrimSpace(in.Label), strings.TrimSpace(in.Domain)
+	in.Label = strings.TrimSpace(in.Label)
 	var p httpx.Problems
 	if in.ID == 0 {
 		p.Add("id", "must not be zero")
 	}
-	registry.ValidateRole(&p, "role", in.Role)
+	registry.ValidateChatType(&p, "type", in.Type)
 	registry.ValidateText(&p, "label", in.Label)
-	registry.ValidateText(&p, "domain", in.Domain)
 	if err := p.Err(); err != nil {
 		return registry.Chat{}, err
 	}
@@ -359,8 +343,7 @@ func (a *Admin) CreateChat(ctx context.Context, in CreateChatInput) (registry.Ch
 	chat, err := a.repo.InsertChat(ctx, registry.Chat{
 		ID:         in.ID,
 		Label:      in.Label,
-		Domain:     in.Domain,
-		Role:       in.Role,
+		Type:       in.Type,
 		AdminState: registry.StateActive,
 		Health:     registry.HealthPending,
 	})
@@ -373,23 +356,19 @@ func (a *Admin) CreateChat(ctx context.Context, in CreateChatInput) (registry.Ch
 	if err := a.reload(ctx); err != nil {
 		return registry.Chat{}, err
 	}
-	a.log.Info("chat registered", "chat_id", in.ID, "role", in.Role)
+	a.log.Info("chat registered", "chat_id", in.ID, "type", in.Type)
 	return chat, nil
 }
 
-// UpdateChat changes the label, domain or state of a chat that is not deleted.
+// UpdateChat changes the label or state of a chat that is not deleted.
 func (a *Admin) UpdateChat(ctx context.Context, id int64, in PatchChatInput) (registry.Chat, error) {
 	var p httpx.Problems
-	if in.Label == nil && in.Domain == nil && in.AdminState == nil {
+	if in.Label == nil && in.AdminState == nil {
 		p.Add("body", "at least one field is required")
 	}
 	if in.Label != nil {
 		*in.Label = strings.TrimSpace(*in.Label)
 		registry.ValidateText(&p, "label", *in.Label)
-	}
-	if in.Domain != nil {
-		*in.Domain = strings.TrimSpace(*in.Domain)
-		registry.ValidateText(&p, "domain", *in.Domain)
 	}
 	if in.AdminState != nil {
 		registry.ValidateEntityState(&p, "admin_state", *in.AdminState)
@@ -410,9 +389,6 @@ func (a *Admin) UpdateChat(ctx context.Context, id int64, in PatchChatInput) (re
 	if in.Label != nil {
 		chat.Label = *in.Label
 	}
-	if in.Domain != nil {
-		chat.Domain = *in.Domain
-	}
 	if in.AdminState != nil {
 		chat.AdminState = *in.AdminState
 	}
@@ -431,8 +407,17 @@ func (a *Admin) UpdateChat(ctx context.Context, id int64, in PatchChatInput) (re
 func (a *Admin) DeleteChat(ctx context.Context, id int64) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	var chatIDs []int64
+	if chat, ok := a.reg.Load().Chat(id); ok {
+		chatIDs = a.chatsOfBots(chat.BotIDs)
+	}
 	if err := a.repo.TombstoneChat(ctx, id); err != nil {
 		return deleteError("chat", err)
+	}
+	for _, chatID := range chatIDs {
+		if err := a.deriveChat(ctx, chatID); err != nil {
+			return err
+		}
 	}
 	if err := a.reload(ctx); err != nil {
 		return err
@@ -441,116 +426,178 @@ func (a *Admin) DeleteChat(ctx context.Context, id int64) error {
 	return nil
 }
 
-// PutLink creates the link of a pair or changes its duties and state, and checks it at once. Both the bot and the
-// chat must be registered and not deleted. A check that cannot be done leaves a new link pending and an existing
-// link with its health.
-func (a *Admin) PutLink(ctx context.Context, botID, chatID int64, in PutLinkInput) (LinkResult, error) {
-	out, err := a.putLink(ctx, botID, chatID, in)
+// SetChatBots replaces the bots attached to a chat. The links follow the configuration in the same transaction;
+// the new links are checked at once, after the change is committed.
+func (a *Admin) SetChatBots(ctx context.Context, chatID int64, in SetChatBotsInput) (ChatResult, error) {
+	var p httpx.Problems
+	if in.BotIDs == nil {
+		p.Add("bot_ids", "required; an empty list detaches every bot")
+	}
+	if err := p.Err(); err != nil {
+		return ChatResult{}, err
+	}
+	return a.reconfigure(ctx, chatID,
+		func(chat registry.Chat) error {
+			var p httpx.Problems
+			seen := make(map[int64]bool, len(in.BotIDs))
+			for _, id := range in.BotIDs {
+				if seen[id] {
+					p.Addf("bot_ids", "bot %d is listed twice", id)
+				}
+				seen[id] = true
+				bot, err := a.repo.GetBot(ctx, id)
+				if errors.Is(err, repo.ErrNotFound) || (err == nil && bot.DeletedAt != nil) {
+					p.Addf("bot_ids", "bot %d is unknown or deleted", id)
+					continue
+				}
+				if err != nil {
+					return err
+				}
+			}
+			return p.Err()
+		},
+		func() error { return a.repo.SetChatBots(ctx, chatID, in.BotIDs) })
+}
+
+// SetChatSources replaces the sources of a forward chat. The links follow the configuration in the same
+// transaction; the new links are checked at once, after the change is committed.
+func (a *Admin) SetChatSources(ctx context.Context, chatID int64, in SetChatSourcesInput) (ChatResult, error) {
+	var p httpx.Problems
+	if in.ChatIDs == nil {
+		p.Add("chat_ids", "required; an empty list removes every source")
+	}
+	if err := p.Err(); err != nil {
+		return ChatResult{}, err
+	}
+	return a.reconfigure(ctx, chatID,
+		func(chat registry.Chat) error {
+			var p httpx.Problems
+			if chat.Type != registry.ChatForward {
+				p.Add("chat_ids", "only a forward chat has sources")
+				return p.Err()
+			}
+			seen := make(map[int64]bool, len(in.ChatIDs))
+			for _, id := range in.ChatIDs {
+				if seen[id] {
+					p.Addf("chat_ids", "chat %d is listed twice", id)
+				}
+				seen[id] = true
+				src, err := a.repo.GetChat(ctx, id)
+				switch {
+				case errors.Is(err, repo.ErrNotFound) || (err == nil && src.DeletedAt != nil):
+					p.Addf("chat_ids", "chat %d is unknown or deleted", id)
+				case err != nil:
+					return err
+				case src.Type != registry.ChatStorage:
+					p.Addf("chat_ids", "chat %d is not a storage chat", id)
+				}
+			}
+			return p.Err()
+		},
+		func() error { return a.repo.SetChatSources(ctx, chatID, in.ChatIDs) })
+}
+
+// reconfigure runs one change of the configuration of a chat. Under the writer lock it loads the chat, lets
+// prepare validate the request, runs write, derives the health of every affected chat and rebuilds the view.
+// Outside the lock it checks the links that the change created.
+func (a *Admin) reconfigure(ctx context.Context, chatID int64, prepare func(chat registry.Chat) error, write func() error) (ChatResult, error) {
+	pairs, err := a.writeConfig(ctx, chatID, prepare, write)
 	if err != nil {
-		return LinkResult{}, err
+		return ChatResult{}, err
+	}
+	checked := true
+	if len(pairs) > 0 {
+		var err error
+		if checked, err = a.links.CheckLinks(ctx, pairs); err != nil {
+			a.log.Warn("check of new links failed", "chat_id", chatID, "err", err)
+			checked = false
+		}
+	}
+	chat, ok := a.reg.Load().Chat(chatID)
+	if !ok {
+		return ChatResult{}, httpx.NotFound("chat not found")
+	}
+	return ChatResult{Chat: chat, Checked: checked}, nil
+}
+
+// writeConfig is the part of reconfigure that holds the writer lock. It returns the links that did not exist
+// before the change.
+func (a *Admin) writeConfig(ctx context.Context, chatID int64, prepare func(chat registry.Chat) error, write func() error) ([]driver.Pair, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	chat, err := a.repo.GetChat(ctx, chatID)
+	if err != nil {
+		return nil, notFound("chat", err)
+	}
+	if chat.DeletedAt != nil {
+		return nil, httpx.NotFound("chat not found")
+	}
+	if err := prepare(chat); err != nil {
+		return nil, err
+	}
+	before := make(map[driver.Pair]bool)
+	for _, l := range a.reg.Load().Links() {
+		before[driver.Pair{BotID: l.BotID, ChatID: l.ChatID}] = true
+	}
+	if err := write(); err != nil {
+		return nil, notFound("chat", err)
+	}
+	changed, err := a.repo.GetChat(ctx, chatID)
+	if err != nil {
+		return nil, err
+	}
+	affected := []int64{chatID}
+	for _, id := range append(slices.Clone(chat.SourceChatIDs), changed.SourceChatIDs...) {
+		if !slices.Contains(affected, id) {
+			affected = append(affected, id)
+		}
+	}
+	for _, id := range affected {
+		if err := a.deriveChat(ctx, id); err != nil {
+			return nil, err
+		}
+	}
+	if err := a.reload(ctx); err != nil {
+		return nil, err
+	}
+	var pairs []driver.Pair
+	for _, l := range a.reg.Load().Links() {
+		if pr := (driver.Pair{BotID: l.BotID, ChatID: l.ChatID}); !before[pr] {
+			pairs = append(pairs, pr)
+		}
+	}
+	a.log.Info("chat configuration changed", "chat_id", chatID, "bots", len(changed.BotIDs), "sources", len(changed.SourceChatIDs), "new_links", len(pairs))
+	return pairs, nil
+}
+
+// chatsOfBots returns the chats that have a link to one of the bots, in id order.
+func (a *Admin) chatsOfBots(botIDs []int64) []int64 {
+	var out []int64
+	for _, l := range a.reg.Load().Links() {
+		if slices.Contains(botIDs, l.BotID) && !slices.Contains(out, l.ChatID) {
+			out = append(out, l.ChatID)
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+// CheckChatBot checks the existing link of the pair (bot, chat) at once. It answers 404 when the pair has no
+// link. A check that cannot be done leaves the link with its health.
+func (a *Admin) CheckChatBot(ctx context.Context, chatID, botID int64) (LinkResult, error) {
+	link, ok := a.reg.Load().Link(botID, chatID)
+	if !ok {
+		return LinkResult{}, httpx.NotFound("link not found")
 	}
 	checked, err := a.links.CheckLinks(ctx, []driver.Pair{{BotID: botID, ChatID: chatID}})
 	if err != nil {
-		a.log.Warn("check of a stored link failed", "bot_id", botID, "chat_id", chatID, "err", err)
-		return LinkResult{Link: out}, nil
+		a.log.Warn("check of a link failed", "bot_id", botID, "chat_id", chatID, "err", err)
+		return LinkResult{Link: link}, nil
 	}
 	if fresh, ok := a.reg.Load().Link(botID, chatID); ok {
-		out = fresh
+		link = fresh
 	}
-	return LinkResult{Link: out, Checked: checked}, nil
-}
-
-// putLink writes the link and rebuilds the view.
-func (a *Admin) putLink(ctx context.Context, botID, chatID int64, in PutLinkInput) (registry.Link, error) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	bot, err := a.repo.GetBot(ctx, botID)
-	if err != nil {
-		return registry.Link{}, notFound("bot", err)
-	}
-	chat, err := a.repo.GetChat(ctx, chatID)
-	if err != nil {
-		return registry.Link{}, notFound("chat", err)
-	}
-	if bot.DeletedAt != nil {
-		return registry.Link{}, httpx.NotFound("bot not found")
-	}
-	if chat.DeletedAt != nil {
-		return registry.Link{}, httpx.NotFound("chat not found")
-	}
-	var p httpx.Problems
-	registry.ValidateDuties(&p, "duties", in.Duties)
-	if in.AdminState != nil {
-		registry.ValidateLinkState(&p, "admin_state", *in.AdminState)
-	}
-	if err := p.Err(); err != nil {
-		return registry.Link{}, err
-	}
-
-	link := registry.Link{
-		BotID:      botID,
-		ChatID:     chatID,
-		Duties:     registry.SortDuties(in.Duties),
-		AdminState: registry.StateActive,
-		Health:     registry.HealthPending,
-	}
-	if in.AdminState != nil {
-		link.AdminState = *in.AdminState
-	} else if existing, err := a.repo.GetLink(ctx, botID, chatID); err == nil {
-		link.AdminState = existing.AdminState
-	} else if !errors.Is(err, repo.ErrNotFound) {
-		return registry.Link{}, err
-	}
-	out, err := a.repo.UpsertLink(ctx, link)
-	if err != nil {
-		return registry.Link{}, err
-	}
-	if err := a.deriveChat(ctx, chatID); err != nil {
-		return registry.Link{}, err
-	}
-	if err := a.reload(ctx); err != nil {
-		return registry.Link{}, err
-	}
-	a.log.Info("link stored", "bot_id", botID, "chat_id", chatID, "admin_state", out.AdminState)
-	return out, nil
-}
-
-// DeleteLink removes the link of a pair.
-func (a *Admin) DeleteLink(ctx context.Context, botID, chatID int64) error {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if err := a.repo.DeleteLink(ctx, botID, chatID); err != nil {
-		return notFound("link", err)
-	}
-	if err := a.deriveChat(ctx, chatID); err != nil {
-		return err
-	}
-	if err := a.reload(ctx); err != nil {
-		return err
-	}
-	a.log.Info("link removed", "bot_id", botID, "chat_id", chatID)
-	return nil
-}
-
-// Plan answers what a send with the given purpose, pool and avoid list would choose now.
-// It reserves no send slot.
-func (a *Admin) Plan(purpose, pool string, avoid []driver.Pair) (registry.Target, error) {
-	var p httpx.Problems
-	duty := registry.Duty(purpose)
-	switch duty {
-	case registry.DutyIngest, registry.DutyReplicate:
-	default:
-		p.Add("purpose", "must be ingest or replicate")
-	}
-	registry.ValidateRole(&p, "pool", pool)
-	if err := p.Err(); err != nil {
-		return registry.Target{}, err
-	}
-	t, err := a.reg.Plan(registry.Query{Purpose: duty, Pool: pool, Avoid: avoid})
-	if errors.Is(err, registry.ErrNoTarget) {
-		return registry.Target{}, httpx.UpstreamUnavailable(http.StatusServiceUnavailable, "no target")
-	}
-	return t, err
+	return LinkResult{Link: link, Checked: checked}, nil
 }
 
 // checkToken asks Telegram who owns token and requires that it is the bot with the given id.
@@ -581,7 +628,7 @@ func notFound(what string, err error) error {
 	return err
 }
 
-// deleteError maps the outcome of a tombstone or a link removal to an API error.
+// deleteError maps the outcome of a tombstone to an API error.
 func deleteError(what string, err error) error {
 	switch {
 	case errors.Is(err, repo.ErrNotFound):

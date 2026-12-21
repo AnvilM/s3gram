@@ -71,30 +71,20 @@ type Blob struct {
 
 // NewChunk is a chunk of a stored file group.
 type NewChunk struct {
-	BlobID           uuid.UUID
-	Index            int
-	PlaintextSize    int
-	StoredSize       int
-	CiphertextSHA256 []byte
+	BlobID        uuid.UUID
+	Index         int
+	PlaintextSize int
+	StoredSize    int
 	// GroupOffset is where the chunk starts inside every file of the group.
 	GroupOffset int64
 }
 
-// NewFile is an uploaded copy of a stored file and the pool it was stored for.
-type NewFile struct {
-	Location Location
-	// Pool is the name of the copy pool the file belongs to.
-	Pool string
-}
-
 // NewGroup is one stored file, as uploaded to every location in Files, with
-// the chunks it holds.
+// the chunks it holds. A group with chunks is due for the replicator at once.
 type NewGroup struct {
 	Size   int64
-	Files  []NewFile
+	Files  []Location
 	Chunks []NewChunk
-	// RepairNow makes the group due for the replicator at once.
-	RepairNow bool
 }
 
 // File is one stored file of a group that can be read.
@@ -141,23 +131,22 @@ func (r *Repo) InsertGroup(ctx context.Context, g NewGroup) error {
 	var groupID int64
 	if err := tx.QueryRow(ctx,
 		`INSERT INTO file_groups (size, repair_due_at, availability_dirty) VALUES ($1, CASE WHEN $2 THEN now() END, true) RETURNING id`,
-		g.Size, g.RepairNow).Scan(&groupID); err != nil {
+		g.Size, len(g.Chunks) > 0).Scan(&groupID); err != nil {
 		return fmt.Errorf("insert file group: %w", err)
 	}
-	for _, f := range g.Files {
-		l := f.Location
+	for _, l := range g.Files {
 		if _, err := tx.Exec(ctx,
-			`INSERT INTO stored_files (group_id, bot_id, chat_id, message_id, file_id, file_unique_id, pool, state)
-			 VALUES ($1, $2, $3, $4, $5, $6, $7, 'ok')`,
-			groupID, l.BotID, l.ChatID, l.MessageID, l.FileID, l.FileUniqueID, f.Pool); err != nil {
+			`INSERT INTO stored_files (group_id, bot_id, chat_id, message_id, file_id, file_unique_id, state)
+			 VALUES ($1, $2, $3, $4, $5, $6, 'ok')`,
+			groupID, l.BotID, l.ChatID, l.MessageID, l.FileID, l.FileUniqueID); err != nil {
 			return fmt.Errorf("insert stored file: %w", err)
 		}
 	}
 	for _, c := range g.Chunks {
 		if _, err := tx.Exec(ctx,
-			`INSERT INTO chunks (blob_id, idx, plaintext_size, stored_size, ciphertext_sha256, group_id, group_offset)
-			 VALUES ($1, $2, $3, $4, $5, $6, $7)`,
-			c.BlobID, c.Index, c.PlaintextSize, c.StoredSize, c.CiphertextSHA256, groupID, c.GroupOffset); err != nil {
+			`INSERT INTO chunks (blob_id, idx, plaintext_size, stored_size, group_id, group_offset)
+			 VALUES ($1, $2, $3, $4, $5, $6)`,
+			c.BlobID, c.Index, c.PlaintextSize, c.StoredSize, groupID, c.GroupOffset); err != nil {
 			return fmt.Errorf("insert chunk: %w", err)
 		}
 	}
@@ -165,10 +154,9 @@ func (r *Repo) InsertGroup(ctx context.Context, g NewGroup) error {
 		return fmt.Errorf("commit: %w", err)
 	}
 	r.dirty()
-	switch {
-	case len(g.Chunks) == 0:
+	if len(g.Chunks) == 0 {
 		r.purgeable()
-	case g.RepairNow:
+	} else {
 		r.due()
 	}
 	return nil
@@ -332,10 +320,8 @@ const (
 
 // StoredFile is a stored file of a group, as tgpool gave its location.
 type StoredFile struct {
-	ID    int64
-	State string
-	// Pool is the name of the copy pool the file was stored for.
-	Pool     string
+	ID       int64
+	State    string
 	Location Location
 }
 
@@ -430,7 +416,7 @@ WHERE id = $1`, groupID, attempts, wait.Seconds()); err != nil {
 // GroupFiles returns every stored file of a group, whatever its state.
 func (r *Repo) GroupFiles(ctx context.Context, groupID int64) ([]StoredFile, error) {
 	rows, err := r.pool.Query(ctx, `
-SELECT id, state, pool, bot_id, chat_id, message_id, file_id, file_unique_id
+SELECT id, state, bot_id, chat_id, message_id, file_id, file_unique_id
 FROM stored_files
 WHERE group_id = $1
 ORDER BY id`, groupID)
@@ -442,7 +428,7 @@ ORDER BY id`, groupID)
 	for rows.Next() {
 		var f StoredFile
 		l := &f.Location
-		if err := rows.Scan(&f.ID, &f.State, &f.Pool, &l.BotID, &l.ChatID, &l.MessageID, &l.FileID, &l.FileUniqueID); err != nil {
+		if err := rows.Scan(&f.ID, &f.State, &l.BotID, &l.ChatID, &l.MessageID, &l.FileID, &l.FileUniqueID); err != nil {
 			return nil, fmt.Errorf("scan stored file: %w", err)
 		}
 		files = append(files, f)

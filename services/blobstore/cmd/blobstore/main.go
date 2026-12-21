@@ -71,7 +71,7 @@ func run() error {
 
 	tg := tgpool.New(cfg.TgpoolURL, cfg.UpstreamTimeout, cfg.IdleTimeout)
 	store := repo.New(pool)
-	poolHealth := service.NewPoolHealth(store, tg, cfg.CopyPools, cfg.RepairGrace, logger)
+	poolHealth := service.NewPoolHealth(store, tg, cfg.RepairGrace, logger)
 	rdb, err := events.Open(cfg.RedisURL)
 	if err != nil {
 		return fmt.Errorf("redis: %w", err)
@@ -84,7 +84,6 @@ func run() error {
 	svc := service.New(store, wrapper, tg, poolHealth, service.Options{
 		ChunkSize:           cfg.ChunkSize,
 		MaxConcurrentWrites: cfg.MaxConcurrentWrites,
-		CopyPools:           cfg.CopyPools,
 		PackMaxBlobBytes:    cfg.PackMaxBlobBytes,
 		MaxStoredFileBytes:  cfg.MaxStoredFileBytes,
 		MaxLimitWait:        cfg.MaxLimitWait,
@@ -93,7 +92,7 @@ func run() error {
 	store.OnDue(replicate.Notify)
 	purge := wake.New(rdb, "blobstore:wake:purge", logger)
 	store.OnPurgeable(purge.Notify)
-	replicator := service.NewReplicator(store, tg, poolHealth, cfg.CopyPools, replicate, cfg.ReplicateConcurrency, cfg.ReplicateBytesPerSecond, logger)
+	replicator := service.NewReplicator(store, tg, poolHealth, replicate, cfg.ReplicateConcurrency, logger)
 	purger := service.NewPurger(store, tg, cfg.PurgeBatch, purge, logger)
 
 	poolConsumer := events.NewConsumer(rdb, poolEvents, consumerName, consumerName, poolHealth.Apply, poolHealth.Refresh, logger)

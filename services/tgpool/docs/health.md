@@ -11,7 +11,7 @@ Health changes only from real requests and admin actions (BD-0014). The entities
 - `health` is `pending` (not checked yet), `ok` (the check succeeded and no permanent answer has been seen since) or `dead` (a permanent answer was seen and no check has succeeded since); a dead entity carries a reason.
 - Deletion is a tombstone; a deleted entity keeps resolving as unreadable.
 - Derived flags are never stored; they are methods of the registry view.
-- Usable: not deleted, `admin_state` active and health `ok`. For a link: active and `ok`.
+- Usable: not deleted, `admin_state` active and health `ok`. A link is healthy when its health is `ok`; it has no `admin_state`.
 - Unreadable: a bot or a chat that is deleted or dead.
 - A location is readable when its bot and its chat are both not unreadable.
 - A location counts as a healthy copy when it is readable and neither its bot nor its chat is draining.
@@ -23,6 +23,7 @@ Health changes only from real requests and admin actions (BD-0014). The entities
 - `401`: the token is refused; the bot is dead with reason `unauthorized`.
 - `403`: the bot may not act in the chat; the link is dead with reason `forbidden`.
 - `400` with `chat not found`: the link is dead with reason `chat_not_found`.
+- On a forward, a `403` or a missing chat may come from the source chat. The link that is marked is chosen as described in [telegram-driver.md](telegram-driver.md#forward).
 - `400` with `message to forward not found` or `message not found`, on a forward: the source is gone; no health change and the caller gets not found.
 - Any other `400`: a request error; no health change.
 - `429`: the bot is blocked for `retry_after`; no health change.
@@ -32,7 +33,7 @@ Health changes only from real requests and admin actions (BD-0014). The entities
 
 ## Permanent answers
 - A permanent answer marks health inside the failing call (TGP-13).
-- The upload loop then chooses a target again; the dead entity is not a candidate, and the answer does not use up an attempt.
+- The send loop then chooses a target again; the dead entity is not a candidate, and the answer does not use up an attempt.
 - The loop ends in `503 no_target` when no candidate remains.
 - Reads and deletes use a fixed bot, so a permanent answer there marks health and fails the call without choosing another bot.
 
@@ -43,12 +44,13 @@ Health changes only from real requests and admin actions (BD-0014). The entities
 
 ## Sources of change
 - A real request: a permanent answer to a send, forward, read or delete marks a bot or link `dead`.
-- Saving a link: the link check of that link and its bot.
+- Changing the bots or the sources of a chat: the check of the links the change creates, and of their bots.
+- A check on demand of one link.
 - Registering a bot or replacing its token: Telegram has accepted the token, so the bot is `ok`.
-- Removing a link or deleting a bot: chat health is derived again.
+- Changing the bots or the sources of a chat, deleting a bot or a chat: chat health is derived again for every chat whose links changed.
 
 ## Link check
-- It runs when a link is created or changed, for that link and its bot.
+- It runs for every link that a change of the configuration creates, and on demand for one existing link; it covers the link and its bot.
 - It calls `getMe` for the bot. Success sets `ok` and stores the username; `401` sets `dead`.
 - When the bot is not dead it calls `getChatMember` for the bot itself, through that bot.
 - Status `creator` or `administrator` sets the link `ok` and records the rights: posting is allowed unless forbidden explicitly, deleting needs the delete right.
@@ -56,8 +58,8 @@ Health changes only from real requests and admin actions (BD-0014). The entities
 - Any other status (`member`, `restricted`, `left`, `kicked`) makes the link dead with the status as the reason.
 - `chat not found` makes the link dead with reason `chat_not_found`; `403` makes it dead with reason `forbidden`.
 - A successful check makes a dead bot and link `ok` and derives chat health again.
-- A transient failure leaves a new link `pending`, which is unusable, and leaves an existing link with its health; the answer of the save carries `"checked": false`.
-- The overview lists every `pending` link with the advice to save it again.
+- A transient failure leaves a new link `pending`, which is unusable, and leaves an existing link with its health; the answer carries `"checked": false`.
+- The overview lists every `pending` link with the advice to check it.
 
 ## Effects
 - Selection requires health `ok`, so a new link is usable only after a successful check.
@@ -68,4 +70,4 @@ Health changes only from real requests and admin actions (BD-0014). The entities
 ## Consequences
 - A damaged file is found only when it is read or copied.
 - A lost chat may stay unnoticed until a send, copy or delete hits it.
-- A revoked token is replaced first, then the link is saved.
+- A revoked token is replaced first, then its links are checked.

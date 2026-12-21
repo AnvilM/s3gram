@@ -94,7 +94,6 @@ h2 { font-size: 16px; margin: 0 0 10px; }
 .panel { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 12px 14px; margin: 12px 0; }
 .panel-warn { background: var(--warn-bg); border-color: transparent; color: var(--warn); }
 .panel-error { background: var(--bad-bg); border-color: transparent; color: var(--bad); }
-.panel .kv { margin: 8px 0 0; }
 
 /* ---- tables ---- */
 .table-wrap { overflow-x: auto; background: var(--surface); border: 1px solid var(--border); border-radius: 10px; }
@@ -154,7 +153,6 @@ input:focus, select:focus, textarea:focus, .btn:focus-visible { outline: 2px sol
 .actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 6px; }
 .form-error { background: var(--bad-bg); color: var(--bad); padding: 8px 12px; border-radius: 7px; }
 .intro { margin: 0; color: var(--muted); }
-.plan-result { margin-top: 10px; }
 
 /* ---- key/value lists ---- */
 .kv { display: grid; grid-template-columns: max-content 1fr; gap: 6px 16px; margin: 0; }

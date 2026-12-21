@@ -52,9 +52,9 @@ func (s *Service) waitLimit(ctx context.Context, waited *time.Duration, limit *t
 
 // Capacity returns the wait until a new write can be sent, 0 when it can be sent now. It reserves nothing.
 func (s *Service) Capacity(ctx context.Context) (time.Duration, error) {
-	wait, err := s.tg.Capacity(ctx, s.pools[0])
+	wait, err := s.tg.Capacity(ctx)
 	if err != nil {
-		return 0, ingestError(err)
+		return 0, uploadError(err)
 	}
 	if len(s.writes) == cap(s.writes) {
 		wait = max(wait, writeSlotWait)
@@ -62,8 +62,8 @@ func (s *Service) Capacity(ctx context.Context) (time.Duration, error) {
 	return wait, nil
 }
 
-// ingestError passes a pool without a usable target on to the caller.
-func ingestError(err error) error {
+// uploadError passes the lack of a usable upload target on to the caller.
+func uploadError(err error) error {
 	var none *tgpool.NoTargetError
 	if errors.As(err, &none) {
 		return httpx.NoTarget(none.RetryAfter)
@@ -71,14 +71,14 @@ func ingestError(err error) error {
 	return err
 }
 
-// sendFile uploads a stored file to tgpool once, for the first copy pool. It is the only copy a write makes;
-// every further copy comes from the replicator.
+// sendFile uploads a stored file to tgpool once. It is the only copy a write makes; every further copy comes
+// from the replicator.
 func (s *Service) sendFile(ctx context.Context, file []byte) (tgpool.Location, error) {
 	// INV BLB-2: only sealed chunk files are handed to tgpool; plaintext never leaves the process.
 	// INV BLB-13: only the first copy is stored inside a write.
-	stored, err := s.tg.Put(ctx, bytes.NewReader(file), tgpool.PutOptions{Purpose: tgpool.PurposeIngest, Pool: s.pools[0]})
+	stored, err := s.tg.Put(ctx, bytes.NewReader(file))
 	if err != nil {
-		return tgpool.Location{}, ingestError(err)
+		return tgpool.Location{}, uploadError(err)
 	}
 	if stored.Size != int64(len(file)) {
 		s.dropFile(ctx, stored.Location, int64(len(file)))
@@ -87,20 +87,14 @@ func (s *Service) sendFile(ctx context.Context, file []byte) (tgpool.Location, e
 	return stored.Location, nil
 }
 
-// dropFile deletes a file of the first copy pool that no row refers to.
+// dropFile deletes a file that no row refers to.
 func (s *Service) dropFile(ctx context.Context, loc tgpool.Location, size int64) {
-	dropFile(ctx, s.tg, s.repo, s.log, loc, s.pools[0], size)
+	dropFile(ctx, s.tg, s.repo, s.log, loc, size)
 }
 
-// newGroup builds the group of a stored file that sendFile uploaded. When the copy slots are more than one,
-// the group is due for the replicator at once.
+// newGroup builds the group of a stored file that sendFile uploaded.
 func (s *Service) newGroup(size int64, loc tgpool.Location, chunks []repo.NewChunk) repo.NewGroup {
-	return repo.NewGroup{
-		Size:      size,
-		Files:     []repo.NewFile{{Location: fromTG(loc), Pool: s.pools[0]}},
-		Chunks:    chunks,
-		RepairNow: len(s.pools) > 1,
-	}
+	return repo.NewGroup{Size: size, Files: []repo.Location{fromTG(loc)}, Chunks: chunks}
 }
 
 // fromTG converts the location tgpool gave into the row of the catalog.

@@ -47,6 +47,8 @@ type Telegram struct {
 	PairMinInterval       time.Duration
 	ChatMinInterval       time.Duration
 	PairMessagesPerMinute int
+	// ForwardBotSharePercent is the share of the rate of a bot that forwards may use, from 1 to 100.
+	ForwardBotSharePercent int
 	MaxAttempts           int
 	RetryBaseDelay        time.Duration
 	APITimeout            time.Duration
@@ -120,6 +122,7 @@ func loadTelegram(r *envcfg.Reader) (Telegram, []error) {
 		ChatMinInterval:       r.DurationOr("TGPOOL_CHAT_MIN_INTERVAL", time.Second),
 		PairMessagesPerMinute: r.IntOr("TGPOOL_PAIR_MESSAGES_PER_MINUTE", 20),
 		PairMinInterval:       r.DurationOr("TGPOOL_PAIR_MIN_INTERVAL", 3*time.Second),
+		ForwardBotSharePercent: r.IntOr("TGPOOL_FORWARD_BOT_SHARE_PERCENT", 50),
 		MaxAttempts:           r.IntOr("TGPOOL_MAX_ATTEMPTS", 5),
 		RetryBaseDelay:        r.DurationOr("TGPOOL_RETRY_BASE_DELAY", 500*time.Millisecond),
 		APITimeout:            r.DurationOr("TGPOOL_API_TIMEOUT", 30*time.Second),
@@ -140,6 +143,9 @@ func loadTelegram(r *envcfg.Reader) (Telegram, []error) {
 	}
 	if t.PairMessagesPerMinute <= 0 {
 		errs = append(errs, errors.New("TGPOOL_PAIR_MESSAGES_PER_MINUTE must be positive"))
+	}
+	if t.ForwardBotSharePercent < 1 || t.ForwardBotSharePercent > 100 {
+		errs = append(errs, errors.New("TGPOOL_FORWARD_BOT_SHARE_PERCENT must be between 1 and 100"))
 	}
 	if t.MaxAttempts < 1 {
 		errs = append(errs, errors.New("TGPOOL_MAX_ATTEMPTS must be at least 1"))

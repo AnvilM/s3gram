@@ -38,7 +38,6 @@ CREATE TABLE stored_files (
     message_id     bigint NOT NULL,
     file_id        text NOT NULL,
     file_unique_id text NOT NULL,
-    pool           text NOT NULL,
     state          text NOT NULL CHECK (state IN ('ok', 'bad')),
     created_at     timestamptz NOT NULL DEFAULT now()
 );
@@ -48,13 +47,12 @@ CREATE INDEX stored_files_chat_id_idx ON stored_files (chat_id);
 
 -- A chunk is the byte range [group_offset, group_offset + stored_size) of every file of its group.
 CREATE TABLE chunks (
-    blob_id           uuid NOT NULL REFERENCES blobs (id),
-    idx               integer NOT NULL,
-    plaintext_size    integer NOT NULL,
-    stored_size       integer NOT NULL,
-    ciphertext_sha256 bytea NOT NULL,
-    group_id          bigint NOT NULL REFERENCES file_groups (id),
-    group_offset      bigint NOT NULL,
+    blob_id        uuid NOT NULL REFERENCES blobs (id),
+    idx            integer NOT NULL,
+    plaintext_size integer NOT NULL,
+    stored_size    integer NOT NULL,
+    group_id       bigint NOT NULL REFERENCES file_groups (id),
+    group_offset   bigint NOT NULL,
     PRIMARY KEY (blob_id, idx)
 );
 CREATE INDEX chunks_group_id_idx ON chunks (group_id);

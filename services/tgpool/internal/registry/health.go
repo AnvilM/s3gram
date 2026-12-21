@@ -1,5 +1,11 @@
 package registry
 
+import (
+	"cmp"
+
+	"project/tgpool/internal/driver"
+)
+
 // DeriveChatHealth returns the health of a chat and its reason from its links.
 // The chat is dead when it has links and every one of them is dead because
 // Telegram does not know the chat. It is ok when some link is ok. Otherwise it is pending.
@@ -57,4 +63,20 @@ type Observation struct {
 	Bots []BotObservation
 	// Links are the links for which Telegram answered.
 	Links []LinkObservation
+}
+
+// ObserveMember judges the membership of a bot in a chat: an administrator or the creator that may post is
+// healthy, an administrator that may not post and any other status make the link dead.
+func ObserveMember(pr driver.Pair, m driver.Member) LinkObservation {
+	o := LinkObservation{BotID: pr.BotID, ChatID: pr.ChatID, CanPost: m.CanPost, CanDelete: m.CanDelete}
+	switch {
+	case m.Status != "creator" && m.Status != "administrator":
+		o.Health, o.Reason = HealthDead, cmp.Or(m.Status, "unknown_status")
+		o.CanPost, o.CanDelete = false, false
+	case !m.CanPost:
+		o.Health, o.Reason = HealthDead, ReasonNoPostRight
+	default:
+		o.Health = HealthOK
+	}
+	return o
 }

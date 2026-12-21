@@ -26,6 +26,8 @@ const (
 	retryBackoff = 200 * time.Millisecond
 	// maxJSONBody bounds the JSON answers of tgpool.
 	maxJSONBody = 64 << 10
+	// maxPoolHealthBody bounds the pool health, whose topology grows with the number of chats and their sources.
+	maxPoolHealthBody = 4 << 20
 	// codeNoTarget is the error code of an upload that nothing can take.
 	codeNoTarget = "no_target"
 	// minLimitWait is the wait of a limit answer that names none, so that no caller spins.
@@ -35,8 +37,8 @@ const (
 var (
 	// ErrNotFound reports that tgpool has no such file, or that the source message of a copy is gone.
 	ErrNotFound = errors.New("tgpool: file not found")
-	// ErrCopyUnsupported reports that tgpool cannot copy the file by forwarding it; the caller resends the bytes.
-	ErrCopyUnsupported = errors.New("tgpool: forwarding is impossible")
+	// ErrCannotForward reports that no bot can forward the message from its source chat.
+	ErrCannotForward = errors.New("tgpool: forwarding is impossible")
 	// ErrLength reports a read answer whose length differs from the requested one.
 	ErrLength = errors.New("tgpool: unexpected read length")
 	// ErrNoTarget reports that no bot and chat can take the upload; the error that carries the wait is a NoTargetError.
@@ -65,52 +67,32 @@ type Location struct {
 	FileUniqueID string `json:"file_unique_id"`
 }
 
-// Pair is a (bot, chat) combination that a file can be sent through.
-type Pair struct {
-	BotID  int64
-	ChatID int64
-}
-
-// Purposes of an upload.
-const (
-	// PurposeIngest is the first copy of a new stored file.
-	PurposeIngest = "ingest"
-	// PurposeReplicate is a further copy of a stored file.
-	PurposeReplicate = "replicate"
-)
-
-// PutOptions tell tgpool where an upload may go.
-type PutOptions struct {
-	// Purpose is PurposeIngest or PurposeReplicate.
-	Purpose string
-	// Pool is the name of the pool the copy belongs to.
-	Pool string
-	// Avoid lists (bot, chat) pairs that tgpool should avoid.
-	Avoid []Pair
-}
-
-// CopyRequest asks tgpool to copy a stored file into a pool by forwarding it.
+// CopyRequest asks tgpool to copy a stored file by forwarding it into one of the target chats.
 type CopyRequest struct {
 	// Source is the file to copy; its bot may be unreadable, its chat must not be.
-	Source Location
+	Source Location `json:"source"`
 	// Size is the stored size of the source, which the copy must have too.
-	Size int64
-	// Pool is the name of the pool the copy belongs to.
-	Pool string
-	// Avoid lists (bot, chat) pairs that tgpool should avoid; a chat of the list is never used.
-	Avoid []Pair
+	Size int64 `json:"size"`
+	// TargetChatIDs are the chats that may receive the copy; never empty.
+	TargetChatIDs []int64 `json:"target_chat_ids"`
 }
 
-type copyPair struct {
-	BotID  int64 `json:"bot_id"`
-	ChatID int64 `json:"chat_id"`
-}
+// Types of a chat.
+const (
+	ChatStorage = "storage"
+	ChatForward = "forward"
+)
 
-type copyBody struct {
-	Source Location   `json:"source"`
-	Size   int64      `json:"size"`
-	Pool   string     `json:"pool"`
-	Avoid  []copyPair `json:"avoid"`
+// StateDraining is the admin state of a chat that is being evacuated.
+const StateDraining = "draining"
+
+// Chat is a chat that is not deleted, as the topology of the pool.
+type Chat struct {
+	ID         int64  `json:"id"`
+	Type       string `json:"type"`
+	AdminState string `json:"admin_state"`
+	// SourceChatIDs are the storage chats that a forward chat copies.
+	SourceChatIDs []int64 `json:"source_chat_ids"`
 }
 
 // PoolHealth is the answer of tgpool about the bots and chats that cannot be used.
@@ -127,6 +109,8 @@ type PoolHealth struct {
 	// DeletedBots and DeletedChats are the ids of deleted entities.
 	DeletedBots  []int64 `json:"deleted_bots"`
 	DeletedChats []int64 `json:"deleted_chats"`
+	// Chats are the chats that are not deleted, in id order.
+	Chats []Chat `json:"chats"`
 	// Revision is the last pool event that these sets contain.
 	Revision int64 `json:"revision"`
 }
@@ -168,20 +152,13 @@ func New(baseURL string, timeout, idle time.Duration) *Client {
 	}
 }
 
-// Put uploads one stored file. It is not retried. A send limit is a LimitError and a pool without a usable
-// target is ErrNoTarget.
-func (c *Client) Put(ctx context.Context, body io.Reader, opts PutOptions) (Stored, error) {
+// Put uploads one stored file into a storage chat. It is not retried. A send limit is a LimitError and the lack
+// of a usable target is ErrNoTarget.
+func (c *Client) Put(ctx context.Context, body io.Reader) (Stored, error) {
 	ctx, idle := withIdle(ctx, c.idle)
 	defer idle.stop()
 
-	q := url.Values{}
-	q.Set("purpose", opts.Purpose)
-	q.Set("pool", opts.Pool)
-	for _, p := range opts.Avoid {
-		q.Add("avoid", fmt.Sprintf("%d:%d", p.BotID, p.ChatID))
-	}
-	target := c.base + "/internal/v1/files?" + q.Encode()
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, target, body)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.base+"/internal/v1/files", body)
 	if err != nil {
 		return Stored{}, fmt.Errorf("build put request: %w", err)
 	}
@@ -207,15 +184,11 @@ func (c *Client) Put(ctx context.Context, body io.Reader, opts PutOptions) (Stor
 	return out, nil
 }
 
-// Copy forwards a stored file into a chat of a pool. It is not retried: a failed forward may have left a message.
-// A forward that tgpool cannot do is ErrCopyUnsupported, a source message that is gone is ErrNotFound,
-// a send limit is a LimitError and a pool without a usable target is ErrNoTarget.
+// Copy forwards a stored file into one of the target chats. It is not retried: a failed forward may have left a
+// message. A source that cannot be forwarded from is ErrCannotForward, a source message that is gone is
+// ErrNotFound, a send limit is a LimitError and the lack of a usable target is ErrNoTarget.
 func (c *Client) Copy(ctx context.Context, r CopyRequest) (Stored, error) {
-	body := copyBody{Source: r.Source, Size: r.Size, Pool: r.Pool, Avoid: make([]copyPair, len(r.Avoid))}
-	for i, p := range r.Avoid {
-		body.Avoid[i] = copyPair{BotID: p.BotID, ChatID: p.ChatID}
-	}
-	payload, err := json.Marshal(body)
+	payload, err := json.Marshal(r)
 	if err != nil {
 		return Stored{}, fmt.Errorf("encode copy request: %w", err)
 	}
@@ -235,7 +208,7 @@ func (c *Client) Copy(ctx context.Context, r CopyRequest) (Stored, error) {
 	switch resp.StatusCode {
 	case http.StatusCreated:
 	case http.StatusConflict:
-		return Stored{}, ErrCopyUnsupported
+		return Stored{}, ErrCannotForward
 	default:
 		return Stored{}, statusError(ctx, "copy", resp)
 	}
@@ -259,20 +232,18 @@ func (c *Client) PoolHealth(ctx context.Context) (PoolHealth, error) {
 		return PoolHealth{}, statusError(ctx, "pool health", resp)
 	}
 	var out PoolHealth
-	if err := json.NewDecoder(io.LimitReader(resp.Body, maxJSONBody)).Decode(&out); err != nil {
+	if err := json.NewDecoder(io.LimitReader(resp.Body, maxPoolHealthBody)).Decode(&out); err != nil {
 		return PoolHealth{}, fmt.Errorf("decode pool health: %w", err)
 	}
 	return out, nil
 }
 
-// Capacity returns the wait until an upload into the pool can be sent, 0 when one can be sent now. It reserves
-// nothing. It is idempotent and retried. A pool without a usable target is ErrNoTarget.
-func (c *Client) Capacity(ctx context.Context, pool string) (time.Duration, error) {
+// Capacity returns the wait until an upload can be sent, 0 when one can be sent now. It reserves nothing. It is
+// idempotent and retried. The lack of a usable target is ErrNoTarget.
+func (c *Client) Capacity(ctx context.Context) (time.Duration, error) {
 	ctx, cancel := context.WithTimeout(ctx, c.timeout)
 	defer cancel()
-	q := url.Values{}
-	q.Set("pool", pool)
-	resp, err := c.request(ctx, http.MethodGet, "capacity", "/internal/v1/capacity?"+q.Encode(), nil)
+	resp, err := c.request(ctx, http.MethodGet, "capacity", "/internal/v1/capacity", nil)
 	if err != nil {
 		return 0, err
 	}

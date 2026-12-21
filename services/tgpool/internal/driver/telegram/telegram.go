@@ -100,33 +100,36 @@ func New(cfg Config, reg *registry.Registry, health HealthSink, log *slog.Logger
 	return d, nil
 }
 
-// Reserve takes the send slot of an upload by opts.
-func (d *Driver) Reserve(opts driver.PutOptions) (driver.Pair, error) {
-	t, err := d.reg.Select(registry.Query{Purpose: registry.Duty(opts.Purpose), Pool: opts.Pool, Avoid: opts.Avoid})
+// Reserve takes the send slot of an upload.
+func (d *Driver) Reserve() (driver.Pair, error) {
+	t, err := d.reg.SelectUpload()
 	if err != nil {
 		return driver.Pair{}, err
 	}
 	return driver.Pair{BotID: t.BotID, ChatID: t.ChatID}, nil
 }
 
-// Put uploads a file through the pair that the registry selects for opts.
+// Put uploads a file through the pair that the registry selects: a usable bot of a usable storage chat.
 func (d *Driver) Put(ctx context.Context, path string, size int64, opts driver.PutOptions) (driver.Location, error) {
-	return d.send(ctx, path, size, registry.Query{Purpose: registry.Duty(opts.Purpose), Pool: opts.Pool, Avoid: opts.Avoid}, opts.Reserved)
+	return d.send(ctx, path, size, opts.Reserved)
 }
 
-// Copy forwards the message of src into the pair that the registry selects: a link with the duty replicate in
-// the pool whose bot is also a member of the source chat. The forwarded message must carry the document of the
-// source; otherwise it is deleted again and the copy is impossible by forwarding.
-func (d *Driver) Copy(ctx context.Context, src driver.Location, size int64, pool string, avoid []driver.Pair) (driver.Location, error) {
-	q := registry.Query{Purpose: registry.DutyReplicate, Pool: pool, Avoid: avoid, SourceChat: src.ChatID}
+// errRepick is the error of an attempt that proved a fault of an entity and marked its health: the next attempt
+// chooses another target at once and no attempt is used.
+var errRepick = errors.New("entity marked, choose again")
+
+// Copy forwards the message of src into the pair that the registry selects among the target chats: a bot that is
+// attached to the target and has healthy links to the target and to the source chat. The forwarded message must
+// carry the document of the source; otherwise it is deleted again and the copy is impossible by forwarding.
+func (d *Driver) Copy(ctx context.Context, src driver.Location, size int64, targets []int64) (driver.Location, error) {
 	var loc driver.Location
 	var last *driver.Pair
 	err := d.retry(ctx, opForward, modeRepick, func() (driver.Pair, error) {
-		// INV TGP-12: a forward goes only through a link that is usable for the pool and the duty and whose bot can see the source chat.
-		pair, err := d.pick(q, last)
+		// INV TGP-12: a forward goes only through a usable bot of a usable chat whose bot has a healthy link to the source chat as well.
+		pair, err := d.pickForward(src.ChatID, targets, last)
 		if errors.Is(err, registry.ErrNoTarget) {
-			if _, err := d.reg.Plan(registry.Query{Purpose: q.Purpose, Pool: pool, Avoid: avoid}); err == nil {
-				return driver.Pair{}, fmt.Errorf("%w: no bot of the pool is a member of chat %d", driver.ErrCannotForward, src.ChatID)
+			if d.reg.HasTarget(targets) {
+				return driver.Pair{}, fmt.Errorf("%w: no usable bot with healthy links to a target chat and to chat %d", driver.ErrCannotForward, src.ChatID)
 			}
 			return driver.Pair{}, registry.ErrNoTarget
 		}
@@ -140,6 +143,9 @@ func (d *Driver) Copy(ctx context.Context, src driver.Location, size int64, pool
 		}
 		msg, err := d.api.forwardMessage(ctx, token, pair.ChatID, src.ChatID, src.MessageID)
 		if err != nil {
+			if class := classify(opForward, err); class == classLinkForbidden || class == classChatNotFound {
+				return pair, d.blameForward(ctx, token, pair, src.ChatID, class)
+			}
 			return pair, err
 		}
 		chatID := msg.Chat.ID
@@ -164,6 +170,43 @@ func (d *Driver) Copy(ctx context.Context, src driver.Location, size int64, pool
 		return driver.Location{}, err
 	}
 	return loc, nil
+}
+
+// blameForward settles whose fault a 403 or a missing chat of forwardMessage is: the fault may be in the source
+// chat. It asks Telegram about the bot in the source chat first. When that fails for good, or the bot is not an
+// administrator that may post there, the link (bot, source chat) is marked dead; otherwise the link (bot, target
+// chat) is. It returns errRepick when it marked a link, so that another bot is chosen without using an attempt.
+// A transient answer marks nothing and the error is an ordinary failed attempt.
+func (d *Driver) blameForward(ctx context.Context, token string, pair driver.Pair, source int64, class errClass) error {
+	member, err := d.ChatMember(ctx, token, pair.BotID, source)
+	var dead *registry.LinkObservation
+	switch {
+	case err == nil:
+		if o := registry.ObserveMember(driver.Pair{BotID: pair.BotID, ChatID: source}, member); o.Health == registry.HealthDead {
+			dead = &o
+		}
+	case errors.Is(err, driver.ErrChatNotFound):
+		dead = &registry.LinkObservation{Health: registry.HealthDead, Reason: registry.ReasonChatNotFound}
+	case errors.Is(err, driver.ErrForbidden):
+		dead = &registry.LinkObservation{Health: registry.HealthDead, Reason: registry.ReasonForbidden}
+	case errors.Is(err, driver.ErrBotRejected):
+		if err := d.health.MarkBot(ctx, pair.BotID, registry.HealthDead, registry.ReasonUnauthorized); err != nil {
+			return fmt.Errorf("%w: mark bot: %v", driver.ErrUnavailable, err)
+		}
+		return errRepick
+	default:
+		return fmt.Errorf("check the source chat %d: %v", source, err)
+	}
+	// INV TGP-13: a permanent answer marks health at once, inside the failing call; a transient one never does.
+	markChat, reason := pair.ChatID, class.reason()
+	if dead != nil {
+		markChat, reason = source, dead.Reason
+	}
+	if err := d.health.MarkLink(ctx, pair.BotID, markChat, registry.HealthDead, reason); err != nil {
+		return fmt.Errorf("%w: mark link: %v", driver.ErrUnavailable, err)
+	}
+	d.log.Warn("forward answer marks health", "bot_id", pair.BotID, "chat_id", markChat, "reason", reason)
+	return errRepick
 }
 
 // dropForwarded deletes a forwarded message that turned out to be unusable. A failure is logged and ignored.
@@ -193,9 +236,9 @@ func (d *Driver) token(botID int64) (string, error) {
 	return token, nil
 }
 
-// send uploads the file through the target that the registry selects for q, choosing again on every attempt and
+// send uploads the file through the pair that the registry selects, choosing again on every attempt and
 // after every permanent answer. The first attempt goes through reserved when it is set.
-func (d *Driver) send(ctx context.Context, path string, size int64, q registry.Query, reserved *driver.Pair) (driver.Location, error) {
+func (d *Driver) send(ctx context.Context, path string, size int64, reserved *driver.Pair) (driver.Location, error) {
 	var loc driver.Location
 	var last *driver.Pair
 	err := d.retry(ctx, opSend, modeRepick, func() (driver.Pair, error) {
@@ -204,7 +247,7 @@ func (d *Driver) send(ctx context.Context, path string, size int64, q registry.Q
 			pair, reserved = *reserved, nil
 		} else {
 			var err error
-			if pair, err = d.pick(q, last); err != nil {
+			if pair, err = d.pickUpload(last); err != nil {
 				return driver.Pair{}, err
 			}
 		}
@@ -239,15 +282,29 @@ func (d *Driver) send(ctx context.Context, path string, size int64, q registry.Q
 	return loc, nil
 }
 
-// pick takes the pair of an attempt: a free one if there is one, otherwise the pair of the previous attempt, whose
-// send is then recorded without being gated, when that pair can still carry the send.
-func (d *Driver) pick(q registry.Query, last *driver.Pair) (driver.Pair, error) {
-	t, err := d.reg.Select(q)
+// pickUpload takes the pair of an attempt of an upload: a free one if there is one, otherwise the pair of the
+// previous attempt, whose send is then recorded without being gated, when that pair can still carry the upload.
+func (d *Driver) pickUpload(last *driver.Pair) (driver.Pair, error) {
+	t, err := d.reg.SelectUpload()
 	if err == nil {
 		return driver.Pair{BotID: t.BotID, ChatID: t.ChatID}, nil
 	}
 	var le *driver.LimitError
-	if errors.As(err, &le) && last != nil && d.reg.Reuse(q, *last) {
+	if errors.As(err, &le) && last != nil && d.reg.ReuseUpload(*last) {
+		return *last, nil
+	}
+	return driver.Pair{}, err
+}
+
+// pickForward takes the pair of an attempt of a forward from the source chat into one of the targets, as
+// pickUpload does for an upload.
+func (d *Driver) pickForward(source int64, targets []int64, last *driver.Pair) (driver.Pair, error) {
+	t, err := d.reg.SelectForward(source, targets)
+	if err == nil {
+		return driver.Pair{BotID: t.BotID, ChatID: t.ChatID}, nil
+	}
+	var le *driver.LimitError
+	if errors.As(err, &le) && last != nil && d.reg.ReuseForward(*last, source) {
 		return *last, nil
 	}
 	return driver.Pair{}, err
@@ -436,6 +493,11 @@ func (d *Driver) retry(ctx context.Context, op string, mode callMode, fn func() 
 		}
 		if ctx.Err() != nil {
 			return ctx.Err()
+		}
+		if errors.Is(err, errRepick) {
+			// A link or a bot was marked dead; the next attempt chooses another target and uses no attempt.
+			attempt--
+			continue
 		}
 		if errors.Is(err, driver.ErrCannotForward) {
 			return err

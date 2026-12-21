@@ -62,7 +62,7 @@ function buildUrl(path, query) {
   const params = new URLSearchParams();
   for (const [key, value] of Object.entries(query || {})) {
     if (value === undefined || value === null || value === '') continue;
-    for (const v of Array.isArray(value) ? value : [value]) params.append(key, String(v));
+    params.set(key, String(value));
   }
   const qs = params.toString();
   return BASE + path + (qs ? '?' + qs : '');
@@ -116,7 +116,7 @@ export const keys = {
   remove: (id) => request('DELETE', `/admin/v1/access-keys/${enc(id)}`),
 };
 
-// ---- tgpool: bots, chats and links of the pool (/admin/v1/pool) ----
+// ---- tgpool: bots and chats of the pool (/admin/v1/pool) ----
 export const pool = {
   overview: (includeDeleted = false) =>
     request('GET', '/admin/v1/pool', { query: includeDeleted ? { include_deleted: 'true' } : {} }),
@@ -128,11 +128,9 @@ export const pool = {
   getChat: (id) => request('GET', `/admin/v1/pool/chats/${enc(id)}`),
   patchChat: (id, body) => request('PATCH', `/admin/v1/pool/chats/${enc(id)}`, { body }),
   deleteChat: (id) => request('DELETE', `/admin/v1/pool/chats/${enc(id)}`),
-  putLink: (botId, chatId, body) => request('PUT', `/admin/v1/pool/links/${enc(botId)}/${enc(chatId)}`, { body }),
-  deleteLink: (botId, chatId) => request('DELETE', `/admin/v1/pool/links/${enc(botId)}/${enc(chatId)}`),
-  /** avoid is a list of "<bot id>:<chat id>" strings. */
-  plan: ({ purpose, pool: poolName, avoid }) =>
-    request('GET', '/admin/v1/pool/plan', { query: { purpose, pool: poolName, avoid } }),
+  setChatBots: (id, botIds) => request('PUT', `/admin/v1/pool/chats/${enc(id)}/bots`, { body: { bot_ids: botIds } }),
+  setChatSources: (id, chatIds) => request('PUT', `/admin/v1/pool/chats/${enc(id)}/sources`, { body: { chat_ids: chatIds } }),
+  checkChatBot: (id, botId) => request('POST', `/admin/v1/pool/chats/${enc(id)}/bots/${enc(botId)}/check`),
 };
 
 // ---- blobstore: usage of the stored files (/admin/v1/storage) ----

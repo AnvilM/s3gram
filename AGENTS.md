@@ -29,7 +29,7 @@ env/<env>.example/<name>.env   per-service configuration templates (copied to th
 |---|---|---|---|---|---|
 | gateway | 8080 | none | GWY | iam, s3, tgpool, blobstore (routing) | the only published service; nginx, routing, S3 endpoint, trusted identity headers |
 | tgpool | 8082 | yes | TGP | none | the only service that talks to Telegram |
-| blobstore | 8083 | yes | BLB | tgpool | blobs: chunking, encryption, stored files and their copies by pool, replicator, packing |
+| blobstore | 8083 | yes | BLB | tgpool | blobs: chunking, encryption, stored files and their forwarded copies, replicator, packing |
 | s3 | 8084 | yes | OBJ | blobstore | S3 protocol and the catalog of buckets and objects |
 | iam | 8085 | yes | IAM | none | access keys, SigV4 verification, master token, coarse permissions |
 
@@ -174,7 +174,7 @@ All of them pass, or the failure is reported with its output; a check that canno
 
 - A change contradicts an accepted decision, or a decision needs a `Why` that nobody has given (see `Decisions`).
 - A step needs something only the owner has: a bot token, a chat id, the master key, a production secret, a host. Running the compose stack needs a real test bot, so an agent can validate it only with `docker compose config` and image builds.
-- The task needs a choice that `docs/project.md` lists as an open point and that changes behavior (for example the chat type of data chats).
+- The task needs a choice that `docs/project.md` lists as an open point and that changes behavior (for example the Telegram kind of storage chats).
 - The code and `docs/project.md` disagree and the right one is not obvious.
 
 State the question, the options and what the task blocks; continue with the parts that do not depend on the answer.

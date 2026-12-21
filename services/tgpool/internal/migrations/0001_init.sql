@@ -2,7 +2,6 @@
 CREATE TABLE bots (
     id            bigint PRIMARY KEY,
     label         text NOT NULL DEFAULT '',
-    domain        text NOT NULL DEFAULT '',
     username      text NOT NULL DEFAULT '',
     token_sealed  bytea,
     admin_state   text NOT NULL DEFAULT 'active' CHECK (admin_state IN ('active', 'disabled', 'draining')),
@@ -18,8 +17,7 @@ CREATE TABLE bots (
 CREATE TABLE chats (
     id            bigint PRIMARY KEY,
     label         text NOT NULL DEFAULT '',
-    domain        text NOT NULL DEFAULT '',
-    role          text NOT NULL CHECK (role ~ '^[a-z][a-z0-9_]{0,31}$'),
+    type          text NOT NULL CHECK (type IN ('storage', 'forward')),
     admin_state   text NOT NULL DEFAULT 'active' CHECK (admin_state IN ('active', 'disabled', 'draining')),
     health        text NOT NULL DEFAULT 'pending' CHECK (health IN ('pending', 'ok', 'dead')),
     health_reason text NOT NULL DEFAULT '',
@@ -29,11 +27,28 @@ CREATE TABLE chats (
     deleted_at    timestamptz
 );
 
+-- The bots attached to a chat. A storage chat uploads through them; a forward chat receives copies through them.
+CREATE TABLE chat_bots (
+    chat_id    bigint NOT NULL REFERENCES chats (id),
+    bot_id     bigint NOT NULL REFERENCES bots (id),
+    created_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (chat_id, bot_id)
+);
+CREATE INDEX chat_bots_bot_id_idx ON chat_bots (bot_id);
+
+-- The storage chats whose files a forward chat holds copies of.
+CREATE TABLE chat_sources (
+    chat_id        bigint NOT NULL REFERENCES chats (id),
+    source_chat_id bigint NOT NULL REFERENCES chats (id),
+    PRIMARY KEY (chat_id, source_chat_id),
+    CHECK (chat_id <> source_chat_id)
+);
+CREATE INDEX chat_sources_source_chat_id_idx ON chat_sources (source_chat_id);
+
+-- The observed state of one (bot, chat) pair. The rows are exactly the pairs that chat_bots and chat_sources imply.
 CREATE TABLE links (
     bot_id        bigint NOT NULL REFERENCES bots (id),
     chat_id       bigint NOT NULL REFERENCES chats (id),
-    duties        text[] NOT NULL CHECK (cardinality(duties) > 0 AND duties <@ ARRAY['ingest', 'replicate']),
-    admin_state   text NOT NULL DEFAULT 'active' CHECK (admin_state IN ('active', 'disabled')),
     health        text NOT NULL DEFAULT 'pending' CHECK (health IN ('pending', 'ok', 'dead')),
     health_reason text NOT NULL DEFAULT '',
     health_since  timestamptz NOT NULL DEFAULT now(),
@@ -73,5 +88,7 @@ CREATE TABLE event_outbox (
 DROP TABLE event_outbox;
 DROP TABLE pending_deletes;
 DROP TABLE links;
+DROP TABLE chat_sources;
+DROP TABLE chat_bots;
 DROP TABLE chats;
 DROP TABLE bots;

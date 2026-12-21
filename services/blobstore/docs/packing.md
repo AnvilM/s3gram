@@ -25,7 +25,7 @@ A stored file costs one Telegram message; packing gives many small blobs one mes
 - While an upload is in flight new files accumulate; the next upload carries the oldest ones that fit under the limit.
 - A pack that meets a send limit waits; before it is sent again, cancelled writes leave it, queued files that fit join it, and its offsets are rebuilt.
 - Packing helps parallel uploads only: sequential uploads never meet in one pack.
-- The upload goes through the same path as any stored file, replicas included ([blob lifecycle](blob-lifecycle.md#copies)).
+- The upload goes through the same path as any stored file, copies included ([blob lifecycle](blob-lifecycle.md#copies)).
 - One transaction then records the group, its stored files and every chunk with its `group_offset`.
 - Every write in a batch waits for that transaction and receives its result, then marks its blob `stored`.
 - A failed upload or recording is the result of every write in the batch; files uploaded but not recorded are deleted through `tgpool`, or left to the purge when `tgpool` does not accept the deletion.

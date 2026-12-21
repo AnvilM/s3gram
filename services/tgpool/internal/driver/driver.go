@@ -28,24 +28,8 @@ type Pair struct {
 	ChatID int64
 }
 
-// Purpose says why a file is uploaded; it decides which links may carry the upload.
-type Purpose string
-
-const (
-	// PurposeIngest is a new file that comes from the host.
-	PurposeIngest Purpose = "ingest"
-	// PurposeReplicate is an extra copy of a stored file.
-	PurposeReplicate Purpose = "replicate"
-)
-
-// PutOptions tell Put where a file may go.
+// PutOptions tell Put how to upload a file.
 type PutOptions struct {
-	// Purpose is the duty a link must carry to take the upload.
-	Purpose Purpose
-	// Pool is the role of the chats that may receive the upload.
-	Pool string
-	// Avoid lists pairs whose chat is never used and whose bot and domains are avoided while another choice exists.
-	Avoid []Pair
 	// Reserved, when set, is the pair that Reserve gave for this upload; the first attempt goes through it.
 	Reserved *Pair
 }
@@ -109,12 +93,13 @@ var (
 	ErrNotFound = errors.New("file not found")
 	// ErrOutOfRange reports an offset at or after the end of the file.
 	ErrOutOfRange = errors.New("offset is at or after the end of the file")
-	// ErrUnavailable reports that the storage failed after all retries, or that no pair can take an upload.
+	// ErrUnavailable reports that the storage failed after all retries.
 	ErrUnavailable = errors.New("storage unavailable")
 	// ErrBotRejected reports that Telegram refused a bot token.
 	ErrBotRejected = errors.New("bot token rejected")
-	// ErrCannotForward reports that a message cannot be copied by forwarding: no bot that can post into the pool
-	// is a member of the source chat, or the forwarded document is not the source file. The caller sends the bytes itself.
+	// ErrCannotForward reports that a message cannot be copied by forwarding: no usable bot of the target chats has
+	// healthy links to the target and to the source chat, or the forwarded document is not the source file. It is
+	// final for this source; nothing uploads the bytes again.
 	ErrCannotForward = errors.New("forwarding is impossible")
 	// ErrForbidden reports that Telegram does not let the bot act in the chat.
 	ErrForbidden = errors.New("bot may not act in the chat")
@@ -131,14 +116,15 @@ type Stream struct {
 // Driver stores and serves stored files. Files are given as paths of local
 // spool files so that every attempt of an upload can reopen its source.
 type Driver interface {
-	// Reserve takes a send slot for an upload by opts without waiting. It answers a LimitError when no slot is free.
-	Reserve(opts PutOptions) (Pair, error)
-	// Put stores the file at path in a pair chosen from the registry by opts.
+	// Reserve takes a send slot for an upload without waiting. It answers a LimitError when no slot is free.
+	Reserve() (Pair, error)
+	// Put stores the file at path in a storage chat through a bot that the registry selects.
 	Put(ctx context.Context, path string, size int64, opts PutOptions) (Location, error)
-	// Copy forwards the message of the file at src into a chat of the pool that a link with the duty replicate can
-	// reach, avoiding avoid as Put does. size and the file unique id of src must equal those of the forwarded document.
-	// It answers ErrNotFound when the source message is gone and ErrCannotForward when forwarding cannot work.
-	Copy(ctx context.Context, src Location, size int64, pool string, avoid []Pair) (Location, error)
+	// Copy forwards the message of the file at src into one of the target chats, through a bot that is attached
+	// to the target and has healthy links to the target and to the chat of src. size and the file unique id of src
+	// must equal those of the forwarded document. It answers ErrNotFound when the source message is gone and
+	// ErrCannotForward when forwarding cannot work.
+	Copy(ctx context.Context, src Location, size int64, targets []int64) (Location, error)
 	// Read returns Length bytes of the file starting at offset. A negative length
 	// means up to the end; a length beyond the end is clamped.
 	Read(ctx context.Context, loc Location, offset, length int64) (Stream, error)

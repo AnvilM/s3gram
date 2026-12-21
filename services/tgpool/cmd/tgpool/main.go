@@ -75,6 +75,8 @@ func run() error {
 		ChatInterval:  t.ChatMinInterval,
 		PairPerMinute: t.PairMessagesPerMinute,
 		PairInterval:  t.PairMinInterval,
+
+		ForwardBotSharePercent: t.ForwardBotSharePercent,
 	}))
 	writer := service.NewWriter(store, reg, sealer)
 	health := service.NewHealth(writer, logger)

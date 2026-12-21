@@ -7,7 +7,7 @@ Conventions that hold for every service. A service document links here instead o
 Every service answers errors with one JSON shape (`internal/platform/httpx/errors.go`).
 
 - The text of internal errors goes to the log with method, path, code and `X-Request-Id`.
-- `rate_limited` (`429` from `tgpool`, `503` from `blobstore`) means that a send limit stands in the way; `no_target` (`503`) that nothing can take an upload. Both carry `Retry-After` in seconds.
+- `rate_limited` (`429` from `tgpool`, `503` from `blobstore`) means that a send limit stands in the way; `no_target` (`503`) that nothing can take a send. Both carry `Retry-After` in seconds.
 - The S3 endpoint is the one exception: `s3` and the S3 server of the `gateway` answer S3 XML errors ([gateway](../services/gateway/SERVICE.md)).
 - Service-specific codes, statuses and `details` shapes are listed in the owning `SERVICE.md` only when they are not derivable from the code.
 

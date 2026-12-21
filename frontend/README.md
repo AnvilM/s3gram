@@ -72,16 +72,16 @@ browser ──► frontend nginx ──/api/admin/v1/*──► gateway ──�
 | Dashboard | overview of `pool`, `storage/usage`, `access-keys` (one card each; a failing service shows its own error) |
 | Access keys | `GET/POST /admin/v1/access-keys`, `GET/PATCH/DELETE /admin/v1/access-keys/{id}` |
 | Pool › Bots | `GET /admin/v1/pool` (with `include_deleted`), `POST /pool/bots`, `GET/PATCH/DELETE /pool/bots/{id}` |
-| Pool › Chats | `POST /pool/chats`, `GET/PATCH/DELETE /pool/chats/{id}` |
-| Pool › Links | `PUT/DELETE /pool/links/{bot_id}/{chat_id}` |
-| Pool › Plan | `GET /pool/plan` (`purpose`, `pool`, repeated `avoid`) |
+| Pool › Chats | `POST /pool/chats`, `GET/PATCH/DELETE /pool/chats/{id}`, `PUT /pool/chats/{id}/bots`, `PUT /pool/chats/{id}/sources`, `POST /pool/chats/{id}/bots/{bot_id}/check` |
 | Storage | `GET /storage/usage`, plus the pool overview to show bot and chat names |
 
 Behavior worth knowing:
 
 - The secret of a new access key is shown once, in the dialog that follows the create.
 - Validation problems (`422`) are shown inside the dialog next to the field names; other errors appear as toasts.
-- The duties offered for a link are `ingest` and `replicate`.
+- A chat is registered as `storage` or `forward`; sources are offered for forward chats only and list storage chats only.
+- Saving the bots or the sources of a chat replaces the whole list; the UI reports when Telegram could not be asked about the new links.
+- The links of a chat, with their health, rights and a check button, are in its details.
 - Deleting a bot or a chat works only while it is `disabled` or `draining`; the backend answers `409` otherwise and the UI shows that message.
 
 ## Layout

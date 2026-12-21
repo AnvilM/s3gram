@@ -66,6 +66,69 @@ type poolState struct {
 	forwardableChats idSet
 	// deleted entities never come back; they are unreadable too.
 	deletedBots, deletedChats idSet
+	// topology is what the chats of the pool require of the stored files.
+	topology topology
+}
+
+// forwardPair is a forward chat and one storage chat that it copies.
+type forwardPair struct {
+	forwardID, sourceID int64
+}
+
+// topology is the storage chats and the (forward chat, source chat) pairs of the forward chats that are not
+// draining, both in the order of the chat ids.
+type topology struct {
+	storage []int64
+	pairs   []forwardPair
+}
+
+func newTopology(chats []tgpool.Chat) topology {
+	var t topology
+	for _, c := range chats {
+		switch {
+		case c.Type == tgpool.ChatStorage:
+			t.storage = append(t.storage, c.ID)
+		case c.Type == tgpool.ChatForward && c.AdminState != tgpool.StateDraining:
+			for _, source := range c.SourceChatIDs {
+				t.pairs = append(t.pairs, forwardPair{forwardID: c.ID, sourceID: source})
+			}
+		}
+	}
+	return t
+}
+
+// forwardChat is a forward chat with the storage chats that it copies.
+type forwardChat struct {
+	id        int64
+	sourceIDs []int64
+}
+
+// forwards groups the pairs by forward chat, in id order.
+func (t topology) forwards() []forwardChat {
+	var out []forwardChat
+	for _, p := range t.pairs {
+		if n := len(out); n == 0 || out[n-1].id != p.forwardID {
+			out = append(out, forwardChat{id: p.forwardID})
+		}
+		last := &out[len(out)-1]
+		last.sourceIDs = append(last.sourceIDs, p.sourceID)
+	}
+	return out
+}
+
+// requirements is what a group must satisfy under this state, as the repository judges it. Every slice is non-nil.
+func (s *poolState) requirements() repo.Requirements {
+	need := repo.Requirements{
+		StorageChats:  append([]int64{}, s.topology.storage...),
+		ForwardChats:  make([]int64, len(s.topology.pairs)),
+		SourceChats:   make([]int64, len(s.topology.pairs)),
+		ExcludedBots:  s.unreadableBots.union(s.drainingBots),
+		ExcludedChats: s.unreadableChats.union(s.drainingChats),
+	}
+	for i, p := range s.topology.pairs {
+		need.ForwardChats[i], need.SourceChats[i] = p.forwardID, p.sourceID
+	}
+	return need
 }
 
 func newPoolState(h tgpool.PoolHealth) *poolState {
@@ -77,6 +140,7 @@ func newPoolState(h tgpool.PoolHealth) *poolState {
 		forwardableChats: newIDSet(h.ForwardableChats),
 		deletedBots:      newIDSet(h.DeletedBots),
 		deletedChats:     newIDSet(h.DeletedChats),
+		topology:         newTopology(h.Chats),
 	}
 }
 
@@ -92,7 +156,6 @@ var healthyState = newPoolState(tgpool.PoolHealth{})
 type PoolHealth struct {
 	repo  *repo.Repo
 	tg    *tgpool.Client
-	pools []string
 	grace time.Duration
 	log   *slog.Logger
 
@@ -114,10 +177,10 @@ type PoolHealth struct {
 	generation uint64
 }
 
-// NewPoolHealth creates a PoolHealth. pools are the copy slots of a stored file and grace is the wait before the
-// copies of an entity that became unreadable are replaced.
-func NewPoolHealth(r *repo.Repo, tg *tgpool.Client, pools []string, grace time.Duration, log *slog.Logger) *PoolHealth {
-	return &PoolHealth{repo: r, tg: tg, pools: pools, grace: grace, log: log, seen: healthyState, onRead: func() {}}
+// NewPoolHealth creates a PoolHealth. grace is the wait before the copies of an entity that became unreadable
+// are replaced.
+func NewPoolHealth(r *repo.Repo, tg *tgpool.Client, grace time.Duration, log *slog.Logger) *PoolHealth {
+	return &PoolHealth{repo: r, tg: tg, grace: grace, log: log, seen: healthyState, onRead: func() {}}
 }
 
 func (h *PoolHealth) current() *poolState {
@@ -126,6 +189,18 @@ func (h *PoolHealth) current() *poolState {
 	}
 	return healthyState
 }
+
+// Topology returns the chats that copies are required in. ok is false before the pool health was read.
+func (h *PoolHealth) Topology() (t topology, ok bool) {
+	s := h.state.Load()
+	if s == nil {
+		return topology{}, false
+	}
+	return s.topology, true
+}
+
+// Requirements returns what a group must satisfy. Before the pool health was read it requires nothing.
+func (h *PoolHealth) Requirements() repo.Requirements { return h.current().requirements() }
 
 // OnRead sets the function that is called after each read of the pool health. It is set before the first read.
 func (h *PoolHealth) OnRead(f func()) { h.onRead = f }
@@ -215,13 +290,12 @@ func (h *PoolHealth) Refresh(ctx context.Context) error {
 		return err
 	}
 	h.seen = next
-	groups, err := h.repo.UnparkGroups(ctx, h.pools,
-		next.unreadableBots.union(next.drainingBots), next.unreadableChats.union(next.drainingChats))
+	groups, err := h.repo.UnparkGroups(ctx, next.requirements())
 	if err != nil {
 		return err
 	}
 	if groups > 0 {
-		h.log.InfoContext(ctx, "parked groups with missing copies made due", "groups", groups)
+		h.log.InfoContext(ctx, "parked groups that miss a requirement made due", "groups", groups)
 	}
 	h.applied.Store(answer.Revision)
 	return nil

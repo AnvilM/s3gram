@@ -26,9 +26,9 @@ How a blob and its stored files are created, read and removed. Copies and repair
 - A stream that ends inside the first `BLOBSTORE_PACK_MAX_BLOB_BYTES` bytes takes the path of [packing](packing.md).
 
 ## Copies
-- A stored file and its copies form a file group; every copy is a `stored_files` row with the pool it was stored for.
-- A write uploads the first copy to the first pool of `BLOBSTORE_COPY_POOLS` and returns; with more than one pool the group is committed as due for repair at once, and the replicator makes the other copies (BLB-13, BD-0012).
-- Pools, slots and repair are described in [placement](placement.md).
+- A stored file and its copies form a file group; every member is a `stored_files` row.
+- A write uploads each stored file once and returns; its group is committed as due for repair at once, and the replicator forwards the copies (BLB-13, BD-0012).
+- Required copies and repair are described in [placement](placement.md).
 
 ## Read
 - The candidates of a chunk are the `ok` files of its group whose bot and chat are readable; the start rotates between reads, so copies share the load.
