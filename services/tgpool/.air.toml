@@ -2,8 +2,11 @@ root = "."
 tmp_dir = "tmp"
 
 [build]
-  cmd = "go build -o ./tmp/tgpool ./cmd/tgpool"
-  bin = "./tmp/tgpool"
+  # The old binary is deleted first, so a failed build can never leave one to run.
+  cmd = "rm -f ./tmp/tgpool && go build -o ./tmp/tgpool ./cmd/tgpool"
+  entrypoint = ["./tmp/tgpool"]
+  # A failed build stops the running process instead of keeping the previous one.
+  stop_on_error = true
   include_ext = ["go", "sql", "mod", "sum"]
   exclude_dir = ["tmp"]
   delay = 300

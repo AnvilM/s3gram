@@ -69,7 +69,7 @@ func (c errClass) reason() string {
 // says something about the link of the bot to that chat. A file read is not: it needs the bot only.
 func actsInChat(op string) bool {
 	switch op {
-	case opSend, opForward, opDelete, opPin, opUnpin, opPinnedGet, opChatMember:
+	case opSend, opForward, opDelete, opChatMember:
 		return true
 	}
 	return false

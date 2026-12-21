@@ -7,20 +7,15 @@ import (
 	"log/slog"
 	"net/http"
 	"strconv"
-	"strings"
 	"time"
 
 	"project/tgpool/internal/driver"
 	"project/tgpool/internal/platform/httpx"
-	"project/tgpool/internal/registry"
 	"project/tgpool/internal/service"
 )
 
 // maxJSONBody bounds the JSON bodies of the API.
-const maxJSONBody = 4096
-
-// maxRegistryBody bounds a registry document that is imported.
-const maxRegistryBody = 8 << 20
+const maxJSONBody = 16 << 10
 
 type handler struct {
 	svc      *service.Service
@@ -39,13 +34,7 @@ func New(svc *service.Service, admin *service.Admin) http.Handler {
 	mux.HandleFunc("POST /internal/v1/files/read", httpx.Handle(a.readFile))
 	mux.HandleFunc("POST /internal/v1/files/delete", httpx.Handle(a.deleteFile))
 	mux.HandleFunc("GET /internal/v1/pool/health", httpx.Handle(a.poolHealth))
-	mux.HandleFunc("GET /internal/v1/control/targets", httpx.Handle(a.controlTargets))
-	mux.HandleFunc("POST /internal/v1/control/files", httpx.Handle(a.putControlFile))
-	mux.HandleFunc("POST /internal/v1/control/pin", httpx.Handle(a.pin))
-	mux.HandleFunc("POST /internal/v1/control/unpin", httpx.Handle(a.unpin))
-	mux.HandleFunc("GET /internal/v1/control/pinned", httpx.Handle(a.pinned))
-	mux.HandleFunc("GET /internal/v1/registry", httpx.Handle(a.exportRegistry))
-	mux.HandleFunc("PUT /internal/v1/registry", httpx.Handle(a.importRegistry))
+	mux.HandleFunc("GET /internal/v1/capacity", httpx.Handle(a.capacity))
 	a.registerAdmin(mux)
 	mux.Handle("/", httpx.NotFoundHandler())
 	return mux
@@ -61,25 +50,10 @@ type readRequest struct {
 	Length   *int64          `json:"length"`
 }
 
-type avoidPair struct {
-	BotID  int64 `json:"bot_id"`
-	ChatID int64 `json:"chat_id"`
-}
-
 type copyRequest struct {
-	Source driver.Location `json:"source"`
-	Size   int64           `json:"size"`
-	Pool   string          `json:"pool"`
-	Avoid  []avoidPair     `json:"avoid"`
-}
-
-type controlTargetsResponse struct {
-	Items []driver.ControlTarget `json:"items"`
-}
-
-type pinnedResponse struct {
-	Items    []driver.PinnedFile    `json:"items"`
-	Failures []driver.PinnedFailure `json:"failures"`
+	Source        driver.Location `json:"source"`
+	Size          int64           `json:"size"`
+	TargetChatIDs []int64         `json:"target_chat_ids"`
 }
 
 type storedResponse struct {
@@ -99,11 +73,7 @@ func (a *handler) healthz(w http.ResponseWriter, r *http.Request) error {
 }
 
 func (a *handler) putFile(w http.ResponseWriter, r *http.Request) error {
-	opts, err := parsePutOptions(r)
-	if err != nil {
-		return err
-	}
-	st, err := a.svc.Put(r.Context(), r.Body, r.ContentLength, opts)
+	st, err := a.svc.Put(r.Context(), r.Body, r.ContentLength)
 	if err != nil {
 		return err
 	}
@@ -116,61 +86,31 @@ func (a *handler) poolHealth(w http.ResponseWriter, r *http.Request) error {
 	return nil
 }
 
+type capacityResponse struct {
+	// RetryAfterMS is the wait until a send slot is free; 0 when one is free now.
+	RetryAfterMS int64 `json:"retry_after_ms"`
+}
+
+func (a *handler) capacity(w http.ResponseWriter, r *http.Request) error {
+	wait, err := a.admin.Capacity()
+	if err != nil {
+		return err
+	}
+	ms := int64((wait + time.Millisecond - 1) / time.Millisecond)
+	httpx.WriteJSON(w, http.StatusOK, capacityResponse{RetryAfterMS: ms})
+	return nil
+}
+
 func (a *handler) copyFile(w http.ResponseWriter, r *http.Request) error {
 	var req copyRequest
 	if err := httpx.DecodeJSON(w, r, &req, maxJSONBody); err != nil {
 		return err
 	}
-	avoid := make([]driver.Pair, len(req.Avoid))
-	for i, p := range req.Avoid {
-		avoid[i] = driver.Pair{BotID: p.BotID, ChatID: p.ChatID}
-	}
-	st, err := a.svc.Copy(r.Context(), service.CopyRequest{Source: req.Source, Size: req.Size, Pool: req.Pool, Avoid: avoid})
+	st, err := a.svc.Copy(r.Context(), service.CopyRequest{Source: req.Source, Size: req.Size, TargetChatIDs: req.TargetChatIDs})
 	if err != nil {
 		return err
 	}
 	httpx.WriteJSON(w, http.StatusCreated, storedResponse{Location: st.Location, Size: st.Size})
-	return nil
-}
-
-func (a *handler) controlTargets(w http.ResponseWriter, r *http.Request) error {
-	items := a.svc.ControlTargets()
-	if items == nil {
-		items = []driver.ControlTarget{}
-	}
-	httpx.WriteJSON(w, http.StatusOK, controlTargetsResponse{Items: items})
-	return nil
-}
-
-func (a *handler) putControlFile(w http.ResponseWriter, r *http.Request) error {
-	chatID, err := strconv.ParseInt(r.URL.Query().Get("chat_id"), 10, 64)
-	if err != nil {
-		var problems httpx.Problems
-		problems.Add("chat_id", "required, a control chat id")
-		return problems.Err()
-	}
-	st, err := a.svc.PutControl(r.Context(), chatID, r.Body, r.ContentLength)
-	if err != nil {
-		return err
-	}
-	httpx.WriteJSON(w, http.StatusCreated, storedResponse{Location: st.Location, Size: st.Size})
-	return nil
-}
-
-func (a *handler) exportRegistry(w http.ResponseWriter, r *http.Request) error {
-	httpx.WriteJSON(w, http.StatusOK, a.admin.ExportRegistry())
-	return nil
-}
-
-func (a *handler) importRegistry(w http.ResponseWriter, r *http.Request) error {
-	var doc registry.Document
-	if err := httpx.DecodeJSON(w, r, &doc, maxRegistryBody); err != nil {
-		return err
-	}
-	if err := a.admin.ImportRegistry(r.Context(), doc); err != nil {
-		return err
-	}
-	httpx.WriteNoContent(w)
 	return nil
 }
 
@@ -221,73 +161,6 @@ func (a *handler) deleteFile(w http.ResponseWriter, r *http.Request) error {
 	}
 	httpx.WriteNoContent(w)
 	return nil
-}
-
-func (a *handler) pin(w http.ResponseWriter, r *http.Request) error {
-	var req locationRequest
-	if err := httpx.DecodeJSON(w, r, &req, maxJSONBody); err != nil {
-		return err
-	}
-	if err := a.svc.Pin(r.Context(), req.Location); err != nil {
-		return err
-	}
-	httpx.WriteNoContent(w)
-	return nil
-}
-
-func (a *handler) unpin(w http.ResponseWriter, r *http.Request) error {
-	var req locationRequest
-	if err := httpx.DecodeJSON(w, r, &req, maxJSONBody); err != nil {
-		return err
-	}
-	if err := a.svc.Unpin(r.Context(), req.Location); err != nil {
-		return err
-	}
-	httpx.WriteNoContent(w)
-	return nil
-}
-
-func (a *handler) pinned(w http.ResponseWriter, r *http.Request) error {
-	items, failures := a.svc.Pinned(r.Context())
-	httpx.WriteJSON(w, http.StatusOK, pinnedResponse{Items: items, Failures: failures})
-	return nil
-}
-
-// parsePutOptions reads the purpose, pool and avoid query parameters of an upload.
-func parsePutOptions(r *http.Request) (driver.PutOptions, error) {
-	q := r.URL.Query()
-	var problems httpx.Problems
-	purpose := driver.Purpose(q.Get("purpose"))
-	switch purpose {
-	case driver.PurposeIngest, driver.PurposeReplicate:
-	default:
-		problems.Add("purpose", "must be ingest or replicate")
-	}
-	pool := q.Get("pool")
-	registry.ValidateRole(&problems, "pool", pool)
-	avoid, avoidProblems := parseAvoid(q["avoid"])
-	problems = append(problems, avoidProblems...)
-	if err := problems.Err(); err != nil {
-		return driver.PutOptions{}, err
-	}
-	return driver.PutOptions{Purpose: purpose, Pool: pool, Avoid: avoid}, nil
-}
-
-// parseAvoid reads the repeated avoid=<bot_id>:<chat_id> query parameter.
-func parseAvoid(values []string) ([]driver.Pair, httpx.Problems) {
-	var out []driver.Pair
-	var problems httpx.Problems
-	for _, v := range values {
-		bot, chat, ok := strings.Cut(v, ":")
-		b, errBot := strconv.ParseInt(bot, 10, 64)
-		c, errChat := strconv.ParseInt(chat, 10, 64)
-		if !ok || errBot != nil || errChat != nil {
-			problems.Add("avoid", "must be <bot_id>:<chat_id>")
-			continue
-		}
-		out = append(out, driver.Pair{BotID: b, ChatID: c})
-	}
-	return out, problems
 }
 
 // flushWriter flushes after every write so that the first bytes of a read reach the caller at once.

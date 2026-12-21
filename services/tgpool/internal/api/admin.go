@@ -30,10 +30,9 @@ func (a *handler) registerAdmin(mux *http.ServeMux) {
 	route("GET "+adminPrefix+"/chats/{id}", a.getChat)
 	route("PATCH "+adminPrefix+"/chats/{id}", a.patchChat)
 	route("DELETE "+adminPrefix+"/chats/{id}", a.deleteChat)
-	route("PUT "+adminPrefix+"/links/{bot_id}/{chat_id}", a.putLink)
-	route("DELETE "+adminPrefix+"/links/{bot_id}/{chat_id}", a.deleteLink)
-	route("POST "+adminPrefix+"/probe", a.probe)
-	route("GET "+adminPrefix+"/plan", a.plan)
+	route("PUT "+adminPrefix+"/chats/{id}/bots", a.setChatBots)
+	route("PUT "+adminPrefix+"/chats/{id}/sources", a.setChatSources)
+	route("POST "+adminPrefix+"/chats/{id}/bots/{bot_id}/check", a.checkChatBot)
 }
 
 // requireMaster refuses a request whose trusted identity header is not "master".
@@ -67,7 +66,11 @@ func (a *handler) overview(w http.ResponseWriter, r *http.Request) error {
 		p.Add("include_deleted", "must be true or false")
 		return p.Err()
 	}
-	httpx.WriteJSON(w, http.StatusOK, a.admin.Overview(includeDeleted))
+	out, err := a.admin.Overview(r.Context(), includeDeleted)
+	if err != nil {
+		return err
+	}
+	httpx.WriteJSON(w, http.StatusOK, out)
 	return nil
 }
 
@@ -181,61 +184,53 @@ func (a *handler) deleteChat(w http.ResponseWriter, r *http.Request) error {
 	return nil
 }
 
-func (a *handler) putLink(w http.ResponseWriter, r *http.Request) error {
-	botID, err := pathID(r, "bot_id")
+func (a *handler) setChatBots(w http.ResponseWriter, r *http.Request) error {
+	id, err := pathID(r, "id")
 	if err != nil {
 		return err
 	}
-	chatID, err := pathID(r, "chat_id")
-	if err != nil {
-		return err
-	}
-	var in service.PutLinkInput
+	var in service.SetChatBotsInput
 	if err := httpx.DecodeJSON(w, r, &in, maxJSONBody); err != nil {
 		return err
 	}
-	link, err := a.admin.PutLink(r.Context(), botID, chatID, in)
+	out, err := a.admin.SetChatBots(r.Context(), id, in)
 	if err != nil {
 		return err
 	}
-	httpx.WriteJSON(w, http.StatusOK, link)
+	httpx.WriteJSON(w, http.StatusOK, out)
 	return nil
 }
 
-func (a *handler) deleteLink(w http.ResponseWriter, r *http.Request) error {
+func (a *handler) setChatSources(w http.ResponseWriter, r *http.Request) error {
+	id, err := pathID(r, "id")
+	if err != nil {
+		return err
+	}
+	var in service.SetChatSourcesInput
+	if err := httpx.DecodeJSON(w, r, &in, maxJSONBody); err != nil {
+		return err
+	}
+	out, err := a.admin.SetChatSources(r.Context(), id, in)
+	if err != nil {
+		return err
+	}
+	httpx.WriteJSON(w, http.StatusOK, out)
+	return nil
+}
+
+func (a *handler) checkChatBot(w http.ResponseWriter, r *http.Request) error {
+	chatID, err := pathID(r, "id")
+	if err != nil {
+		return err
+	}
 	botID, err := pathID(r, "bot_id")
 	if err != nil {
 		return err
 	}
-	chatID, err := pathID(r, "chat_id")
+	out, err := a.admin.CheckChatBot(r.Context(), chatID, botID)
 	if err != nil {
 		return err
 	}
-	if err := a.admin.DeleteLink(r.Context(), botID, chatID); err != nil {
-		return err
-	}
-	httpx.WriteNoContent(w)
-	return nil
-}
-
-func (a *handler) plan(w http.ResponseWriter, r *http.Request) error {
-	q := r.URL.Query()
-	avoid, problems := parseAvoid(q["avoid"])
-	if err := problems.Err(); err != nil {
-		return err
-	}
-	target, err := a.admin.Plan(q.Get("purpose"), q.Get("pool"), avoid)
-	if err != nil {
-		return err
-	}
-	httpx.WriteJSON(w, http.StatusOK, target)
-	return nil
-}
-
-func (a *handler) probe(w http.ResponseWriter, r *http.Request) error {
-	if err := a.admin.Probe(r.Context()); err != nil {
-		return err
-	}
-	httpx.WriteNoContent(w)
+	httpx.WriteJSON(w, http.StatusOK, out)
 	return nil
 }

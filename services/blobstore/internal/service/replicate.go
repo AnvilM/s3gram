@@ -3,17 +3,18 @@ package service
 import (
 	"context"
 	"errors"
-	"fmt"
 	"log/slog"
+	"slices"
 	"sync"
 	"time"
 
 	"project/blobstore/internal/clients/tgpool"
+	"project/blobstore/internal/platform/wake"
 	"project/blobstore/internal/repo"
 )
 
 const (
-	// repairRetryDelay is the wait before a group whose repair failed, or found no target, is tried again.
+	// repairRetryDelay is the wait before a group whose repair failed for a passing reason is tried again.
 	repairRetryDelay = 5 * time.Minute
 	// repairLease is how long a claimed group stays away from other workers; a repair that dies within it is taken again after it.
 	repairLease = 10 * time.Minute
@@ -21,57 +22,31 @@ const (
 	bookkeepingTimeout = 30 * time.Second
 )
 
-// Replicator brings every file group that is due to one counted copy per copy slot. It is the only code that
-// adds a copy after the first: new writes, the loss of a bot or chat, scrub findings and new chats all end here.
-// It handles ciphertext only; it has no key.
+// Replicator forwards the files of every due group into the chats that require a counted copy: one storage chat,
+// and every forward chat whose sources the group belongs to. It is the only code that adds a copy after the first:
+// new writes, the loss of a bot or chat, read findings and new chats all end here. No bytes pass through it.
 type Replicator struct {
 	repo        *repo.Repo
 	tg          *tgpool.Client
 	health      *PoolHealth
-	pools       []string
-	interval    time.Duration
+	wake        *wake.Signal
 	concurrency int
-	bytesPerSec int64
 	log         *slog.Logger
 }
 
-// NewReplicator creates a Replicator for the copy slots named by pools. It polls every interval, repairs up to
-// concurrency groups at the same time and resends at most bytesPerSecond bytes per second in each resend.
-func NewReplicator(r *repo.Repo, tg *tgpool.Client, health *PoolHealth, pools []string, interval time.Duration, concurrency int, bytesPerSecond int64, log *slog.Logger) *Replicator {
-	return &Replicator{repo: r, tg: tg, health: health, pools: pools, interval: interval, concurrency: concurrency, bytesPerSec: bytesPerSecond, log: log}
+// NewReplicator creates a Replicator that repairs up to concurrency groups at the same time.
+func NewReplicator(r *repo.Repo, tg *tgpool.Client, health *PoolHealth, signal *wake.Signal, concurrency int, log *slog.Logger) *Replicator {
+	return &Replicator{repo: r, tg: tg, health: health, wake: signal, concurrency: concurrency, log: log}
 }
 
-// Run repairs due groups until ctx ends. At the start every group that has fewer ok files than copy slots is made due,
-// which covers a pool that was added to the copy slots.
-func (r *Replicator) Run(ctx context.Context) {
-	if n, err := r.repo.ScheduleUnderReplicated(ctx, len(r.pools)); err != nil {
-		r.log.WarnContext(ctx, "schedule of under-replicated groups failed", "err", err)
-	} else if n > 0 {
-		r.log.InfoContext(ctx, "under-replicated groups scheduled", "groups", n)
-	}
-	for ctx.Err() == nil {
-		if r.round(ctx) >= r.concurrency {
-			// A full batch: more groups may be waiting.
-			continue
-		}
-		t := time.NewTimer(r.interval)
-		select {
-		case <-ctx.Done():
-			t.Stop()
-			return
-		case <-t.C:
-		}
-	}
-}
+// Run repairs due groups until ctx ends: when a group becomes due and at the earliest scheduled time.
+func (r *Replicator) Run(ctx context.Context) { r.wake.Run(ctx, r.round) }
 
-// round claims up to concurrency due groups and repairs them at the same time. It returns the number of groups it claimed.
-func (r *Replicator) round(ctx context.Context) int {
+// round claims up to concurrency due groups and repairs them at the same time.
+func (r *Replicator) round(ctx context.Context) (time.Duration, error) {
 	claimed, err := r.repo.ClaimRepair(ctx, r.concurrency, repairLease)
 	if err != nil {
-		if ctx.Err() == nil {
-			r.log.ErrorContext(ctx, "claim of groups for repair failed", "err", err)
-		}
-		return 0
+		return 0, err
 	}
 	var wg sync.WaitGroup
 	for _, c := range claimed {
@@ -82,257 +57,253 @@ func (r *Replicator) round(ctx context.Context) int {
 		}()
 	}
 	wg.Wait()
-	return len(claimed)
+	if len(claimed) >= r.concurrency {
+		// A full batch: more groups may be waiting.
+		return 0, nil
+	}
+	wait, ok, err := r.repo.NextRepair(ctx)
+	switch {
+	case err != nil:
+		return 0, err
+	case !ok:
+		return wake.Idle, nil
+	case len(claimed) == 0:
+		// A due group that could not be claimed is locked; it is not run for at once.
+		return max(wait, time.Second), nil
+	}
+	return wait, nil
 }
 
-// repairGroup repairs one claimed group and ends its claim: the group is no longer due when every slot holds a
-// counted copy, and due again after repairRetryDelay otherwise. A repair that is cut short by the end of the
-// process leaves the claim to expire.
+// repairGroup repairs one claimed group and ends its claim. A group that misses nothing, or that nothing can be
+// done for until the pool changes, is no longer due; the latter is parked until the next read of the pool health.
+// When the pool health was read during the repair, such a group is due at once instead, because the repair judged
+// by the older answer. A passing failure makes the group due again after a delay, and a send limit after its wait.
+// The replicator never waits for a limit. A repair that is cut short by the end of the process leaves the claim to
+// expire.
 func (r *Replicator) repairGroup(ctx context.Context, c repo.ClaimedGroup) {
-	done := r.repair(ctx, c.Group)
+	since := r.health.Generation()
+	retry := r.repair(ctx, c.Group)
 	if ctx.Err() != nil {
 		return
 	}
-	var due *time.Time
-	if !done {
-		at := time.Now().Add(repairRetryDelay)
-		due = &at
-	}
 	bg, cancel := context.WithTimeout(context.WithoutCancel(ctx), bookkeepingTimeout)
 	defer cancel()
-	if err := r.repo.FinishRepair(bg, c, due); err != nil {
-		r.log.ErrorContext(ctx, "end of repair not recorded", "group_id", c.ID, "err", err)
+	r.health.Settle(since, func(changed bool) {
+		var due *time.Time
+		if retry > 0 || changed {
+			at := time.Now().Add(retry)
+			due = &at
+		}
+		if err := r.repo.FinishRepair(bg, c, due); err != nil {
+			r.log.ErrorContext(ctx, "end of repair not recorded", "group_id", c.ID, "err", err)
+		}
+	})
+}
+
+// groupRepair is the progress of the repair of one group.
+type groupRepair struct {
+	group repo.Group
+	// files are the stored files of the group, with the findings and the copies of this repair.
+	files []repo.StoredFile
+	// limited is the shortest wait of a send limit that stopped a copy.
+	limited time.Duration
+	// failed reports a passing failure, after which the group is tried again.
+	failed bool
+	// lost reports that no file of the group can be a source.
+	lost bool
+	// gone reports that no chunk refers to the group any more.
+	gone bool
+}
+
+// repair forwards the group into the chats that miss a counted file of it. It returns the wait before the group is
+// tried again: the shortest wait of a send limit that stopped a copy, or repairRetryDelay after a passing failure.
+// It returns 0 when the group is not to be tried on a timer: it misses nothing, or what it misses has no usable
+// source or target, which only a change of the pool can cure.
+func (r *Replicator) repair(ctx context.Context, g repo.Group) time.Duration {
+	// INV BLB-18: without the topology nothing is judged complete and no bad file is deleted.
+	top, ok := r.health.Topology()
+	if !ok {
+		return repairRetryDelay
 	}
-}
-
-// source is a file that a copy can be made from.
-type source struct {
-	file repo.StoredFile
-	// readable is false for an adoptable file: its chat can be forwarded from, but its bot cannot read it.
-	readable bool
-}
-
-// sourceError marks a failure of the source of a resend, as opposed to a failure of the target.
-type sourceError struct{ err error }
-
-func (e *sourceError) Error() string { return "source: " + e.err.Error() }
-func (e *sourceError) Unwrap() error { return e.err }
-
-// repair makes one counted copy per slot of the group. It reports whether every slot holds one afterwards.
-func (r *Replicator) repair(ctx context.Context, g repo.Group) bool {
+	used, err := r.repo.GroupHasChunks(ctx, g.ID)
+	if err != nil {
+		r.logError(ctx, "read the chunks of a group failed", g.ID, err)
+		return repairRetryDelay
+	}
+	if !used {
+		// Nothing refers to the group any more; the purge removes it.
+		return 0
+	}
 	files, err := r.repo.GroupFiles(ctx, g.ID)
 	if err != nil {
 		r.logError(ctx, "read the files of a group failed", g.ID, err)
-		return false
+		return repairRetryDelay
 	}
-	chunks, err := r.repo.GroupChunks(ctx, g.ID)
-	if err != nil {
-		r.logError(ctx, "read the chunks of a group failed", g.ID, err)
-		return false
+	gr := &groupRepair{group: g, files: files}
+
+	// Restore comes first, so that the forward chats see the storage chat that the group then belongs to.
+	if len(top.storage) > 0 && !r.hasCounted(gr.files, top.storage...) {
+		r.copyInto(ctx, gr, top.storage, nil)
 	}
-	if len(chunks) == 0 {
-		// Nothing refers to the group any more; the purge removes it.
+	for _, f := range top.forwards() {
+		if belongs(gr.files, f.sourceIDs) && !r.hasCounted(gr.files, f.id) {
+			r.copyInto(ctx, gr, []int64{f.id}, f.sourceIDs)
+		}
+	}
+
+	switch {
+	case ctx.Err() != nil:
+		return repairRetryDelay
+	case gr.gone:
+		return 0
+	case gr.limited > 0:
+		return gr.limited
+	case gr.failed:
+		return repairRetryDelay
+	case r.misses(top, gr.files):
+		return 0
+	}
+	if r.removeBad(ctx, g.ID, gr.files) {
+		return 0
+	}
+	return repairRetryDelay
+}
+
+// hasCounted reports whether one of the chats holds a counted file of the group.
+func (r *Replicator) hasCounted(files []repo.StoredFile, chats ...int64) bool {
+	// INV BLB-14: only an ok file that counts is a copy.
+	return slices.ContainsFunc(files, func(f repo.StoredFile) bool {
+		return f.State == repo.FileOK && r.health.Counts(f.Location) && slices.Contains(chats, f.Location.ChatID)
+	})
+}
+
+// belongs reports whether the group has a stored file, in any state, in one of the chats.
+func belongs(files []repo.StoredFile, chats []int64) bool {
+	return slices.ContainsFunc(files, func(f repo.StoredFile) bool { return slices.Contains(chats, f.Location.ChatID) })
+}
+
+// misses reports whether the group misses a requirement of the topology.
+func (r *Replicator) misses(top topology, files []repo.StoredFile) bool {
+	if len(top.storage) > 0 && !r.hasCounted(files, top.storage...) {
 		return true
 	}
-
-	var counted, bad []repo.StoredFile
-	for _, f := range files {
-		switch {
-		case f.State != repo.FileOK:
-			bad = append(bad, f)
-		case r.health.Counts(f.Location):
-			counted = append(counted, f)
-		}
-	}
-	missing := r.missingSlots(counted)
-	if len(missing) == 0 {
-		return r.removeBad(ctx, g.ID, counted, bad)
-	}
-
-	sources := r.sources(files)
-	if len(sources) == 0 {
-		r.log.ErrorContext(ctx, "data loss: no readable or adoptable file in the group", "group_id", g.ID, "chunks", len(chunks))
-		return false
-	}
-	avoid := make([]tgpool.Pair, len(counted))
-	for i, f := range counted {
-		avoid[i] = tgpool.Pair{BotID: f.Location.BotID, ChatID: f.Location.ChatID}
-	}
-	complete := true
-	for _, slot := range missing {
-		pool := r.pools[slot]
-		loc, err := r.makeCopy(ctx, g, chunks, sources, pool, avoid)
-		if err != nil {
-			if ctx.Err() != nil {
-				return false
-			}
-			r.log.WarnContext(ctx, "copy of a group failed", "group_id", g.ID, "pool", pool, "err", err)
-			complete = false
-			continue
-		}
-		ok, err := r.repo.AddReplica(ctx, g.ID, pool, fromTG(loc))
-		if err != nil || !ok {
-			r.dropFile(ctx, loc)
-			if err == nil {
-				// The purge removed the group meanwhile.
-				return true
-			}
-			r.logError(ctx, "record of a copy failed", g.ID, err)
-			complete = false
-			continue
-		}
-		avoid = append(avoid, tgpool.Pair{BotID: loc.BotID, ChatID: loc.ChatID})
-		counted = append(counted, repo.StoredFile{State: repo.FileOK, Pool: pool, Location: fromTG(loc)})
-	}
-	if !complete {
-		return false
-	}
-	return r.removeBad(ctx, g.ID, counted, bad)
+	return slices.ContainsFunc(top.forwards(), func(f forwardChat) bool {
+		return belongs(files, f.sourceIDs) && !r.hasCounted(files, f.id)
+	})
 }
 
-// missingSlots returns the copy slots that no counted file fills. A slot is filled by an unused counted file whose
-// recorded pool is the pool of the slot; counted files beyond the slots fill nothing and are kept.
-func (r *Replicator) missingSlots(counted []repo.StoredFile) []int {
-	// INV BLB-14: only a counted file fills a slot, and one file fills one slot.
-	used := make([]bool, len(counted))
-	var missing []int
-slots:
-	for i, pool := range r.pools {
-		for j, f := range counted {
-			if !used[j] && f.Pool == pool {
-				used[j] = true
-				continue slots
-			}
-		}
-		missing = append(missing, i)
-	}
-	return missing
-}
-
-// sources lists the ok files a copy can be made from, best first: readable counted files, then readable files
-// that are being drained, then adoptable files, which can only be forwarded.
-func (r *Replicator) sources(files []repo.StoredFile) []source {
-	var counted, draining, adoptable []source
+// sources lists the ok files a copy can be forwarded from, best first: counted files in a source of the target,
+// other counted files, readable files that are being drained, then adoptable files.
+func (r *Replicator) sources(files []repo.StoredFile, targetSources []int64) []repo.StoredFile {
+	var near, counted, draining, adoptable []repo.StoredFile
 	for _, f := range files {
 		if f.State != repo.FileOK {
 			continue
 		}
 		switch {
+		case r.health.Counts(f.Location) && slices.Contains(targetSources, f.Location.ChatID):
+			near = append(near, f)
 		case r.health.Counts(f.Location):
-			counted = append(counted, source{file: f, readable: true})
+			counted = append(counted, f)
 		case r.health.Readable(f.Location):
-			draining = append(draining, source{file: f, readable: true})
+			draining = append(draining, f)
 		case r.health.Adoptable(f.Location):
-			adoptable = append(adoptable, source{file: f})
+			adoptable = append(adoptable, f)
 		}
 	}
-	return append(append(counted, draining...), adoptable...)
+	return slices.Concat(near, counted, draining, adoptable)
 }
 
-// makeCopy makes one new file of the group in the pool: by forwarding when tgpool can, by resending the bytes otherwise.
-func (r *Replicator) makeCopy(ctx context.Context, g repo.Group, chunks []repo.GroupChunk, sources []source, pool string, avoid []tgpool.Pair) (tgpool.Location, error) {
-	if loc, ok := r.forward(ctx, g, sources, pool, avoid); ok {
-		return loc, nil
+// copyInto forwards the group into one of the target chats, whose sources are targetSources, and records the
+// outcome in gr. Each source chat is asked once.
+func (r *Replicator) copyInto(ctx context.Context, gr *groupRepair, targets, targetSources []int64) {
+	if gr.lost || gr.gone || ctx.Err() != nil {
+		return
 	}
-	return r.resend(ctx, g, chunks, sources, pool, avoid)
-}
-
-// forward asks tgpool to forward one source into the pool. Each source chat is asked once. A forward that
-// cannot be done, or whose result is not the file, is not an error: the caller resends.
-func (r *Replicator) forward(ctx context.Context, g repo.Group, sources []source, pool string, avoid []tgpool.Pair) (tgpool.Location, bool) {
+	g := gr.group
+	sources := r.sources(gr.files, targetSources)
+	if len(sources) == 0 {
+		r.log.ErrorContext(ctx, "data loss: no readable or adoptable file in the group", "group_id", g.ID)
+		gr.lost = true
+		return
+	}
 	tried := make(map[int64]bool)
-	for _, s := range sources {
-		chat := s.file.Location.ChatID
+	for _, src := range sources {
+		chat := src.Location.ChatID
 		if tried[chat] {
 			continue
 		}
 		tried[chat] = true
-		stored, err := r.tg.Copy(ctx, tgpool.CopyRequest{Source: toTG(s.file.Location), Size: g.Size, Pool: pool, Avoid: avoid})
+		// INV BLB-9: a copy is made by forwarding only; tgpool checks its file unique id, the size is checked here.
+		stored, err := r.tg.Copy(ctx, tgpool.CopyRequest{Source: toTG(src.Location), Size: g.Size, TargetChatIDs: targets})
+		var limit *tgpool.LimitError
 		switch {
 		case err == nil:
-			if stored.Size != g.Size {
-				r.dropFile(ctx, stored.Location)
-				r.log.WarnContext(ctx, "forwarded copy has another size than the group", "group_id", g.ID, "size", stored.Size, "want", g.Size)
-				return tgpool.Location{}, false
-			}
-			return stored.Location, true
-		case errors.Is(err, tgpool.ErrCopyUnsupported), errors.Is(err, tgpool.ErrNotFound):
+			r.record(ctx, gr, stored)
+		case ctx.Err() != nil:
+		case errors.Is(err, tgpool.ErrCannotForward):
 			continue
-		default:
-			if ctx.Err() == nil {
-				r.log.WarnContext(ctx, "forward of a group failed", "group_id", g.ID, "pool", pool, "err", err)
-			}
-			return tgpool.Location{}, false
-		}
-	}
-	return tgpool.Location{}, false
-}
-
-// resend streams a readable source to the pool, trying the next source when one is faulty. A failure that
-// belongs to the target ends the attempt, because another source would meet the same failure.
-func (r *Replicator) resend(ctx context.Context, g repo.Group, chunks []repo.GroupChunk, sources []source, pool string, avoid []tgpool.Pair) (tgpool.Location, error) {
-	last := errors.New("no readable source")
-	for _, s := range sources {
-		if !s.readable {
-			continue
-		}
-		loc, err := r.resendFrom(ctx, g, chunks, s.file, pool, avoid)
-		if err == nil {
-			return loc, nil
-		}
-		var se *sourceError
-		if !errors.As(err, &se) || ctx.Err() != nil {
-			return tgpool.Location{}, err
-		}
-		last = err
-	}
-	return tgpool.Location{}, last
-}
-
-// resendFrom uploads the bytes of one source file to the pool. A source that fails verification is marked bad.
-func (r *Replicator) resendFrom(ctx context.Context, g repo.Group, chunks []repo.GroupChunk, src repo.StoredFile, pool string, avoid []tgpool.Pair) (tgpool.Location, error) {
-	vs, err := openVerified(ctx, r.tg, src.Location, g.Size, chunks, r.bytesPerSec)
-	if err != nil {
-		if isFileFault(err) {
+		case errors.Is(err, tgpool.ErrNotFound):
 			r.markBad(ctx, g.ID, src, err)
+			for i := range gr.files {
+				if gr.files[i].ID == src.ID {
+					gr.files[i].State = repo.FileBad
+				}
+			}
+			// The finding changes what the group misses, so the group is judged again later.
+			gr.failed = true
+			continue
+		case errors.As(err, &limit):
+			if gr.limited == 0 || limit.RetryAfter < gr.limited {
+				gr.limited = limit.RetryAfter
+			}
+		case errors.Is(err, tgpool.ErrNoTarget):
+			r.log.WarnContext(ctx, "no target for a copy until the pool changes", "group_id", g.ID, "target_chat_ids", targets)
+		default:
+			r.log.WarnContext(ctx, "forward of a group failed", "group_id", g.ID, "target_chat_ids", targets, "err", err)
+			gr.failed = true
 		}
-		return tgpool.Location{}, &sourceError{err: err}
+		return
 	}
-	defer vs.Close()
-	// INV BLB-9: a resent copy is verified while it is sent; a copy that does not match its source is deleted.
-	stored, err := r.tg.Put(ctx, vs, tgpool.PutOptions{Purpose: tgpool.PurposeReplicate, Pool: pool, Avoid: avoid})
-	if err != nil {
-		if vs.readErr != nil {
-			return tgpool.Location{}, &sourceError{err: vs.readErr}
-		}
-		return tgpool.Location{}, err
-	}
-	if fault := vs.result(); fault != nil {
-		r.dropFile(ctx, stored.Location)
-		r.markBad(ctx, g.ID, src, fault)
-		return tgpool.Location{}, &sourceError{err: fault}
-	}
-	if stored.Size != g.Size {
-		r.dropFile(ctx, stored.Location)
-		return tgpool.Location{}, fmt.Errorf("tgpool stored %d bytes, sent %d", stored.Size, g.Size)
-	}
-	return stored.Location, nil
+	r.log.WarnContext(ctx, "no source can be forwarded until the pool changes", "group_id", g.ID, "target_chat_ids", targets)
 }
 
-// removeBad deletes the bad files of a group whose slots are all filled, through tgpool and then their rows.
-// It reports true: the group needs no further repair.
-func (r *Replicator) removeBad(ctx context.Context, groupID int64, counted, bad []repo.StoredFile) bool {
-	keep := make(map[int64]bool, len(counted))
-	for _, f := range counted {
-		keep[f.ID] = true
+// record adds a forwarded file to the group, or drops it when it cannot be a copy.
+func (r *Replicator) record(ctx context.Context, gr *groupRepair, stored tgpool.Stored) {
+	g := gr.group
+	if stored.Size != g.Size {
+		r.dropFile(ctx, stored.Location, g.Size)
+		r.log.WarnContext(ctx, "forwarded copy has another size than the group", "group_id", g.ID, "size", stored.Size, "want", g.Size)
+		gr.failed = true
+		return
 	}
-	for _, f := range bad {
-		// INV BLB-14: repair never deletes a counted file.
-		if keep[f.ID] {
+	ok, err := r.repo.AddReplica(ctx, g.ID, fromTG(stored.Location))
+	if err != nil || !ok {
+		r.dropFile(ctx, stored.Location, g.Size)
+		if err != nil {
+			r.logError(ctx, "record of a copy failed", g.ID, err)
+			gr.failed = true
+		} else {
+			// The purge removed the group meanwhile.
+			gr.gone = true
+		}
+		return
+	}
+	gr.files = append(gr.files, repo.StoredFile{State: repo.FileOK, Location: fromTG(stored.Location)})
+}
+
+// removeBad deletes the bad files of a group that misses nothing, through tgpool and then their rows. It reports
+// true when every bad file is gone. A file whose deletion tgpool did not accept keeps its row.
+func (r *Replicator) removeBad(ctx context.Context, groupID int64, files []repo.StoredFile) bool {
+	for _, f := range files {
+		// INV BLB-14: repair never deletes a counted file; an ok file is never deleted here.
+		if f.State == repo.FileOK {
 			continue
 		}
-		if err := r.tg.Delete(ctx, toTG(f.Location)); err != nil && !errors.Is(err, tgpool.ErrNotFound) {
-			r.log.WarnContext(ctx, "delete bad stored file failed", "group_id", groupID, "file_id", f.ID, "err", err)
+		// INV BLB-17: stored file rows are removed only after tgpool accepted the deletion.
+		if err := r.tg.Delete(ctx, toTG(f.Location)); err != nil {
+			r.logError(ctx, "delete bad stored file failed", groupID, err)
+			return false
 		}
 		if err := r.repo.DeleteStoredFile(ctx, f.ID); err != nil {
 			r.logError(ctx, "remove the row of a bad stored file failed", groupID, err)
@@ -342,7 +313,7 @@ func (r *Replicator) removeBad(ctx context.Context, groupID int64, counted, bad 
 	return true
 }
 
-// markBad records that a source file is missing or fails verification.
+// markBad records that the message of a source file is gone.
 func (r *Replicator) markBad(ctx context.Context, groupID int64, f repo.StoredFile, cause error) {
 	r.log.ErrorContext(ctx, "stored file is bad", "group_id", groupID, "file_id", f.ID, "err", cause)
 	if err := r.repo.MarkFileBad(context.WithoutCancel(ctx), f.ID); err != nil {
@@ -351,10 +322,8 @@ func (r *Replicator) markBad(ctx context.Context, groupID int64, f repo.StoredFi
 }
 
 // dropFile deletes a file that no row refers to.
-func (r *Replicator) dropFile(ctx context.Context, loc tgpool.Location) {
-	if err := r.tg.Delete(context.WithoutCancel(ctx), loc); err != nil {
-		r.log.WarnContext(ctx, "delete unreferenced stored file failed", "err", err)
-	}
+func (r *Replicator) dropFile(ctx context.Context, loc tgpool.Location, size int64) {
+	dropFile(ctx, r.tg, r.repo, r.log, loc, size)
 }
 
 func (r *Replicator) logError(ctx context.Context, msg string, groupID int64, err error) {

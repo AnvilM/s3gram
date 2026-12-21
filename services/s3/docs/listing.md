@@ -3,6 +3,9 @@ covers: [services/s3/internal/service/listing.go, services/s3/internal/api/list.
 ---
 # Listing
 
+## Lost objects
+- A lost object is left out by the key query itself, so it takes no place in a page and yields no common prefix (OBJ-16).
+
 ## Ordering
 - Keys are stored as bytes and listed in byte order, which is the order S3 defines for UTF-8 keys.
 - A prefix selects the key range from the prefix up to its successor.
@@ -26,3 +29,7 @@ covers: [services/s3/internal/service/listing.go, services/s3/internal/api/list.
 - The continuation token is opaque to clients: the base64 of the last emitted key or common prefix.
 - The continuation token wins over `start-after` when both are sent.
 - A token that is not valid base64 is `InvalidArgument`.
+
+## Lost objects
+- An object with a lost blob is filtered out by the key query, so it neither appears nor forms a common prefix.
+- An object with an unavailable blob is listed like any other.

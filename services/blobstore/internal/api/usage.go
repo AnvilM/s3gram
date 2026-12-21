@@ -17,13 +17,14 @@ func requireMaster(r *http.Request) error {
 	return httpx.Forbidden("forbidden")
 }
 
-// usageFile counts the ok stored files of one bot, chat and copy pool.
+// usageFile counts the ok stored files of one bot and chat.
 type usageFile struct {
-	BotID  int64  `json:"bot_id"`
-	ChatID int64  `json:"chat_id"`
-	Pool   string `json:"pool"`
-	Files  int64  `json:"files"`
-	Bytes  int64  `json:"bytes"`
+	BotID  int64 `json:"bot_id"`
+	ChatID int64 `json:"chat_id"`
+	Files  int64 `json:"files"`
+	Bytes  int64 `json:"bytes"`
+	// PendingGroups is the number of groups of these files that miss a required copy.
+	PendingGroups int64 `json:"pending_groups"`
 }
 
 // usageResponse is the answer of GET /admin/v1/storage/usage. Bytes are the sizes of the file groups of the
@@ -44,7 +45,7 @@ func (a *handler) usage(w http.ResponseWriter, r *http.Request) error {
 	}
 	out := usageResponse{Files: make([]usageFile, 0, len(u.Files)), BadFiles: u.BadFiles, GroupsPendingRepair: u.GroupsPendingRepair}
 	for _, f := range u.Files {
-		out.Files = append(out.Files, usageFile{BotID: f.BotID, ChatID: f.ChatID, Pool: f.Pool, Files: f.Files, Bytes: f.Bytes})
+		out.Files = append(out.Files, usageFile{BotID: f.BotID, ChatID: f.ChatID, Files: f.Files, Bytes: f.Bytes, PendingGroups: f.PendingGroups})
 	}
 	httpx.WriteJSON(w, http.StatusOK, out)
 	return nil

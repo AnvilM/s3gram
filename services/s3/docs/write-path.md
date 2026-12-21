@@ -5,11 +5,18 @@ covers: [services/s3/internal/service/**, services/s3/internal/repo/**, services
 
 ## Put
 - The key and the bucket are validated first; a declared size above `S3_MAX_OBJECT_BYTES` is refused before anything is sent.
+- For a body that is not declared empty, `s3` asks `blobstore` for capacity before it reads the body; see [admission](#admission).
 - `s3` generates the blob id and commits an upload intent for it before the first byte goes to `blobstore`.
 - The body is streamed to `blobstore` under that id; the size cap is enforced while the stream flows.
 - `blobstore` answers with the size, MD5 and SHA-256 of the plaintext; the declared digests are checked then ([aws-chunked](aws-chunked.md#declared-digests)).
 - One transaction then commits the object; see below.
 - An empty body creates an object with an empty manifest and no blob, so it has no intent either.
+
+## Admission
+- A wait above `S3_ADMISSION_MAX_WAIT` is `SlowDown`; a missing target is `ServiceUnavailable`; both carry `Retry-After`.
+- A rejected upload writes no intent.
+- An accepted body is not consumed while `blobstore` waits for a send limit, so the client is slowed down instead of failed (BD-0015).
+- Only an exhausted limit wait of `blobstore` answers `SlowDown` after admission.
 
 ## Commit transaction
 - The bucket row is locked `FOR SHARE`, so a concurrent `DeleteBucket` waits or fails the put.
@@ -40,17 +47,27 @@ covers: [services/s3/internal/service/**, services/s3/internal/repo/**, services
 
 ## Outbox
 - Right after the commit the rows it wrote are tried once in a detached goroutine with `S3_UPSTREAM_TIMEOUT`.
-- The outbox worker runs every `S3_OUTBOX_INTERVAL`, takes up to `S3_OUTBOX_BATCH` due rows and calls `blobstore` to delete each blob.
+- The outbox worker runs when rows are written and at the earliest next attempt, takes up to `S3_OUTBOX_BATCH` due rows and calls `blobstore` to delete each blob.
+- A commit that writes rows is followed by a signal to the worker, see [wake-up signals](../../../docs/shared.md#wake-up-signals).
 - A delivered row is removed; a failed row is postponed with a backoff that doubles from 5 s up to 1 h.
 - Deleting a blob that `blobstore` does not know succeeds, so a repeated delivery is harmless.
 
 ## Intent cleaner
-- Every `S3_INTENT_SWEEP_INTERVAL` the cleaner takes the intents older than `S3_INTENT_TTL`.
+- The cleaner sleeps until the oldest intent is older than `S3_INTENT_TTL`, and one TTL when there is none; no signal is needed, since a new intent always expires later.
+- It takes the stale intents in batches.
 - For each it asks `blobstore` to delete the blob and removes the intent only after that succeeded.
 - An intent that is older than the TTL belongs to a put that did not commit: the commit transaction removes every intent it belongs to.
 - A put that fails a digest check, a put cut short and a put that crashed all end this way.
 
 ## Workers
 - The outbox worker, the intent cleaner and the multipart expirer start with the process and stop when it is told to stop.
+- Only the outbox worker is signalled; the cleaner and the expirer sleep until their next row expires.
 - An error ends a round, never the loop.
+- A round of the cleaner or the expirer that fails or leaves expired rows behind is run again with a backoff that doubles from 5 s up to 1 h.
 - On shutdown the HTTP server stops first, then the workers are awaited before the database pool closes.
+
+## Blob states
+- `s3` records the availability that `blobstore` publishes, with its revision; a blob without a record is `ok`.
+- A state is applied only to a blob that has a reference or an upload intent, and only with a higher revision.
+- The record goes with the last reference of the blob, or with its stale intent.
+- Reconciliation runs when the consumer of `blob.events` starts a session: every page of the blob states route is applied, then each record that is not `ok`, is not listed and has a revision up to the watermark becomes `ok` at that revision.

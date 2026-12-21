@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"time"
 )
 
 // Location identifies one stored file. Callers keep it and hand it back to read
@@ -27,54 +28,46 @@ type Pair struct {
 	ChatID int64
 }
 
-// ControlTarget is a pair that holds recovery snapshots: a control chat and the bot that acts in it.
-type ControlTarget struct {
-	// ChatID is the control chat.
-	ChatID int64 `json:"chat_id"`
-	// BotID is the bot that stores, pins and reads documents in the chat.
-	BotID int64 `json:"bot_id"`
+// PutOptions tell Put how to upload a file.
+type PutOptions struct {
+	// Reserved, when set, is the pair that Reserve gave for this upload; the first attempt goes through it.
+	Reserved *Pair
 }
 
-// PinnedFile is the document pinned in one control target.
-type PinnedFile struct {
-	// ChatID is the control chat.
-	ChatID int64 `json:"chat_id"`
-	// BotID is the bot that reads the chat; the file id of the location belongs to it.
-	BotID int64 `json:"bot_id"`
-	// Location is where the pinned document is stored.
-	Location Location `json:"location"`
-	// Size is the size of the pinned document in bytes.
-	Size int64 `json:"size"`
+// LimitError reports that a send limit stands in the way; nothing was sent.
+type LimitError struct {
+	// RetryAfter is the wait after which the call may be tried again.
+	RetryAfter time.Duration
 }
 
-// PinnedFailure is a control target whose pinned document could not be looked up.
-type PinnedFailure struct {
-	// ChatID is the control chat.
-	ChatID int64 `json:"chat_id"`
-	// BotID is the bot that tried.
-	BotID int64 `json:"bot_id"`
-	// Reason says in a word why: unavailable or error. It never holds a token or an address.
-	Reason string `json:"reason"`
-}
+func (e *LimitError) Error() string { return "send limit: retry after " + e.RetryAfter.String() }
 
-// Purpose says why a file is uploaded; it decides which links may carry the upload.
-type Purpose string
+// DeleteOutcome says what one attempt to delete a message came to.
+type DeleteOutcome int
 
 const (
-	// PurposeIngest is a new file that comes from the host.
-	PurposeIngest Purpose = "ingest"
-	// PurposeReplicate is an extra copy of a stored file.
-	PurposeReplicate Purpose = "replicate"
+	// DeleteDone: the message is gone.
+	DeleteDone DeleteOutcome = iota
+	// DeleteLimited: the bot must wait; nothing was done.
+	DeleteLimited
+	// DeleteTransient: the call failed for a reason that may pass.
+	DeleteTransient
+	// DeleteDenied: Telegram refused the bot or its link to the chat, and health is marked, so that another bot
+	// may be chosen.
+	DeleteDenied
+	// DeleteUnreachable: the chat is unreadable or no bot can act in it.
+	DeleteUnreachable
+	// DeleteRefused: Telegram refuses to delete the message, and retrying cannot change that.
+	DeleteRefused
 )
 
-// PutOptions tell Put where a file may go.
-type PutOptions struct {
-	// Purpose is the duty a link must carry to take the upload.
-	Purpose Purpose
-	// Pool is the role of the chats that may receive the upload.
-	Pool string
-	// Avoid lists pairs whose chat is never used and whose bot and domains are avoided while another choice exists.
-	Avoid []Pair
+// DeleteResult is the answer of Delete.
+type DeleteResult struct {
+	Outcome DeleteOutcome
+	// RetryAfter is the wait of DeleteLimited.
+	RetryAfter time.Duration
+	// Err is the cause of every outcome but DeleteDone.
+	Err error
 }
 
 // BotInfo is what Telegram reports about a bot token.
@@ -93,8 +86,6 @@ type Member struct {
 	CanPost bool
 	// CanDelete is the right to delete messages of others.
 	CanDelete bool
-	// CanPin is the right to pin messages.
-	CanPin bool
 }
 
 var (
@@ -102,12 +93,13 @@ var (
 	ErrNotFound = errors.New("file not found")
 	// ErrOutOfRange reports an offset at or after the end of the file.
 	ErrOutOfRange = errors.New("offset is at or after the end of the file")
-	// ErrUnavailable reports that the storage failed after all retries, or that no pair can take an upload.
+	// ErrUnavailable reports that the storage failed after all retries.
 	ErrUnavailable = errors.New("storage unavailable")
 	// ErrBotRejected reports that Telegram refused a bot token.
 	ErrBotRejected = errors.New("bot token rejected")
-	// ErrCannotForward reports that a message cannot be copied by forwarding: no bot that can post into the pool
-	// is a member of the source chat, or the forwarded document is not the source file. The caller sends the bytes itself.
+	// ErrCannotForward reports that a message cannot be copied by forwarding: no usable bot of the target chats has
+	// healthy links to the target and to the source chat, or the forwarded document is not the source file. It is
+	// final for this source; nothing uploads the bytes again.
 	ErrCannotForward = errors.New("forwarding is impossible")
 	// ErrForbidden reports that Telegram does not let the bot act in the chat.
 	ErrForbidden = errors.New("bot may not act in the chat")
@@ -124,29 +116,20 @@ type Stream struct {
 // Driver stores and serves stored files. Files are given as paths of local
 // spool files so that every attempt of an upload can reopen its source.
 type Driver interface {
-	// Put stores the file at path in a pair chosen from the registry by opts.
+	// Reserve takes a send slot for an upload without waiting. It answers a LimitError when no slot is free.
+	Reserve() (Pair, error)
+	// Put stores the file at path in a storage chat through a bot that the registry selects.
 	Put(ctx context.Context, path string, size int64, opts PutOptions) (Location, error)
-	// Copy forwards the message of the file at src into a chat of the pool that a link with the duty replicate can
-	// reach, avoiding avoid as Put does. size and the file unique id of src must equal those of the forwarded document.
-	// It answers ErrNotFound when the source message is gone and ErrCannotForward when forwarding cannot work.
-	Copy(ctx context.Context, src Location, size int64, pool string, avoid []Pair) (Location, error)
-	// ControlTargets lists the control targets that can take a document now, in chat id order.
-	ControlTargets() []ControlTarget
-	// PutControl stores the file in the control chat chatID, with the bot of its target, without pinning it.
-	// It answers ErrUnavailable when the chat has no target.
-	PutControl(ctx context.Context, chatID int64, path string, size int64) (Location, error)
+	// Copy forwards the message of the file at src into one of the target chats, through a bot that is attached
+	// to the target and has healthy links to the target and to the chat of src. size and the file unique id of src
+	// must equal those of the forwarded document. It answers ErrNotFound when the source message is gone and
+	// ErrCannotForward when forwarding cannot work.
+	Copy(ctx context.Context, src Location, size int64, targets []int64) (Location, error)
 	// Read returns Length bytes of the file starting at offset. A negative length
 	// means up to the end; a length beyond the end is clamped.
 	Read(ctx context.Context, loc Location, offset, length int64) (Stream, error)
-	// Delete removes the file. It succeeds without effect when the chat is unreadable or no bot can act in it.
-	Delete(ctx context.Context, loc Location) error
-	// Pin marks a control file as the pinned one, with the bot and in the chat of its location.
-	Pin(ctx context.Context, loc Location) error
-	// Unpin clears the pin when it names loc. It succeeds without effect when the chat is unreadable or no bot can act in it.
-	Unpin(ctx context.Context, loc Location) error
-	// Pinned looks up the most recently pinned document of every control target. A target with nothing pinned is
-	// left out; a target that cannot be looked up is listed in the failures. One target never fails the call.
-	Pinned(ctx context.Context) ([]PinnedFile, []PinnedFailure)
+	// Delete makes one attempt to delete the message of the file at loc, without waiting or retrying.
+	Delete(ctx context.Context, loc Location) DeleteResult
 	// GetMe asks Telegram who owns token. It answers ErrBotRejected when Telegram refuses the token.
 	GetMe(ctx context.Context, token string) (BotInfo, error)
 	// ChatMember asks Telegram for the membership of the bot botID in the chat, with token of that bot. It answers

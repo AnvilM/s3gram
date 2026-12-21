@@ -1,5 +1,5 @@
 ---
-covers: [services/tgpool/internal/registry/**, services/tgpool/internal/service/admin.go, services/tgpool/internal/service/seed.go, services/tgpool/internal/repo/**, services/tgpool/internal/migrations/0001_init.sql]
+covers: [services/tgpool/internal/registry/**, services/tgpool/internal/service/admin.go, services/tgpool/internal/repo/**, services/tgpool/internal/migrations/0001_init.sql]
 ---
 # Pool registry
 
@@ -7,59 +7,76 @@ The bots, chats and links that `tgpool` sends through, and how it chooses among 
 
 ## Entities
 - A bot is identified by its numeric id, the digits before the first `:` of its token. The token is a mutable credential kept sealed (TGP-10).
-- A chat is a Telegram channel or group, identified by its Telegram chat id.
-- The role of a chat is a lower-case name that never changes. `data` and `mirror` are conventional names; `control` is reserved for the chats that hold recovery snapshots.
-- A pool is the set of chats with one role. A copy of a file is always requested from one pool.
-- A link is the right of one bot to act in one chat. There is at most one link per pair, and the send limits count per pair.
-- The duties of a link are `ingest` (new files from the host), `replicate` (extra copies) and `control` (recovery snapshots).
-- A chat of role `control` accepts exactly the duty `control`; any other chat accepts a non-empty subset of `ingest` and `replicate`.
-- The domain of a bot or a chat names a failure domain, typically the Telegram account that owns it. An empty domain means unknown and never conflicts.
-- `tgpool` validates only the shape of a role. Which roles exist as copy slots is decided by `blobstore`.
+- A chat is a Telegram channel or group, identified by its Telegram chat id. Its type is `storage` or `forward` and never changes.
+- A storage chat has bots; new files are uploaded into it through them.
+- A forward chat has bots and source chats. It receives forwarded copies of the files of its sources. A source is always a storage chat.
+- One bot may be attached to any number of chats of both types.
+- A copy of a file is made by `forwardMessage` only; bytes are never uploaded twice (BD-0010).
+- `tgpool` knows the type and the sources of every chat. How many copies of a file must exist, and where, is decided by `blobstore`.
+
+## Links
+- A link is the observed state of one (bot, chat) pair: its health and the rights a check found. There is at most one link per pair, and the send limits count per pair.
+- The link rows are exactly these pairs: every (bot, chat) attached to the chat, and every (bot, source chat) for each bot of a forward chat (TGP-17).
+- The pairs are derived from the chat configuration; no route creates or deletes a link directly.
+- A change of the configuration inserts the links it implies as `pending` and deletes the links it stops implying, in the same transaction. Existing links keep their health and rights.
+- Every bot must be an administrator with the right to post in every linked chat, the source chats included. One check rule serves all links.
 
 ## States
-- `admin_state` is set only by the owner. A bot or a chat is `active`, `disabled` or `draining`; a link is `active` or `disabled`.
+- `admin_state` is set only by the owner. A bot or a chat is `active`, `disabled` or `draining`; a link has none.
 - `disabled` pauses new sends; the files stay readable and keep counting as healthy copies.
-- `draining` pauses new sends and the files stop counting as healthy copies, so that `blobstore` replaces them elsewhere.
+- `draining` pauses new sends and the files stop counting as healthy copies, so that `blobstore` makes copies elsewhere.
 - `health` is `pending`, `ok` or `dead`; it is set only by `tgpool` and never by the owner.
-- A link also records the rights a probe observed: `can_post`, `can_delete`, `can_pin`.
-- Derived flags are computed from the snapshot and never stored: usable, readable, counts, forwardable, adoptable. Their definitions are the methods in `internal/registry/snapshot.go`.
+- A link also records the rights a check observed: `can_post`, `can_delete`.
+- Derived flags are computed from the view and never stored: usable, readable, counts, forwardable, adoptable. Their definitions are the methods in `internal/registry/view.go`.
 - A location is readable when its bot and its chat are known and neither is deleted or dead.
 - A location counts as a healthy copy when it is readable and neither its bot nor its chat is draining.
 
-## The snapshot
-- Selection reads an immutable in-memory snapshot of the registry. It is built from the database and replaced after every registry write.
-- The snapshot holds the opened tokens of the bots that are not deleted; they never leave memory.
+## The view
+- Selection reads an immutable in-memory view of the registry. It is built from the database and rebuilt after every registry write.
+- A chat in the view carries its bot ids and its source chat ids, in id order.
+- The view holds the opened tokens of the bots that are not deleted; they never leave memory.
 - The database is the source of truth. A write goes to the database first; writes and rebuilds are serialized.
 
 ## Target selection
-- One function chooses the target of every upload, forward and control upload. Its inputs are the purpose (a duty), the pool, a list of pairs to avoid and, for a forward, the chat of the source.
-- Candidates are the links that are usable, whose bot and chat are usable, that carry the duty, whose chat has the role of the pool, and, for a forward, whose bot also has a healthy link to the source chat.
-- A chat named by the avoid list is never used.
-- Tier 1 drops the bots of the avoid list and every bot or chat whose domain is a domain of an avoided pair.
-- Tier 2 drops only the bots of the avoid list; tier 3 keeps all candidates.
-- The first non-empty tier is used; with none, the send fails as unavailable.
-- Inside the tier the links rotate round-robin, and the first one whose limits allow a send now is taken and its slot reserved.
-- When every link of the tier is limited, the call waits for the earliest availability, bounded by the request context, and chooses the tier again after each wait, because the registry may change meanwhile.
-- The plan route of the admin API answers what a selection would choose now, without reserving a slot.
-- Limits, rotation state and the block after a `429` live in memory outside the snapshot, so they survive a rebuild.
+- An upload chooses among the usable storage chats and, in each, the usable bots that have a healthy link to it. It goes round-robin over the chats, then round-robin over the bots of the chosen chat.
+- A forward is given the allowed target chats by the caller. A candidate bot is attached to the target, usable, and has healthy links to both the target and the source chat. The source and a target may be the same chat. It goes round-robin over the targets, then over the bots.
+- A pair under a send limit is skipped.
+- When every candidate is limited, nothing is reserved and the answer is the shortest wait among them; a selection never waits.
+- The round-robin state lives in memory and starts after the chat and the bot that the previous send of the same kind used.
+- The capacity route answers the shortest wait of an upload, without reserving a slot or moving the rotation.
+- Limits, rotation state and the block after a `429` live in memory outside the view, so they survive a rebuild.
 
-## Bootstrap seeding
-- At start, when the registry has no bot row and no chat row, it is seeded from `TGPOOL_BOOTSTRAP_BOT_TOKENS` and `TGPOOL_BOOTSTRAP_CHATS` in one transaction.
-- Every seeded bot and chat has the label `bootstrap-<id>` and the domain `bootstrap`.
-- Every seeded bot is linked to every seeded chat, with the duty `control` for a chat of role `control` and `ingest` and `replicate` for any other.
-- The bootstrap variables are read for nothing else; once a row exists they are ignored.
-- An invalid entry or a `CHANGE_ME` token is a start error.
-- The seed gives a restore on a clean host the control bot and the control chat it needs; see [../../recovery/docs/restore.md](../../recovery/docs/restore.md).
+## Dead bots and lost chats
+- A `file_id` belongs to one bot. When that bot dies, another bot with a healthy link to the chat forwards the message and gets its own `file_id`; the target may be the same chat.
+- A lost storage chat is restored by a bot that is attached to another storage chat and linked to the chat of a surviving copy.
+
+## Warnings
+- Dead bots, chats and links, and pending links.
+- No usable storage chat.
+- A chat without bots, and a forward chat without sources.
+- A storage chat that is a source of no forward chat.
+- A (forward chat, source) pair for which no usable bot has healthy links to both.
+- A chat with exactly one usable bot: its files cannot be forwarded out of it once that bot dies.
+- A storage chat that could not be restored: no forward chat that has it as a source has a healthy link to a bot of another storage chat.
+
+## Pool events
+- A write that changes registry or health rows adds a `pool.events` entry in the same transaction; a write that changes nothing adds none (BD-0016).
+- A change of the configuration of a chat adds one entry, whatever number of rows it changes.
+- The revision of an entry is its outbox id.
+- The entry is sent only after the view holds the change, so a reader of the pool health that follows the entry sees it.
+- The pool health lists, besides the unreadable, draining and forwardable sets, every chat that is not deleted with its type, its state and its source chat ids.
 
 ## Changes by the owner
 - A new bot is validated with `getMe` before it is stored; a replaced token must belong to the same bot id.
-- A link needs a bot and a chat that exist and are not deleted; its duties are validated against the role of its chat.
+- The bots of a chat and the sources of a forward chat are each replaced as a whole list. An empty list is valid.
+- A list may name only bots and chats that exist and are not deleted, each once. Sources are accepted only on a forward chat and only when they are storage chats.
+- The links the change creates are checked at once, after the commit and outside the writer lock; a check that cannot be done leaves them `pending`.
 - A bot or chat that is deleted answers not found to every change.
-- Deleting a link only removes the right; the files uploaded through it stay readable.
+- Detaching a bot or dropping a source stops sends through the pair; the files uploaded through it stay readable.
 
 ## Tombstones
 - Deleting a bot or a chat is allowed only while it is `disabled` or `draining`; otherwise `409 conflict`.
-- Deletion sets `deleted_at`, wipes the sealed token of a bot and removes the links of the entity, in one transaction (TGP-11).
+- Deletion sets `deleted_at` and wipes the sealed token of a bot. It deletes the attachments of the entity: for a bot its chat bots; for a chat its bots and its sources, and its place among the sources of other chats. The links follow, all in one transaction (TGP-11).
 - The row and its id stay for ever (BD-0009); a deleted id cannot be registered again.
 - A file whose bot is deleted answers `503 upstream_unavailable`, never `404`; a bot id that was never registered answers `404 not_found`.
 - The overview omits deleted entities unless asked for them.

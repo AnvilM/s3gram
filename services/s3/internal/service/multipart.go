@@ -14,6 +14,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"project/s3/internal/platform/wake"
 	"project/s3/internal/repo"
 	"project/s3/internal/s3err"
 )
@@ -94,6 +95,9 @@ func (s *Service) UploadPart(ctx context.Context, p UploadPartParams) (string, e
 	}
 	if _, err := s.repo.Upload(ctx, p.Bucket, p.Key, p.UploadID); err != nil {
 		return "", mapUploadError(err)
+	}
+	if err := s.admit(ctx); err != nil {
+		return "", err
 	}
 
 	blobID, d, err := s.upload(ctx, p.Body)
@@ -450,60 +454,57 @@ func uploadsStart(p ListUploadsParams) (lower []byte, inclusive bool, after uuid
 }
 
 // RunMultipartExpirer aborts the uploads older than MultipartTTL until ctx is
-// cancelled, checking once per intent sweep interval. An error never stops the loop.
+// cancelled. It sleeps until the oldest upload expires, and one MultipartTTL
+// when there is none.
 func (s *Service) RunMultipartExpirer(ctx context.Context) {
-	// INV OBJ-14: a worker stops only when its context is cancelled; an error ends a round, never the loop.
-	t := time.NewTicker(s.opts.IntentSweepInterval)
-	defer t.Stop()
-	for {
-		s.expireUploads(ctx)
-		select {
-		case <-ctx.Done():
-			return
-		case <-t.C:
-		}
-	}
+	runExpiry(ctx, "multipart expirer", s.expireUploads)
 }
 
-// expireUploads aborts expired uploads, one batch after another while batches are full.
-func (s *Service) expireUploads(ctx context.Context) {
-	for ctx.Err() == nil {
-		ids, err := s.repo.ExpiredUploads(ctx, s.opts.MultipartTTL, expiredBatch)
+// expireUploads is one round of the expirer: a batch of expired uploads.
+func (s *Service) expireUploads(ctx context.Context) (time.Duration, error) {
+	ids, err := s.repo.ExpiredUploads(ctx, s.opts.MultipartTTL, expiredBatch)
+	if err != nil {
+		return 0, fmt.Errorf("load expired uploads: %w", err)
+	}
+	failed := 0
+	for _, id := range ids {
+		if ctx.Err() != nil {
+			return 0, ctx.Err()
+		}
+		var outboxIDs []int64
+		err := s.repo.InTx(ctx, func(tx *repo.Tx) error {
+			if _, err := tx.LockUploadByID(ctx, id); err != nil {
+				if errors.Is(err, repo.ErrUploadNotFound) {
+					return nil
+				}
+				return err
+			}
+			var err error
+			outboxIDs, err = dropUpload(ctx, tx, id)
+			return err
+		})
 		if err != nil {
 			if ctx.Err() == nil {
-				slog.ErrorContext(ctx, "load expired uploads failed", "err", err)
+				slog.WarnContext(ctx, "abort expired upload failed", "upload_id", id, "err", err)
 			}
-			return
+			failed++
+			continue
 		}
-		failed := 0
-		for _, id := range ids {
-			if ctx.Err() != nil {
-				return
-			}
-			var outboxIDs []int64
-			err := s.repo.InTx(ctx, func(tx *repo.Tx) error {
-				if _, err := tx.LockUploadByID(ctx, id); err != nil {
-					if errors.Is(err, repo.ErrUploadNotFound) {
-						return nil
-					}
-					return err
-				}
-				var err error
-				outboxIDs, err = dropUpload(ctx, tx, id)
-				return err
-			})
-			if err != nil {
-				if ctx.Err() == nil {
-					slog.WarnContext(ctx, "abort expired upload failed", "upload_id", id, "err", err)
-				}
-				failed++
-				continue
-			}
-			s.deliverAsync(ctx, outboxIDs)
-		}
-		// An upload that could not be aborted stays expired; stop instead of spinning on it.
-		if len(ids) < expiredBatch || failed > 0 {
-			return
-		}
+		s.deliverAsync(ctx, outboxIDs)
 	}
+	// An upload that could not be aborted stays expired; back off instead of spinning on it.
+	if failed > 0 {
+		return 0, wake.ErrStalled
+	}
+	if len(ids) == expiredBatch {
+		return 0, nil
+	}
+	wait, ok, err := s.repo.NextExpiredUpload(ctx, s.opts.MultipartTTL)
+	switch {
+	case err != nil:
+		return 0, err
+	case !ok:
+		return s.opts.MultipartTTL, nil
+	}
+	return wait, nil
 }

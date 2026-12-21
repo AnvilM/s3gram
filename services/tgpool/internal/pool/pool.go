@@ -16,10 +16,24 @@ type Limits struct {
 	ChatInterval time.Duration
 	// PairPerMinute is the number of sends through one (bot, chat) pair in any sliding minute.
 	PairPerMinute int
+	// PairInterval is the minimum spacing between two sends through one (bot, chat) pair.
+	PairInterval time.Duration
+	// ForwardBotSharePercent is the share, from 1 to 100, of the rate of a bot that forwards may use, so that
+	// forwards leave room for uploads. The minimum spacing between two forwards of one bot is
+	// BotInterval * 100 / ForwardBotSharePercent.
+	ForwardBotSharePercent int
+}
+
+// forwardBotInterval is the minimum spacing between two forwards of one bot.
+func (l Limits) forwardBotInterval() time.Duration {
+	return l.BotInterval * 100 / time.Duration(l.ForwardBotSharePercent)
 }
 
 type botState struct {
-	lastSend     time.Time
+	// lastSend is the time of the last send of the bot, an upload or a forward.
+	lastSend time.Time
+	// lastForward is the time of the last forward of the bot.
+	lastForward  time.Time
 	blockedUntil time.Time
 }
 
@@ -28,7 +42,8 @@ type chatState struct {
 }
 
 type pairState struct {
-	window []time.Time
+	lastSend time.Time
+	window   []time.Time
 }
 
 // Pool is the in-memory limiter of the send limits. It knows nothing of the
@@ -52,20 +67,26 @@ func New(limits Limits) *Pool {
 	}
 }
 
-// Available returns the earliest time a send through pair is allowed.
-func (p *Pool) Available(pair driver.Pair, now time.Time) time.Time {
+// Available returns the earliest time a send through pair is allowed. forward says that the send is a forward,
+// which the share of the bot's rate for forwards limits further.
+func (p *Pool) Available(pair driver.Pair, now time.Time, forward bool) time.Time {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	return p.availableLocked(pair, now)
+	return p.availableLocked(pair, now, forward)
 }
 
-// Reserve records a send through pair at now.
-func (p *Pool) Reserve(pair driver.Pair, now time.Time) {
+// Reserve records a send through pair at now; forward says that the send is a forward.
+func (p *Pool) Reserve(pair driver.Pair, now time.Time, forward bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.botLocked(pair.BotID).lastSend = now
+	b := p.botLocked(pair.BotID)
+	b.lastSend = now
+	if forward {
+		b.lastForward = now
+	}
 	p.chatLocked(pair.ChatID).lastSend = now
 	pr := p.pairLocked(pair)
+	pr.lastSend = now
 	pr.window = append(pr.window, now)
 }
 
@@ -79,9 +100,23 @@ func (p *Pool) Block(botID int64, d time.Duration) {
 	}
 }
 
+// Blocked reports whether a block stops the sends of a bot at now.
+func (p *Pool) Blocked(botID int64, now time.Time) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.botLocked(botID).blockedUntil.After(now)
+}
+
+// BlockedFor returns how long the block of a bot lasts from now; 0 when it is not blocked.
+func (p *Pool) BlockedFor(botID int64, now time.Time) time.Duration {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return max(p.botLocked(botID).blockedUntil.Sub(now), 0)
+}
+
 // availableLocked returns the earliest time a send through pair is allowed.
-func (p *Pool) availableLocked(pair driver.Pair, now time.Time) time.Time {
-	// INV TGP-5: the bot spacing, the chat spacing, the per-pair window per minute and a 429 block all gate a send.
+func (p *Pool) availableLocked(pair driver.Pair, now time.Time, forward bool) time.Time {
+	// INV TGP-5: the bot spacing, the forward spacing of the bot, the chat spacing, the pair spacing, the per-pair window per minute and a 429 block all gate a send.
 	b := p.botLocked(pair.BotID)
 	c := p.chatLocked(pair.ChatID)
 	pr := p.pairLocked(pair)
@@ -89,7 +124,15 @@ func (p *Pool) availableLocked(pair driver.Pair, now time.Time) time.Time {
 	if t := b.lastSend.Add(p.limits.BotInterval); t.After(at) {
 		at = t
 	}
+	if forward {
+		if t := b.lastForward.Add(p.limits.forwardBotInterval()); t.After(at) {
+			at = t
+		}
+	}
 	if t := c.lastSend.Add(p.limits.ChatInterval); t.After(at) {
+		at = t
+	}
+	if t := pr.lastSend.Add(p.limits.PairInterval); t.After(at) {
 		at = t
 	}
 	cut := now.Add(-time.Minute)

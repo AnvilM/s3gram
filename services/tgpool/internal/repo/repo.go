@@ -8,8 +8,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
-
-	"project/tgpool/internal/registry"
 )
 
 var (
@@ -32,6 +30,8 @@ type dbtx interface {
 // the connection pool; inside WithTx they run on one transaction.
 type Queries struct {
 	db dbtx
+	// pool is set on the Queries of a Repo, whose statements run outside a transaction; a write then opens one.
+	pool *pgxpool.Pool
 }
 
 // Repo is the PostgreSQL access layer.
@@ -42,7 +42,7 @@ type Repo struct {
 
 // New creates a Repo on top of pool.
 func New(pool *pgxpool.Pool) *Repo {
-	return &Repo{Queries: &Queries{db: pool}, pool: pool}
+	return &Repo{Queries: &Queries{db: pool, pool: pool}, pool: pool}
 }
 
 // Ping checks the database connection.
@@ -63,38 +63,4 @@ func (r *Repo) WithTx(ctx context.Context, fn func(q *Queries) error) error {
 		return fmt.Errorf("commit transaction: %w", err)
 	}
 	return nil
-}
-
-// SeedIfEmpty inserts the bots, chats and links in one transaction when the
-// registry holds no bot and no chat row, a tombstone included. It reports
-// whether it inserted them. The rows carry their own state and health.
-func (r *Repo) SeedIfEmpty(ctx context.Context, bots []registry.Bot, chats []registry.Chat, links []registry.Link) (bool, error) {
-	seeded := false
-	err := r.WithTx(ctx, func(q *Queries) error {
-		var n int64
-		if err := q.db.QueryRow(ctx, `SELECT (SELECT count(*) FROM bots) + (SELECT count(*) FROM chats)`).Scan(&n); err != nil {
-			return fmt.Errorf("count registry rows: %w", err)
-		}
-		if n > 0 {
-			return nil
-		}
-		for _, b := range bots {
-			if _, err := q.InsertBot(ctx, b); err != nil {
-				return fmt.Errorf("seed bot %d: %w", b.ID, err)
-			}
-		}
-		for _, c := range chats {
-			if _, err := q.InsertChat(ctx, c); err != nil {
-				return fmt.Errorf("seed chat %d: %w", c.ID, err)
-			}
-		}
-		for _, l := range links {
-			if _, err := q.UpsertLink(ctx, l); err != nil {
-				return fmt.Errorf("seed link %d:%d: %w", l.BotID, l.ChatID, err)
-			}
-		}
-		seeded = true
-		return nil
-	})
-	return seeded, err
 }

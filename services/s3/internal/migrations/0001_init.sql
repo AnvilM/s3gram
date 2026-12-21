@@ -36,6 +36,14 @@ CREATE TABLE blob_refs (
     ref_count integer NOT NULL CHECK (ref_count >= 0)
 );
 
+-- The availability of a blob as blobstore published it, at its revision. A blob without a row is ok.
+CREATE TABLE blob_states (
+    blob_id  uuid PRIMARY KEY,
+    state    text NOT NULL CHECK (state IN ('ok', 'unavailable', 'lost')),
+    revision bigint NOT NULL
+);
+CREATE INDEX blob_states_not_ok_idx ON blob_states (blob_id) WHERE state <> 'ok';
+
 -- An unfinished multipart upload; it holds the attributes the completed object will get.
 CREATE TABLE multipart_uploads (
     id           uuid PRIMARY KEY,
@@ -47,6 +55,7 @@ CREATE TABLE multipart_uploads (
     created_at   timestamptz NOT NULL DEFAULT now()
 );
 CREATE INDEX multipart_uploads_bucket_key_created_idx ON multipart_uploads (bucket_id, key, created_at);
+CREATE INDEX multipart_uploads_created_at_idx ON multipart_uploads (created_at);
 
 -- One blob per uploaded part; the blob holds one reference in blob_refs while the part row exists.
 CREATE TABLE multipart_parts (
@@ -82,6 +91,7 @@ DROP TABLE outbox;
 DROP TABLE upload_intents;
 DROP TABLE multipart_parts;
 DROP TABLE multipart_uploads;
+DROP TABLE blob_states;
 DROP TABLE blob_refs;
 DROP TABLE manifest_entries;
 DROP TABLE objects;

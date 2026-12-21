@@ -52,20 +52,6 @@ export function fmtDate(s) {
   return d.toLocaleString();
 }
 
-export function fmtDuration(start, end) {
-  if (!start || !end) return '—';
-  const ms = new Date(end) - new Date(start);
-  if (!Number.isFinite(ms) || ms < 0) return '—';
-  const s = Math.round(ms / 1000);
-  if (s < 60) return s + ' s';
-  return Math.floor(s / 60) + ' min ' + (s % 60) + ' s';
-}
-
-export function truncate(s, n) {
-  s = String(s ?? '');
-  return s.length > n ? s.slice(0, n - 1) + '…' : s;
-}
-
 export function parseLines(text) {
   return String(text || '')
     .split(/[\n,]/)
@@ -89,9 +75,8 @@ export function errorText(err) {
 // ---- small components ----
 
 const BADGE_KIND = {
-  active: 'ok', ok: 'ok', succeeded: 'ok', yes: 'ok',
+  active: 'ok', ok: 'ok', yes: 'ok',
   disabled: 'warn', draining: 'warn', pending: 'warn',
-  running: 'info',
   dead: 'bad', failed: 'bad', bad: 'bad',
   deleted: 'muted',
 };

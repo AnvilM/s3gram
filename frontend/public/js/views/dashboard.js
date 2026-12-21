@@ -1,6 +1,6 @@
 // Dashboard: one card per backend area, each loaded on its own so one failing service does not hide the rest.
 import * as api from '../api.js';
-import { h, badge, button, errorText, fmtBytes, fmtDate, fmtNumber } from '../ui.js';
+import { h, button, errorText, fmtBytes, fmtNumber } from '../ui.js';
 
 function card(title, href, settled, render) {
   const body = settled.status === 'rejected' ? h('p', { class: 'card-error' }, errorText(settled.reason)) : render(settled.value);
@@ -25,26 +25,12 @@ function poolCard(s) {
         stat('chats', o.chats.length),
         stat('dead chats', dead(o.chats), dead(o.chats) ? 'bad' : ''),
         stat('links', o.links.length),
-        stat('dead links', dead(o.links), dead(o.links) ? 'bad' : '')
+        stat('dead links', dead(o.links), dead(o.links) ? 'bad' : ''),
+        stat('failed deletions', o.failed_deletes, o.failed_deletes ? 'bad' : '')
       ),
       o.warnings.length ? h('ul', { class: 'warnings' }, o.warnings.map((w) => h('li', {}, w))) : h('p', { class: 'muted' }, 'No warnings.')
     );
   });
-}
-
-function recoveryCard(s) {
-  return card('Recovery', '#/recovery', s, (st) =>
-    h(
-      'dl',
-      { class: 'kv' },
-      h('dt', {}, 'Running'),
-      h('dd', {}, st.running ? [badge('running'), ' since ' + fmtDate(st.running.started_at)] : 'no'),
-      h('dt', {}, 'Last success'),
-      h('dd', {}, st.last_success ? fmtDate(st.last_success.started_at) : 'never'),
-      h('dt', {}, 'Next run'),
-      h('dd', {}, fmtDate(st.next_run_at))
-    )
-  );
 }
 
 function storageCard(s) {
@@ -73,8 +59,8 @@ export async function mount(root) {
   const grid = h('div', { class: 'grid' });
   const updated = h('span', { class: 'muted' });
   async function load() {
-    const [pool, rec, sto, keys] = await Promise.allSettled([api.pool.overview(false), api.recovery.status(), api.storage.usage(), api.keys.list()]);
-    grid.replaceChildren(poolCard(pool), recoveryCard(rec), storageCard(sto), keysCard(keys));
+    const [pool, sto, keys] = await Promise.allSettled([api.pool.overview(false), api.storage.usage(), api.keys.list()]);
+    grid.replaceChildren(poolCard(pool), storageCard(sto), keysCard(keys));
     updated.textContent = 'Updated ' + new Date().toLocaleTimeString();
   }
   root.append(h('div', { class: 'page-head' }, h('h1', {}, 'Dashboard'), h('div', { class: 'toolbar' }, updated, button('Refresh', { onClick: load }))), grid);

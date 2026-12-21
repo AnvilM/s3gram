@@ -14,8 +14,6 @@
   --warn-bg: #fff1d6;
   --bad: #b42318;
   --bad-bg: #fde6e3;
-  --info: #1d5fbf;
-  --info-bg: #e2edfc;
   --neutral-bg: #eceff3;
   --shadow: 0 8px 30px rgba(15, 23, 42, 0.25);
   --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
@@ -37,8 +35,6 @@
     --warn-bg: #3a2c10;
     --bad: #ff8a80;
     --bad-bg: #3d1b18;
-    --info: #7fb0ff;
-    --info-bg: #17284a;
     --neutral-bg: #262e3a;
     --shadow: 0 8px 30px rgba(0, 0, 0, 0.6);
   }
@@ -79,8 +75,6 @@ h2 { font-size: 16px; margin: 0 0 10px; }
 
 .view { max-width: 1280px; margin: 0 auto; padding: 22px 20px 60px; }
 .page-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-bottom: 8px; }
-.page-head.sub { margin-top: 24px; }
-.page-head.sub h2 { margin: 0; }
 .toolbar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .toolbar.end { justify-content: flex-end; margin: 12px 0; }
 
@@ -100,7 +94,6 @@ h2 { font-size: 16px; margin: 0 0 10px; }
 .panel { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 12px 14px; margin: 12px 0; }
 .panel-warn { background: var(--warn-bg); border-color: transparent; color: var(--warn); }
 .panel-error { background: var(--bad-bg); border-color: transparent; color: var(--bad); }
-.panel .kv { margin: 8px 0 0; }
 
 /* ---- tables ---- */
 .table-wrap { overflow-x: auto; background: var(--surface); border: 1px solid var(--border); border-radius: 10px; }
@@ -113,9 +106,6 @@ td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
 .actions-col { text-align: right; white-space: nowrap; }
 .row-actions { display: inline-flex; gap: 6px; }
 .empty { color: var(--muted); padding: 18px; background: var(--surface); border: 1px dashed var(--border); border-radius: 10px; margin: 0; }
-.err-text { color: var(--bad); }
-.dbs { display: inline-flex; flex-wrap: wrap; gap: 4px; }
-.tag { background: var(--neutral-bg); border-radius: 4px; padding: 1px 6px; font-size: 12px; }
 
 /* ---- tabs ---- */
 .tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--border); margin: 14px 0 0; }
@@ -128,7 +118,6 @@ td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
 .badge-ok { background: var(--ok-bg); color: var(--ok); }
 .badge-warn { background: var(--warn-bg); color: var(--warn); }
 .badge-bad { background: var(--bad-bg); color: var(--bad); }
-.badge-info { background: var(--info-bg); color: var(--info); }
 .badge-muted { color: var(--muted); }
 
 /* ---- buttons and forms ---- */
@@ -164,7 +153,6 @@ input:focus, select:focus, textarea:focus, .btn:focus-visible { outline: 2px sol
 .actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 6px; }
 .form-error { background: var(--bad-bg); color: var(--bad); padding: 8px 12px; border-radius: 7px; }
 .intro { margin: 0; color: var(--muted); }
-.plan-result { margin-top: 10px; }
 
 /* ---- key/value lists ---- */
 .kv { display: grid; grid-template-columns: max-content 1fr; gap: 6px 16px; margin: 0; }

@@ -14,10 +14,19 @@ import (
 	"project/s3/internal/clients/blobstore"
 	"project/s3/internal/config"
 	"project/s3/internal/outbox"
+	"project/s3/internal/platform/events"
 	"project/s3/internal/platform/health"
 	"project/s3/internal/platform/httpx"
+	"project/s3/internal/platform/wake"
 	"project/s3/internal/repo"
 	"project/s3/internal/service"
+)
+
+const (
+	// blobEvents is the stream of blob states that blobstore publishes.
+	blobEvents = "blob.events"
+	// consumerName is the consumer group and the consumer of this service in a stream.
+	consumerName = "s3"
 )
 
 func main() {
@@ -55,21 +64,29 @@ func run() error {
 	defer pool.Close()
 
 	catalog := repo.New(pool)
-	blobs := blobstore.New(cfg.BlobstoreURL, cfg.UpstreamTimeout, cfg.TransferTimeout)
-	outboxWorker := outbox.New(catalog, blobs, cfg.OutboxInterval, cfg.OutboxBatch)
+	blobs := blobstore.New(cfg.BlobstoreURL, cfg.UpstreamTimeout, cfg.IdleTimeout)
+	rdb, err := events.Open(cfg.RedisURL)
+	if err != nil {
+		return fmt.Errorf("redis: %w", err)
+	}
+	defer rdb.Close()
+	outboxWorker := outbox.New(catalog, blobs, wake.New(rdb, "s3:wake:outbox", logger), cfg.OutboxBatch)
 	svc := service.New(catalog, blobs, outboxWorker, service.Options{
-		Region:              cfg.Region,
-		MaxObjectBytes:      cfg.MaxObjectBytes,
-		IntentTTL:           cfg.IntentTTL,
-		IntentSweepInterval: cfg.IntentSweepInterval,
-		MultipartTTL:        cfg.MultipartTTL,
-		DeliverTimeout:      cfg.UpstreamTimeout,
+		Region:           cfg.Region,
+		MaxObjectBytes:   cfg.MaxObjectBytes,
+		IntentTTL:        cfg.IntentTTL,
+		MultipartTTL:     cfg.MultipartTTL,
+		DeliverTimeout:   cfg.UpstreamTimeout,
+		AdmissionMaxWait: cfg.AdmissionMaxWait,
+		ReadLimitWait:    cfg.IdleTimeout,
 	})
+
+	blobConsumer := events.NewConsumer(rdb, blobEvents, consumerName, consumerName, svc.ApplyBlobEvent, svc.ReconcileBlobStates, logger)
 
 	// The workers stop with the server and are awaited before the pool closes.
 	workerCtx, stopWorkers := context.WithCancel(ctx)
 	var workers sync.WaitGroup
-	workers.Add(3)
+	workers.Add(4)
 	go func() {
 		defer workers.Done()
 		outboxWorker.Run(workerCtx)
@@ -82,6 +99,10 @@ func run() error {
 		defer workers.Done()
 		svc.RunMultipartExpirer(workerCtx)
 	}()
+	go func() {
+		defer workers.Done()
+		blobConsumer.Run(workerCtx)
+	}()
 
 	handler := httpx.Chain(api.New(svc, cfg.BaseDomain),
 		httpx.RequestID,
@@ -93,6 +114,8 @@ func run() error {
 	logger.Info("s3 starting", "addr", cfg.ListenAddr)
 	runErr := httpx.Run(ctx, logger, srv)
 	stopWorkers()
+	// Closing the client ends a blocking read of the consumer, which the cancelled context does not.
+	_ = rdb.Close()
 	workers.Wait()
 	return runErr
 }

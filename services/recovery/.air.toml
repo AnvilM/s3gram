@@ -1,9 +1,0 @@
-root = "."
-tmp_dir = "tmp"
-
-[build]
-  cmd = "go build -o ./tmp/recovery ./cmd/recovery"
-  bin = "./tmp/recovery"
-  include_ext = ["go", "sql", "mod", "sum"]
-  exclude_dir = ["tmp"]
-  delay = 300

@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"strconv"
+	"time"
 )
 
 // errorBody is the JSON error envelope used by every service.
@@ -51,6 +53,8 @@ type APIError struct {
 	Code    string
 	Message string
 	Details any
+	// RetryAfter, when above zero, is sent as the Retry-After header.
+	RetryAfter time.Duration
 }
 
 func (e *APIError) Error() string { return e.Code + ": " + e.Message }
@@ -128,6 +132,16 @@ func UpstreamUnavailable(status int, message string) *APIError {
 	return &APIError{Status: status, Code: "upstream_unavailable", Message: message}
 }
 
+// RateLimited is rate_limited: a send limit stands in the way for retryAfter.
+func RateLimited(status int, retryAfter time.Duration) *APIError {
+	return &APIError{Status: status, Code: "rate_limited", Message: "rate limited", RetryAfter: retryAfter}
+}
+
+// NoTarget is 503 no_target: nothing can take the upload.
+func NoTarget(retryAfter time.Duration) *APIError {
+	return &APIError{Status: http.StatusServiceUnavailable, Code: "no_target", Message: "no target", RetryAfter: retryAfter}
+}
+
 // WriteError writes err as a JSON error response. Errors that are not *APIError
 // are logged and reported as 500 internal.
 func WriteError(w http.ResponseWriter, r *http.Request, err error) {
@@ -151,6 +165,11 @@ func WriteError(w http.ResponseWriter, r *http.Request, err error) {
 	details := apiErr.Details
 	if details == nil {
 		details = map[string]any{}
+	}
+	if apiErr.RetryAfter > 0 {
+		// Retry-After is in whole seconds, rounded up.
+		seconds := int64((apiErr.RetryAfter + time.Second - 1) / time.Second)
+		w.Header().Set("Retry-After", strconv.FormatInt(seconds, 10))
 	}
 	WriteJSON(w, apiErr.Status, errorBody{Error: errorInner{
 		Code:    apiErr.Code,

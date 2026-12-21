@@ -29,10 +29,26 @@ var (
 // Repo is the PostgreSQL access layer.
 type Repo struct {
 	pool *pgxpool.Pool
+	// dirty is called after a change that made groups dirty is committed.
+	dirty func()
+	// due is called after a committed change that makes a group due for repair or changes when it is due.
+	due func()
+	// purgeable is called after a committed change that leaves work for the purge.
+	purgeable func()
 }
 
 // New creates a Repo on top of pool.
-func New(pool *pgxpool.Pool) *Repo { return &Repo{pool: pool} }
+func New(pool *pgxpool.Pool) *Repo { return &Repo{pool: pool, dirty: func() {}, due: func() {}, purgeable: func() {}} }
+
+// OnDirty sets the function that is called after a change of the files of a group. It is set before the Repo is used.
+func (r *Repo) OnDirty(f func()) { r.dirty = f }
+
+// OnDue sets the function that is called after a group was scheduled for repair. It is set before the Repo is used.
+func (r *Repo) OnDue(f func()) { r.due = f }
+
+// OnPurgeable sets the function that is called after a change that leaves work for the purge. It is set before
+// the Repo is used.
+func (r *Repo) OnPurgeable(f func()) { r.purgeable = f }
 
 // Ping checks the database connection.
 func (r *Repo) Ping(ctx context.Context) error { return r.pool.Ping(ctx) }
@@ -55,30 +71,20 @@ type Blob struct {
 
 // NewChunk is a chunk of a stored file group.
 type NewChunk struct {
-	BlobID           uuid.UUID
-	Index            int
-	PlaintextSize    int
-	StoredSize       int
-	CiphertextSHA256 []byte
+	BlobID        uuid.UUID
+	Index         int
+	PlaintextSize int
+	StoredSize    int
 	// GroupOffset is where the chunk starts inside every file of the group.
 	GroupOffset int64
 }
 
-// NewFile is an uploaded copy of a stored file and the pool it was stored for.
-type NewFile struct {
-	Location Location
-	// Pool is the name of the copy pool the file belongs to.
-	Pool string
-}
-
 // NewGroup is one stored file, as uploaded to every location in Files, with
-// the chunks it holds.
+// the chunks it holds. A group with chunks is due for the replicator at once.
 type NewGroup struct {
 	Size   int64
-	Files  []NewFile
+	Files  []Location
 	Chunks []NewChunk
-	// RepairNow makes the group due for the replicator at once.
-	RepairNow bool
 }
 
 // File is one stored file of a group that can be read.
@@ -124,52 +130,73 @@ func (r *Repo) InsertGroup(ctx context.Context, g NewGroup) error {
 
 	var groupID int64
 	if err := tx.QueryRow(ctx,
-		`INSERT INTO file_groups (size, repair_due_at) VALUES ($1, CASE WHEN $2 THEN now() END) RETURNING id`,
-		g.Size, g.RepairNow).Scan(&groupID); err != nil {
+		`INSERT INTO file_groups (size, repair_due_at, availability_dirty) VALUES ($1, CASE WHEN $2 THEN now() END, true) RETURNING id`,
+		g.Size, len(g.Chunks) > 0).Scan(&groupID); err != nil {
 		return fmt.Errorf("insert file group: %w", err)
 	}
-	for _, f := range g.Files {
-		l := f.Location
+	for _, l := range g.Files {
 		if _, err := tx.Exec(ctx,
-			`INSERT INTO stored_files (group_id, bot_id, chat_id, message_id, file_id, file_unique_id, pool, state)
-			 VALUES ($1, $2, $3, $4, $5, $6, $7, 'ok')`,
-			groupID, l.BotID, l.ChatID, l.MessageID, l.FileID, l.FileUniqueID, f.Pool); err != nil {
+			`INSERT INTO stored_files (group_id, bot_id, chat_id, message_id, file_id, file_unique_id, state)
+			 VALUES ($1, $2, $3, $4, $5, $6, 'ok')`,
+			groupID, l.BotID, l.ChatID, l.MessageID, l.FileID, l.FileUniqueID); err != nil {
 			return fmt.Errorf("insert stored file: %w", err)
 		}
 	}
 	for _, c := range g.Chunks {
 		if _, err := tx.Exec(ctx,
-			`INSERT INTO chunks (blob_id, idx, plaintext_size, stored_size, ciphertext_sha256, group_id, group_offset)
-			 VALUES ($1, $2, $3, $4, $5, $6, $7)`,
-			c.BlobID, c.Index, c.PlaintextSize, c.StoredSize, c.CiphertextSHA256, groupID, c.GroupOffset); err != nil {
+			`INSERT INTO chunks (blob_id, idx, plaintext_size, stored_size, group_id, group_offset)
+			 VALUES ($1, $2, $3, $4, $5, $6)`,
+			c.BlobID, c.Index, c.PlaintextSize, c.StoredSize, groupID, c.GroupOffset); err != nil {
 			return fmt.Errorf("insert chunk: %w", err)
 		}
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return fmt.Errorf("commit: %w", err)
 	}
+	r.dirty()
+	if len(g.Chunks) == 0 {
+		r.purgeable()
+	} else {
+		r.due()
+	}
 	return nil
 }
 
 // MarkFileBad marks a stored file that failed verification or could not be found.
 func (r *Repo) MarkFileBad(ctx context.Context, fileID int64) error {
-	if _, err := r.pool.Exec(ctx, `UPDATE stored_files SET state = $2 WHERE id = $1`, fileID, FileBad); err != nil {
+	if _, err := r.pool.Exec(ctx, `
+WITH marked AS (UPDATE stored_files SET state = $2 WHERE id = $1 RETURNING group_id)
+UPDATE file_groups SET availability_dirty = true WHERE id IN (SELECT group_id FROM marked)`, fileID, FileBad); err != nil {
 		return fmt.Errorf("mark stored file bad: %w", err)
 	}
+	r.dirty()
 	return nil
 }
 
-// MarkStored completes a blob that is still being written. It reports false when
-// the blob is not in state writing any more (it was deleted meanwhile).
+// MarkStored completes a blob that is still being written and makes its groups dirty, because their files may
+// have changed while the blob did not count yet. It reports false when the blob is not in state writing any more
+// (it was deleted meanwhile).
 func (r *Repo) MarkStored(ctx context.Context, id uuid.UUID, size int64, md5, sha256 []byte) (bool, error) {
-	tag, err := r.pool.Exec(ctx,
-		`UPDATE blobs SET state = $2, plaintext_size = $3, md5 = $4, sha256 = $5
-		 WHERE id = $1 AND state = $6`,
-		id, StateStored, size, md5, sha256, StateWriting)
+	var stored int
+	err := r.pool.QueryRow(ctx, `
+WITH completed AS (
+    UPDATE blobs SET state = $2, plaintext_size = $3, md5 = $4, sha256 = $5
+    WHERE id = $1 AND state = $6
+    RETURNING id
+), flagged AS (
+    UPDATE file_groups SET availability_dirty = true
+    WHERE id IN (SELECT group_id FROM chunks WHERE blob_id IN (SELECT id FROM completed))
+)
+SELECT count(*) FROM completed`, id, StateStored, size, md5, sha256, StateWriting).Scan(&stored)
 	if err != nil {
 		return false, fmt.Errorf("mark blob stored: %w", err)
 	}
-	return tag.RowsAffected() == 1, nil
+	r.dirty()
+	if stored == 0 {
+		// The blob was deleted while it was written; its chunks may have been recorded after the last purge.
+		r.purgeable()
+	}
+	return stored == 1, nil
 }
 
 // MarkDeleted sets a blob deleted and drops its wrapped key in one statement.
@@ -182,6 +209,7 @@ func (r *Repo) MarkDeleted(ctx context.Context, id uuid.UUID) error {
 		id, StateDeleted); err != nil {
 		return fmt.Errorf("mark blob deleted: %w", err)
 	}
+	r.purgeable()
 	return nil
 }
 
@@ -292,68 +320,103 @@ const (
 
 // StoredFile is a stored file of a group, as tgpool gave its location.
 type StoredFile struct {
-	ID    int64
-	State string
-	// Pool is the name of the copy pool the file was stored for.
-	Pool     string
+	ID       int64
+	State    string
 	Location Location
 }
 
-// PurgeChunks deletes the chunks of up to limit blobs that were marked deleted
-// before the instant before and still have chunks, in one statement. It returns
-// the number of blobs it cleared. The blob rows stay as tombstones.
-func (r *Repo) PurgeChunks(ctx context.Context, before time.Time, limit int) (int, error) {
-	// INV BLB-8: only a blob marked deleted before the start of the last successful snapshot is selected.
+// PurgeChunks deletes the chunks of up to limit blobs that are marked deleted
+// and still have chunks, in one statement. It returns the number of blobs it
+// cleared. The blob rows stay as tombstones.
+func (r *Repo) PurgeChunks(ctx context.Context, limit int) (int, error) {
 	var blobs int
 	err := r.pool.QueryRow(ctx, `
 WITH picked AS (
     SELECT b.id
     FROM blobs b
     WHERE b.state = $1
-      AND b.deleted_at < $2
       AND EXISTS (SELECT 1 FROM chunks c WHERE c.blob_id = b.id)
     ORDER BY b.deleted_at, b.id
-    LIMIT $3
+    LIMIT $2
 ), removed AS (
     DELETE FROM chunks WHERE blob_id IN (SELECT id FROM picked) RETURNING blob_id
 )
-SELECT count(DISTINCT blob_id) FROM removed`, StateDeleted, before, limit).Scan(&blobs)
+SELECT count(DISTINCT blob_id) FROM removed`, StateDeleted, limit).Scan(&blobs)
 	if err != nil {
 		return 0, fmt.Errorf("purge chunks: %w", err)
 	}
 	return blobs, nil
 }
 
-// ChunklessGroups returns up to limit file groups that no chunk refers to.
-func (r *Repo) ChunklessGroups(ctx context.Context, limit int) ([]int64, error) {
+// PurgeGroup is a file group that no chunk refers to and that is due for the purge.
+type PurgeGroup struct {
+	ID int64
+	// Attempts is the number of failed purges of the group.
+	Attempts int
+}
+
+// ChunklessGroups returns up to limit file groups that no chunk refers to and whose purge is due.
+func (r *Repo) ChunklessGroups(ctx context.Context, limit int) ([]PurgeGroup, error) {
 	rows, err := r.pool.Query(ctx, `
-SELECT g.id
+SELECT g.id, g.purge_attempts
 FROM file_groups g
 WHERE NOT EXISTS (SELECT 1 FROM chunks c WHERE c.group_id = g.id)
+  AND (g.purge_retry_at IS NULL OR g.purge_retry_at <= now())
 ORDER BY g.id
 LIMIT $1`, limit)
 	if err != nil {
 		return nil, fmt.Errorf("select chunkless groups: %w", err)
 	}
 	defer rows.Close()
-	var ids []int64
+	var groups []PurgeGroup
 	for rows.Next() {
-		var id int64
-		if err := rows.Scan(&id); err != nil {
+		var g PurgeGroup
+		if err := rows.Scan(&g.ID, &g.Attempts); err != nil {
 			return nil, fmt.Errorf("scan group: %w", err)
 		}
-		ids = append(ids, id)
+		groups = append(groups, g)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("read groups: %w", err)
 	}
-	return ids, nil
+	return groups, nil
+}
+
+// NextPurge returns the time until the earliest postponed purge of a group without chunks is due, zero when it
+// is due already. ok is false when none is postponed.
+func (r *Repo) NextPurge(ctx context.Context) (time.Duration, bool, error) {
+	return r.untilDue(ctx, `
+SELECT EXTRACT(EPOCH FROM min(g.purge_retry_at) - now())::float8
+FROM file_groups g
+WHERE g.purge_retry_at IS NOT NULL AND NOT EXISTS (SELECT 1 FROM chunks c WHERE c.group_id = g.id)`)
+}
+
+// untilDue runs a query of the seconds until the earliest due time, null when there is none.
+func (r *Repo) untilDue(ctx context.Context, query string) (time.Duration, bool, error) {
+	var seconds *float64
+	if err := r.pool.QueryRow(ctx, query).Scan(&seconds); err != nil {
+		return 0, false, fmt.Errorf("select next due time: %w", err)
+	}
+	if seconds == nil {
+		return 0, false, nil
+	}
+	return max(time.Duration(*seconds*float64(time.Second)), 0), true, nil
+}
+
+// PostponePurge records a failed purge of a group and makes it due again after wait.
+func (r *Repo) PostponePurge(ctx context.Context, groupID int64, attempts int, wait time.Duration) error {
+	if _, err := r.pool.Exec(ctx, `
+UPDATE file_groups SET purge_attempts = $2, purge_retry_at = now() + make_interval(secs => $3)
+WHERE id = $1`, groupID, attempts, wait.Seconds()); err != nil {
+		return fmt.Errorf("postpone purge: %w", err)
+	}
+	return nil
 }
 
 // GroupFiles returns every stored file of a group, whatever its state.
 func (r *Repo) GroupFiles(ctx context.Context, groupID int64) ([]StoredFile, error) {
 	rows, err := r.pool.Query(ctx, `
-SELECT id, state, pool, bot_id, chat_id, message_id, file_id, file_unique_id
+SELECT id, state, bot_id, chat_id, message_id, file_id, file_unique_id
 FROM stored_files
 WHERE group_id = $1
 ORDER BY id`, groupID)
@@ -365,7 +428,7 @@ ORDER BY id`, groupID)
 	for rows.Next() {
 		var f StoredFile
 		l := &f.Location
-		if err := rows.Scan(&f.ID, &f.State, &f.Pool, &l.BotID, &l.ChatID, &l.MessageID, &l.FileID, &l.FileUniqueID); err != nil {
+		if err := rows.Scan(&f.ID, &f.State, &l.BotID, &l.ChatID, &l.MessageID, &l.FileID, &l.FileUniqueID); err != nil {
 			return nil, fmt.Errorf("scan stored file: %w", err)
 		}
 		files = append(files, f)

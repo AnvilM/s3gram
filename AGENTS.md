@@ -1,16 +1,16 @@
 # Backend: agent guide
 
-Backend: independent Go services (including the nginx `gateway`) and `postgres`.
+Backend: independent Go services (including the nginx `gateway`) `postgres` and `redis`.
 Every service is its own Go module with its own DB role and database, its own env file and its own Dockerfiles.
-There is no shared code between services; services talk to each other only over HTTP.
+There is no shared code between services; services talk to each other over HTTP, plus the Redis streams `pool.events` and `blob.events`.
 Run, build and env instructions for people: `README.md`.
 
 ## Layout
 
 ```
 AGENTS.md                      this file
-docs/project.md                what the system is for: scope, services, data flows, recovery
-docs/shared.md                 conventions common to all services (errors, identity headers, outbox, clients, copied code)
+docs/project.md                what the system is for: scope, services, data flows
+docs/shared.md                 conventions common to all services (errors, identity headers, outbox, events, wake-up signals, clients, copied code)
 docs/service-template.md       template of SERVICE.md
 docs/decision-template.md      template of a decision file
 docs/decisions/BD-nnnn.md      why a choice was made over its alternatives; one file per decision
@@ -27,13 +27,11 @@ env/<env>.example/<name>.env   per-service configuration templates (copied to th
 
 | Service | Port | DB | ID | Calls | Role |
 |---|---|---|---|---|---|
-| gateway | 8080 | none | GWY | iam, s3, recovery, tgpool, blobstore (routing) | the only published service; nginx, routing, S3 endpoint, trusted identity headers |
-| template | 8081 | yes | TPL | none | skeleton of a service: copy it to create a new one |
+| gateway | 8080 | none | GWY | iam, s3, tgpool, blobstore (routing) | the only published service; nginx, routing, S3 endpoint, trusted identity headers |
 | tgpool | 8082 | yes | TGP | none | the only service that talks to Telegram |
-| blobstore | 8083 | yes | BLB | tgpool, recovery | blobs: chunking, encryption, stored files and their copies by pool, replicator, packing, scrub |
+| blobstore | 8083 | yes | BLB | tgpool | blobs: chunking, encryption, stored files and their forwarded copies, replicator, packing |
 | s3 | 8084 | yes | OBJ | blobstore | S3 protocol and the catalog of buckets and objects |
 | iam | 8085 | yes | IAM | none | access keys, SigV4 verification, master token, coarse permissions |
-| recovery | 8086 | yes | RCV | tgpool | snapshots of the databases into Telegram, restore |
 
 ## Reading order
 
@@ -42,7 +40,7 @@ env/<env>.example/<name>.env   per-service configuration templates (copied to th
 3. A topic file from the `Topics` section of that `SERVICE.md`, only if the task needs it.
 4. The code. For a cross-service task, also the `SERVICE.md` of each service it touches.
 
-`docs/shared.md` is read when the task touches errors, identity headers, outbox, outbound clients or copied code.
+`docs/shared.md` is read when the task touches errors, identity headers, outbox, events, wake-up signals, outbound clients or copied code.
 
 - Before changing code run `python3 tools/docscheck.py affected <file...>` with the files you will change, and read every `docs/decisions/BD-nnnn.md` it lists. A change must not contradict an accepted decision.
 
@@ -57,7 +55,7 @@ env/<env>.example/<name>.env   per-service configuration templates (copied to th
 | Database schema | `internal/migrations/*.sql` |
 | What a service is for, boundaries, invariants, failure behavior | `services/<name>/SERVICE.md` |
 | Behavior of a complex domain | `services/<name>/docs/<topic>.md` |
-| Errors, identity headers, outbox, retries, copied code | `docs/shared.md` |
+| Errors, identity headers, outbox, events, wake-up signals, retries, copied code | `docs/shared.md` |
 | Why a choice was made, the alternatives rejected | `docs/decisions/BD-nnnn.md` |
 
 A fact is written in exactly one place. Everything else links to it.
@@ -140,12 +138,16 @@ When a change adds or removes a service, follow `Creating a service` and update 
 
 ## Creating a service
 
-For a new service. Start from `docs/project.md` and copy `services/template`.
+For a new service. Start from `docs/project.md` and use `services/iam` as the reference.
 
-1. Copy `services/template` to `services/<name>`. Rename `cmd/template` to `cmd/<name>`; replace `template`, `TEMPLATE` and `TPL` everywhere: module path `project/<name>` in `go.mod` and in imports, `.air.toml`, both Dockerfiles (build path, binary, `EXPOSE`), the env variable prefix, the argument of `health.Run`. Do not copy `tmp/`.
+1. Create in `services/<name>`:
+   - `go.mod` with module path `project/<name>`;
+   - `.air.toml`, `Dockerfile.dev`, `Dockerfile.prod`, `.dockerignore`, `.gitignore`;
+   - `cmd/<name>/main.go`, with the `healthcheck` argument;
+   - `internal/config`, `internal/platform` (copied), `internal/api`, `internal/service`, `internal/repo`, `internal/migrations`.
 2. Pick a port that no row of the table above uses and use it in the config default, `EXPOSE`, the compose healthcheck and the table of this file.
-3. With a database: add the name to `POSTGRES_SERVICES` and `DB_PASSWORD_<NAME>` in `env/dev.example/postgres.env` and `env/prod.example/postgres.env`, and write `<NAME>_DATABASE_URL`. Without a database (`db: none`): delete `internal/repo` and `internal/migrations`, the database variables and the `depends_on: postgres` of the compose block, and the `/healthz` check of the database; then run `go mod tidy`.
-4. Add the service to `docker-compose.dev.yml` and `docker-compose.prod.yml` by copying the `template` block. A service publishes no port; only `gateway` does. A route in the gateway is added only when the service must be reachable from outside.
+3. With a database: add the name to `POSTGRES_SERVICES` and `DB_PASSWORD_<NAME>` in `env/dev.example/postgres.env` and `env/prod.example/postgres.env`, and write `<NAME>_DATABASE_URL`. Without a database (`db: none`): no `internal/repo`, `internal/migrations`, database variables, `depends_on: postgres` or database check in `/healthz`.
+4. Add the service to `docker-compose.dev.yml` and `docker-compose.prod.yml`. A service publishes no port; only `gateway` does. A route in the gateway is added only when the service must be reachable from outside.
 5. Create `env/dev.example/<name>.env` and `env/prod.example/<name>.env` with the same variables and comments; secrets are `CHANGE_ME` in the prod example, and `internal/config/config.go` rejects `CHANGE_ME` for every secret variable in every environment. A service has no behavior that depends on the environment: dev and prod differ only in env values.
 6. Write `services/<name>/SERVICE.md` from `docs/service-template.md` and add the row to the table of this file. Add the role of the service to the table and the sections of `docs/project.md`, and keep its facts in `SERVICE.md` (and topic files).
 7. Commit `go.mod` and `go.sum`; run the checks below.
@@ -172,7 +174,7 @@ All of them pass, or the failure is reported with its output; a check that canno
 
 - A change contradicts an accepted decision, or a decision needs a `Why` that nobody has given (see `Decisions`).
 - A step needs something only the owner has: a bot token, a chat id, the master key, a production secret, a host. Running the compose stack needs a real test bot, so an agent can validate it only with `docker compose config` and image builds.
-- The task needs a choice that `docs/project.md` lists as an open point and that changes behavior (for example the chat type of data chats).
+- The task needs a choice that `docs/project.md` lists as an open point and that changes behavior (for example the Telegram kind of storage chats).
 - The code and `docs/project.md` disagree and the right one is not obvious.
 
 State the question, the options and what the task blocks; continue with the parts that do not depend on the answer.

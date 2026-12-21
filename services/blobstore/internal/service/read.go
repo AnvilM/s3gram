@@ -105,12 +105,17 @@ func dataCorrupted() *httpx.APIError {
 // readFailure maps an error that happened before the first byte to the answer.
 func (s *Service) readFailure(ctx context.Context, id uuid.UUID, err error) error {
 	var apiErr *httpx.APIError
+	var limit *tgpool.LimitError
 	switch {
 	case errors.As(err, &apiErr):
 		return err
+	case errors.As(err, &limit):
+		return httpx.RateLimited(http.StatusServiceUnavailable, limit.RetryAfter)
 	case errors.Is(err, errNoReadableFile):
 		s.log.WarnContext(ctx, "no readable copy of a chunk", "blob_id", id)
-		return httpx.UpstreamUnavailable(http.StatusServiceUnavailable, "no readable copy of the data")
+		unreadable := httpx.UpstreamUnavailable(http.StatusServiceUnavailable, "no readable copy of the data")
+		unreadable.RetryAfter = unreadableRetryAfter
+		return unreadable
 	case errors.Is(err, sealed.ErrCorrupt), errors.Is(err, tgpool.ErrNotFound), errors.Is(err, tgpool.ErrLength):
 		s.log.ErrorContext(ctx, "blob data is corrupt", "blob_id", id, "err", err)
 		return dataCorrupted()
@@ -119,6 +124,9 @@ func (s *Service) readFailure(ctx context.Context, id uuid.UUID, err error) erro
 		return httpx.UpstreamUnavailable(http.StatusServiceUnavailable, "storage backend unavailable")
 	}
 }
+
+// unreadableRetryAfter is the wait that a read without a readable copy asks for.
+const unreadableRetryAfter = 30 * time.Second
 
 // errNoReadableFile means that every ok file of a chunk is behind a bot or chat that tgpool cannot use. It says
 // nothing about the files themselves.
@@ -140,15 +148,21 @@ func (s *Service) readableFiles(files []repo.File) []repo.File {
 // is delivered. It starts at a rotating file; a missing file, a failed
 // verification or a failed call moves on to the next one. A file that is
 // missing or fails verification is marked bad, a failed call says nothing
-// about the file. When no file is readable the answer is a failure of the
-// backend, not of the data.
+// about the file. A chunk without a readable file has its group made due for repair at once. A send limit says nothing about the file either; when limits
+// are all that stands in the way the answer is the LimitError with the shortest
+// wait. When no file is readable the answer is a failure of the backend, not of
+// the data.
 func (s *Service) openChunk(ctx context.Context, id uuid.UUID, dataKey []byte, p chunkPlan) (*sealed.FrameReader, io.Closer, repo.File, error) {
 	files := s.readableFiles(p.ref.Files)
 	if len(files) == 0 {
+		s.scheduleRepair(context.WithoutCancel(ctx), p.ref.Files[0].ID)
 		return nil, nil, repo.File{}, errNoReadableFile
 	}
 	start := int(s.rotation.Add(1) % uint64(len(files)))
 	var failure error
+	var limited *tgpool.LimitError
+	// broken reports a failed call that is neither a send limit nor a fault of the file.
+	var broken bool
 	for i := range files {
 		f := files[(start+i)%len(files)]
 		fr, body, err := s.openChunkFile(ctx, id, dataKey, p, f.Location)
@@ -165,8 +179,18 @@ func (s *Service) openChunk(ctx context.Context, id uuid.UUID, dataKey []byte, p
 			}
 			continue
 		}
+		var limit *tgpool.LimitError
+		if errors.As(err, &limit) {
+			if limited == nil || limit.RetryAfter < limited.RetryAfter {
+				limited = limit
+			}
+			continue
+		}
 		s.log.WarnContext(ctx, "read of a stored file failed, trying another replica", "blob_id", id, "chunk", p.ref.Index, "err", err)
-		failure = err
+		failure, broken = err, true
+	}
+	if limited != nil && !broken {
+		return nil, nil, repo.File{}, limited
 	}
 	return nil, nil, repo.File{}, failure
 }
@@ -184,8 +208,13 @@ func (s *Service) markBad(ctx context.Context, id uuid.UUID, f repo.File, cause 
 		s.log.ErrorContext(ctx, "mark stored file bad failed", "file_id", f.ID, "err", err)
 		return
 	}
-	if err := s.repo.ScheduleRepairOfFile(ctx, f.ID, time.Now().UTC()); err != nil {
-		s.log.ErrorContext(ctx, "schedule repair failed", "file_id", f.ID, "err", err)
+	s.scheduleRepair(ctx, f.ID)
+}
+
+// scheduleRepair makes the group of a stored file due for repair at once.
+func (s *Service) scheduleRepair(ctx context.Context, fileID int64) {
+	if err := s.repo.ScheduleRepairOfFile(ctx, fileID, time.Now().UTC()); err != nil {
+		s.log.ErrorContext(ctx, "schedule repair failed", "file_id", fileID, "err", err)
 	}
 }
 
@@ -274,13 +303,29 @@ func (b *blobReader) openNext() error {
 	return nil
 }
 
+// openLater opens a chunk after bytes were delivered: the answer cannot report a send limit any more, so the
+// reader waits it out.
+func (b *blobReader) openLater() error {
+	var waited time.Duration
+	for {
+		err := b.openNext()
+		var limit *tgpool.LimitError
+		if !errors.As(err, &limit) {
+			return err
+		}
+		if err := b.svc.waitLimit(b.ctx, &waited, limit); err != nil {
+			return err
+		}
+	}
+}
+
 func (b *blobReader) Read(p []byte) (int, error) {
 	for {
 		if b.cur == nil {
 			if b.next >= len(b.plans) {
 				return 0, io.EOF
 			}
-			if err := b.openNext(); err != nil {
+			if err := b.openLater(); err != nil {
 				return 0, err
 			}
 		}

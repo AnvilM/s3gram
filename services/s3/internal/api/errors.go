@@ -5,6 +5,8 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"strconv"
+	"time"
 
 	"project/s3/internal/platform/httpx"
 	"project/s3/internal/s3err"
@@ -46,6 +48,10 @@ func writeError(w http.ResponseWriter, r *http.Request, err error) {
 	}
 
 	status := se.Status()
+	if se.RetryAfter > 0 {
+		// Retry-After is in whole seconds, rounded up.
+		w.Header().Set("Retry-After", strconv.FormatInt(int64((se.RetryAfter+time.Second-1)/time.Second), 10))
+	}
 	if status == http.StatusNotModified || r.Method == http.MethodHead {
 		w.WriteHeader(status)
 		return

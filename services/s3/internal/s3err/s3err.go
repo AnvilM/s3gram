@@ -6,6 +6,7 @@ package s3err
 import (
 	"fmt"
 	"net/http"
+	"time"
 )
 
 // S3 error codes used by the service.
@@ -28,6 +29,7 @@ const (
 	MethodNotAllowed          = "MethodNotAllowed"
 	NotImplemented            = "NotImplemented"
 	ServiceUnavailable        = "ServiceUnavailable"
+	SlowDown                  = "SlowDown"
 	InternalError             = "InternalError"
 	AccessDenied              = "AccessDenied"
 	NoSuchUpload              = "NoSuchUpload"
@@ -56,6 +58,7 @@ var statuses = map[string]int{
 	MethodNotAllowed:          http.StatusMethodNotAllowed,
 	NotImplemented:            http.StatusNotImplemented,
 	ServiceUnavailable:        http.StatusServiceUnavailable,
+	SlowDown:                  http.StatusServiceUnavailable,
 	InternalError:             http.StatusInternalServerError,
 	AccessDenied:              http.StatusForbidden,
 	NoSuchUpload:              http.StatusNotFound,
@@ -69,6 +72,8 @@ var statuses = map[string]int{
 type Error struct {
 	Code    string
 	Message string
+	// RetryAfter, when above zero, is sent as the Retry-After header.
+	RetryAfter time.Duration
 }
 
 // New returns an Error with the code and message.
@@ -94,6 +99,18 @@ func (e *Error) Status() int {
 // Unavailable is ServiceUnavailable: the storage behind the catalog cannot be reached.
 func Unavailable() *Error {
 	return New(ServiceUnavailable, "Reduce your request rate or try again later.")
+}
+
+// UnavailableAfter is Unavailable with the wait after which a retry can succeed.
+func UnavailableAfter(retryAfter time.Duration) *Error {
+	e := Unavailable()
+	e.RetryAfter = retryAfter
+	return e
+}
+
+// SlowDownAfter is SlowDown: the send limits of the storage do not let the request run before retryAfter.
+func SlowDownAfter(retryAfter time.Duration) *Error {
+	return &Error{Code: SlowDown, Message: "Please reduce your request rate.", RetryAfter: retryAfter}
 }
 
 // Denied is AccessDenied: the request carries no caller identity.

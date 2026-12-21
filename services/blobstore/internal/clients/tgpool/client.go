@@ -1,6 +1,6 @@
 // Package tgpool is the client of the tgpool service: put a file, copy it by
-// forwarding, read a byte range of it, delete it, and ask which bots and chats
-// cannot be used.
+// forwarding, read a byte range of it, delete it, ask which bots and chats
+// cannot be used, and ask when an upload can be sent.
 package tgpool
 
 import (
@@ -13,6 +13,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -25,16 +26,37 @@ const (
 	retryBackoff = 200 * time.Millisecond
 	// maxJSONBody bounds the JSON answers of tgpool.
 	maxJSONBody = 64 << 10
+	// maxPoolHealthBody bounds the pool health, whose topology grows with the number of chats and their sources.
+	maxPoolHealthBody = 4 << 20
+	// codeNoTarget is the error code of an upload that nothing can take.
+	codeNoTarget = "no_target"
+	// minLimitWait is the wait of a limit answer that names none, so that no caller spins.
+	minLimitWait = time.Second
 )
 
 var (
 	// ErrNotFound reports that tgpool has no such file, or that the source message of a copy is gone.
 	ErrNotFound = errors.New("tgpool: file not found")
-	// ErrCopyUnsupported reports that tgpool cannot copy the file by forwarding it; the caller resends the bytes.
-	ErrCopyUnsupported = errors.New("tgpool: forwarding is impossible")
+	// ErrCannotForward reports that no bot can forward the message from its source chat.
+	ErrCannotForward = errors.New("tgpool: forwarding is impossible")
 	// ErrLength reports a read answer whose length differs from the requested one.
 	ErrLength = errors.New("tgpool: unexpected read length")
+	// ErrNoTarget reports that no bot and chat can take the upload; the error that carries the wait is a NoTargetError.
+	ErrNoTarget = errors.New("tgpool: no target")
 )
+
+// LimitError reports that a send limit stands in the way for RetryAfter; nothing was stored.
+type LimitError struct{ RetryAfter time.Duration }
+
+func (e *LimitError) Error() string { return "tgpool: send limit, retry after " + e.RetryAfter.String() }
+
+// NoTargetError is ErrNoTarget with the wait that tgpool asks for.
+type NoTargetError struct{ RetryAfter time.Duration }
+
+func (e *NoTargetError) Error() string { return ErrNoTarget.Error() }
+
+// Is makes errors.Is(err, ErrNoTarget) true.
+func (e *NoTargetError) Is(target error) bool { return target == ErrNoTarget }
 
 // Location identifies one stored file; tgpool gives it out and expects it back.
 type Location struct {
@@ -45,52 +67,32 @@ type Location struct {
 	FileUniqueID string `json:"file_unique_id"`
 }
 
-// Pair is a (bot, chat) combination that a file can be sent through.
-type Pair struct {
-	BotID  int64
-	ChatID int64
-}
-
-// Purposes of an upload.
-const (
-	// PurposeIngest is the first copy of a new stored file.
-	PurposeIngest = "ingest"
-	// PurposeReplicate is a further copy of a stored file.
-	PurposeReplicate = "replicate"
-)
-
-// PutOptions tell tgpool where an upload may go.
-type PutOptions struct {
-	// Purpose is PurposeIngest or PurposeReplicate.
-	Purpose string
-	// Pool is the name of the pool the copy belongs to.
-	Pool string
-	// Avoid lists (bot, chat) pairs that tgpool should avoid.
-	Avoid []Pair
-}
-
-// CopyRequest asks tgpool to copy a stored file into a pool by forwarding it.
+// CopyRequest asks tgpool to copy a stored file by forwarding it into one of the target chats.
 type CopyRequest struct {
 	// Source is the file to copy; its bot may be unreadable, its chat must not be.
-	Source Location
+	Source Location `json:"source"`
 	// Size is the stored size of the source, which the copy must have too.
-	Size int64
-	// Pool is the name of the pool the copy belongs to.
-	Pool string
-	// Avoid lists (bot, chat) pairs that tgpool should avoid; a chat of the list is never used.
-	Avoid []Pair
+	Size int64 `json:"size"`
+	// TargetChatIDs are the chats that may receive the copy; never empty.
+	TargetChatIDs []int64 `json:"target_chat_ids"`
 }
 
-type copyPair struct {
-	BotID  int64 `json:"bot_id"`
-	ChatID int64 `json:"chat_id"`
-}
+// Types of a chat.
+const (
+	ChatStorage = "storage"
+	ChatForward = "forward"
+)
 
-type copyBody struct {
-	Source Location   `json:"source"`
-	Size   int64      `json:"size"`
-	Pool   string     `json:"pool"`
-	Avoid  []copyPair `json:"avoid"`
+// StateDraining is the admin state of a chat that is being evacuated.
+const StateDraining = "draining"
+
+// Chat is a chat that is not deleted, as the topology of the pool.
+type Chat struct {
+	ID         int64  `json:"id"`
+	Type       string `json:"type"`
+	AdminState string `json:"admin_state"`
+	// SourceChatIDs are the storage chats that a forward chat copies.
+	SourceChatIDs []int64 `json:"source_chat_ids"`
 }
 
 // PoolHealth is the answer of tgpool about the bots and chats that cannot be used.
@@ -104,6 +106,13 @@ type PoolHealth struct {
 	DrainingChats []int64 `json:"draining_chats"`
 	// ForwardableChats are the ids of chats in which a usable bot can forward a message.
 	ForwardableChats []int64 `json:"forwardable_chats"`
+	// DeletedBots and DeletedChats are the ids of deleted entities.
+	DeletedBots  []int64 `json:"deleted_bots"`
+	DeletedChats []int64 `json:"deleted_chats"`
+	// Chats are the chats that are not deleted, in id order.
+	Chats []Chat `json:"chats"`
+	// Revision is the last pool event that these sets contain.
+	Revision int64 `json:"revision"`
 }
 
 // Stored is the answer of Put and Copy.
@@ -124,49 +133,47 @@ type locationRequest struct {
 
 // Client calls tgpool.
 type Client struct {
-	base     string
-	http     *http.Client
-	timeout  time.Duration
-	transfer time.Duration
+	base    string
+	http    *http.Client
+	timeout time.Duration
+	idle    time.Duration
 }
 
-// New creates a Client. timeout bounds calls without large bodies, transfer
-// bounds uploads and reads.
-func New(baseURL string, timeout, transfer time.Duration) *Client {
+// New creates a Client. timeout bounds calls without large bodies, idle bounds
+// the time in which an upload or a read makes no progress.
+func New(baseURL string, timeout, idle time.Duration) *Client {
 	t := http.DefaultTransport.(*http.Transport).Clone()
 	t.MaxIdleConnsPerHost = 16
 	return &Client{
-		base:     strings.TrimRight(baseURL, "/"),
-		http:     &http.Client{Transport: t},
-		timeout:  timeout,
-		transfer: transfer,
+		base:    strings.TrimRight(baseURL, "/"),
+		http:    &http.Client{Transport: t},
+		timeout: timeout,
+		idle:    idle,
 	}
 }
 
-// Put uploads one stored file. It is not retried.
-func (c *Client) Put(ctx context.Context, body io.Reader, opts PutOptions) (Stored, error) {
-	ctx, cancel := context.WithTimeout(ctx, c.transfer)
-	defer cancel()
+// Put uploads one stored file into a storage chat. It is not retried. A send limit is a LimitError and the lack
+// of a usable target is ErrNoTarget.
+func (c *Client) Put(ctx context.Context, body io.Reader) (Stored, error) {
+	ctx, idle := withIdle(ctx, c.idle)
+	defer idle.stop()
 
-	q := url.Values{}
-	q.Set("purpose", opts.Purpose)
-	q.Set("pool", opts.Pool)
-	for _, p := range opts.Avoid {
-		q.Add("avoid", fmt.Sprintf("%d:%d", p.BotID, p.ChatID))
-	}
-	target := c.base + "/internal/v1/files?" + q.Encode()
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, target, body)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.base+"/internal/v1/files", body)
 	if err != nil {
 		return Stored{}, fmt.Errorf("build put request: %w", err)
 	}
 	req.Header.Set("Content-Type", "application/octet-stream")
+	// tgpool refuses a limited upload before it reads the body, so the body waits for its go-ahead.
+	req.Header.Set("Expect", "100-continue")
 	setRequestID(ctx, req)
+	idle.watch(req)
 
 	resp, err := c.http.Do(req)
 	if err != nil {
 		return Stored{}, unavailable(ctx, "put", cleanErr(err))
 	}
 	defer resp.Body.Close()
+	idle.reset()
 	if resp.StatusCode != http.StatusCreated {
 		return Stored{}, statusError(ctx, "put", resp)
 	}
@@ -177,14 +184,11 @@ func (c *Client) Put(ctx context.Context, body io.Reader, opts PutOptions) (Stor
 	return out, nil
 }
 
-// Copy forwards a stored file into a chat of a pool. It is not retried: a failed forward may have left a message.
-// A forward that tgpool cannot do is ErrCopyUnsupported, a source message that is gone is ErrNotFound.
+// Copy forwards a stored file into one of the target chats. It is not retried: a failed forward may have left a
+// message. A source that cannot be forwarded from is ErrCannotForward, a source message that is gone is
+// ErrNotFound, a send limit is a LimitError and the lack of a usable target is ErrNoTarget.
 func (c *Client) Copy(ctx context.Context, r CopyRequest) (Stored, error) {
-	body := copyBody{Source: r.Source, Size: r.Size, Pool: r.Pool, Avoid: make([]copyPair, len(r.Avoid))}
-	for i, p := range r.Avoid {
-		body.Avoid[i] = copyPair{BotID: p.BotID, ChatID: p.ChatID}
-	}
-	payload, err := json.Marshal(body)
+	payload, err := json.Marshal(r)
 	if err != nil {
 		return Stored{}, fmt.Errorf("encode copy request: %w", err)
 	}
@@ -204,7 +208,7 @@ func (c *Client) Copy(ctx context.Context, r CopyRequest) (Stored, error) {
 	switch resp.StatusCode {
 	case http.StatusCreated:
 	case http.StatusConflict:
-		return Stored{}, ErrCopyUnsupported
+		return Stored{}, ErrCannotForward
 	default:
 		return Stored{}, statusError(ctx, "copy", resp)
 	}
@@ -228,37 +232,60 @@ func (c *Client) PoolHealth(ctx context.Context) (PoolHealth, error) {
 		return PoolHealth{}, statusError(ctx, "pool health", resp)
 	}
 	var out PoolHealth
-	if err := json.NewDecoder(io.LimitReader(resp.Body, maxJSONBody)).Decode(&out); err != nil {
+	if err := json.NewDecoder(io.LimitReader(resp.Body, maxPoolHealthBody)).Decode(&out); err != nil {
 		return PoolHealth{}, fmt.Errorf("decode pool health: %w", err)
 	}
 	return out, nil
 }
 
+// Capacity returns the wait until an upload can be sent, 0 when one can be sent now. It reserves nothing. It is
+// idempotent and retried. The lack of a usable target is ErrNoTarget.
+func (c *Client) Capacity(ctx context.Context) (time.Duration, error) {
+	ctx, cancel := context.WithTimeout(ctx, c.timeout)
+	defer cancel()
+	resp, err := c.request(ctx, http.MethodGet, "capacity", "/internal/v1/capacity", nil)
+	if err != nil {
+		return 0, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return 0, statusError(ctx, "capacity", resp)
+	}
+	var out struct {
+		RetryAfterMS int64 `json:"retry_after_ms"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, maxJSONBody)).Decode(&out); err != nil {
+		return 0, fmt.Errorf("decode capacity: %w", err)
+	}
+	return time.Duration(out.RetryAfterMS) * time.Millisecond, nil
+}
+
 // ReadRange returns length bytes of the file starting at offset. The caller must
-// close the body. A read is retried before its first byte.
+// close the body. A read is retried before its first byte. A send limit is a LimitError.
 func (c *Client) ReadRange(ctx context.Context, loc Location, offset, length int64) (io.ReadCloser, error) {
 	payload, err := json.Marshal(readRequest{Location: loc, Offset: offset, Length: length})
 	if err != nil {
 		return nil, fmt.Errorf("encode read request: %w", err)
 	}
-	ctx, cancel := context.WithTimeout(ctx, c.transfer)
+	ctx, idle := withIdle(ctx, c.idle)
 	resp, err := c.post(ctx, "read", "/internal/v1/files/read", payload)
 	if err != nil {
-		cancel()
+		idle.stop()
 		return nil, err
 	}
 	if resp.StatusCode != http.StatusOK {
 		err := statusError(ctx, "read", resp)
 		resp.Body.Close()
-		cancel()
+		idle.stop()
 		return nil, err
 	}
 	if resp.ContentLength != length {
 		resp.Body.Close()
-		cancel()
+		idle.stop()
 		return nil, ErrLength
 	}
-	return &cancelBody{ReadCloser: resp.Body, cancel: cancel}, nil
+	idle.reset()
+	return &responseBody{ReadCloser: resp.Body, timer: idle}, nil
 }
 
 // Delete removes a stored file. It is idempotent and retried.
@@ -281,7 +308,7 @@ func (c *Client) Delete(ctx context.Context, loc Location) error {
 }
 
 // post sends a JSON request and retries connection errors and 502/503/504
-// answers. It returns the first other answer.
+// answers. It returns the first other answer. A no_target answer is not retried.
 func (c *Client) post(ctx context.Context, op, path string, payload []byte) (*http.Response, error) {
 	return c.request(ctx, http.MethodPost, op, path, payload)
 }
@@ -315,6 +342,10 @@ func (c *Client) request(ctx context.Context, method, op, path string, payload [
 		if resp.StatusCode == http.StatusBadGateway || resp.StatusCode == http.StatusServiceUnavailable ||
 			resp.StatusCode == http.StatusGatewayTimeout {
 			last = fmt.Errorf("status %d", resp.StatusCode)
+			if resp.StatusCode == http.StatusServiceUnavailable && errorCode(resp.Body) == codeNoTarget {
+				resp.Body.Close()
+				return nil, &NoTargetError{RetryAfter: retryAfter(resp)}
+			}
 			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, maxJSONBody))
 			resp.Body.Close()
 			continue
@@ -329,6 +360,10 @@ func statusError(ctx context.Context, op string, resp *http.Response) error {
 	switch {
 	case resp.StatusCode == http.StatusNotFound:
 		return ErrNotFound
+	case resp.StatusCode == http.StatusTooManyRequests:
+		return &LimitError{RetryAfter: max(retryAfter(resp), minLimitWait)}
+	case resp.StatusCode == http.StatusServiceUnavailable && errorCode(resp.Body) == codeNoTarget:
+		return &NoTargetError{RetryAfter: retryAfter(resp)}
 	case resp.StatusCode >= 500:
 		return unavailable(ctx, op, fmt.Errorf("status %d", resp.StatusCode))
 	default:
@@ -336,8 +371,33 @@ func statusError(ctx context.Context, op string, resp *http.Response) error {
 	}
 }
 
+// errorCode reads the code of the error answer; it is empty when the body is not one.
+func errorCode(body io.Reader) string {
+	var out struct {
+		Error struct {
+			Code string `json:"code"`
+		} `json:"error"`
+	}
+	if err := json.NewDecoder(io.LimitReader(body, maxJSONBody)).Decode(&out); err != nil {
+		return ""
+	}
+	return out.Error.Code
+}
+
+// retryAfter reads the Retry-After header in seconds; it is 0 when there is none.
+func retryAfter(resp *http.Response) time.Duration {
+	seconds, err := strconv.ParseInt(resp.Header.Get("Retry-After"), 10, 64)
+	if err != nil || seconds < 0 {
+		return 0
+	}
+	return time.Duration(seconds) * time.Second
+}
+
 // unavailable logs the cause and returns the error that callers see.
 func unavailable(ctx context.Context, op string, cause error) error {
+	if errors.Is(context.Cause(ctx), errIdle) {
+		cause = errIdle
+	}
 	slog.WarnContext(ctx, "tgpool call failed", "op", op, "err", cause)
 	return httpx.UpstreamUnavailable(http.StatusServiceUnavailable, "storage backend unavailable")
 }
@@ -366,16 +426,4 @@ func sleep(ctx context.Context, d time.Duration) error {
 	case <-t.C:
 		return nil
 	}
-}
-
-// cancelBody releases the context of a read when its body is closed.
-type cancelBody struct {
-	io.ReadCloser
-	cancel context.CancelFunc
-}
-
-func (b *cancelBody) Close() error {
-	err := b.ReadCloser.Close()
-	b.cancel()
-	return err
 }

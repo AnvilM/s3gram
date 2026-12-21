@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"sync"
+	"time"
 
+	"project/blobstore/internal/clients/tgpool"
 	"project/blobstore/internal/repo"
 )
 
@@ -81,17 +83,34 @@ func (p *packer) run(ctx context.Context) {
 	}
 }
 
-// take removes from the queue the files of the next pack: the oldest ones that
-// fit under the stored file limit, the first one always. A file whose write was
-// cancelled is dropped.
+// take removes from the queue the files of the next pack.
 func (p *packer) take() []*packItem {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	var (
-		batch []*packItem
-		size  int64
-		i     int
-	)
+	return p.fill(nil, 0)
+}
+
+// refill drops the cancelled files of a pack that waited for a send limit and appends the queued ones that fit.
+func (p *packer) refill(batch []*packItem) []*packItem {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	kept := batch[:0]
+	var size int64
+	for _, it := range batch {
+		if err := it.ctx.Err(); err != nil {
+			it.done <- err
+			continue
+		}
+		kept = append(kept, it)
+		size += int64(len(it.file))
+	}
+	return p.fill(kept, size)
+}
+
+// fill moves files from the queue to a pack of size bytes: the oldest ones that fit under the stored file
+// limit, the first one of an empty pack always. A file whose write was cancelled is dropped. p.mu is held.
+func (p *packer) fill(batch []*packItem, size int64) []*packItem {
+	var i int
 	for ; i < len(p.queue); i++ {
 		it := p.queue[i]
 		if err := it.ctx.Err(); err != nil {
@@ -109,8 +128,29 @@ func (p *packer) take() []*packItem {
 	return batch
 }
 
-// flush uploads one pack and records it with all its chunks in one transaction.
+// flush uploads one pack and records it, and gives every file of it the result. While a send limit stands in
+// the way the pack waits and takes in what was queued meanwhile.
 func (p *packer) flush(ctx context.Context, batch []*packItem) {
+	var waited time.Duration
+	for len(batch) > 0 {
+		pack, chunks := assemble(batch)
+		err := p.record(ctx, pack, chunks)
+		var limit *tgpool.LimitError
+		if errors.As(err, &limit) {
+			if err = p.svc.waitLimit(ctx, &waited, limit); err == nil {
+				batch = p.refill(batch)
+				continue
+			}
+		}
+		for _, it := range batch {
+			it.done <- err
+		}
+		return
+	}
+}
+
+// assemble concatenates the files of a pack and places their chunks in it.
+func assemble(batch []*packItem) ([]byte, []repo.NewChunk) {
 	// INV BLB-12: a pack holds whole sealed chunk files one after another, so a chunk never spans two stored files and no two chunks overlap.
 	pack := batch[0].file
 	if len(batch) > 1 {
@@ -131,22 +171,18 @@ func (p *packer) flush(ctx context.Context, batch []*packItem) {
 		}
 		chunks[i] = c
 	}
-
-	err := p.record(ctx, pack, chunks)
-	for _, it := range batch {
-		it.done <- err
-	}
+	return pack, chunks
 }
 
-// record uploads the pack and inserts its group; a file that was uploaded but not recorded is deleted.
+// record uploads the pack once and inserts its group; a file that was uploaded but not recorded is deleted.
 func (p *packer) record(ctx context.Context, pack []byte, chunks []repo.NewChunk) error {
-	loc, err := p.svc.putFile(ctx, pack)
+	loc, err := p.svc.sendFile(ctx, pack)
 	if err != nil {
 		return err
 	}
 	err = p.svc.repo.InsertGroup(ctx, p.svc.newGroup(int64(len(pack)), loc, chunks))
 	if err != nil {
-		p.svc.dropFile(ctx, loc)
+		p.svc.dropFile(ctx, loc, int64(len(pack)))
 		return err
 	}
 	return nil

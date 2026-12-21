@@ -6,6 +6,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -19,9 +20,12 @@ func noSuchKey() *s3err.Error {
 	return s3err.New(s3err.NoSuchKey, "The specified key does not exist.")
 }
 
+// unavailableRetryAfter is the wait that a download of an unavailable object asks for.
+const unavailableRetryAfter = 30 * time.Second
+
 // Object returns an object of a bucket and, when withManifest is set, its
 // manifest; both belong to one snapshot of the catalog. The catalog alone
-// answers: blobstore is not called.
+// answers: blobstore is not called. A lost object is NoSuchKey.
 func (s *Service) Object(ctx context.Context, bucket string, key []byte, withManifest bool) (repo.Object, []repo.ManifestEntry, error) {
 	if err := validateKey(key); err != nil {
 		return repo.Object{}, nil, err
@@ -34,6 +38,9 @@ func (s *Service) Object(ctx context.Context, bucket string, key []byte, withMan
 		return repo.Object{}, nil, noSuchKey()
 	case err != nil:
 		return repo.Object{}, nil, err
+	}
+	if o.State == repo.BlobLost {
+		return repo.Object{}, nil, noSuchKey()
 	}
 	return o, manifest, nil
 }
@@ -64,15 +71,19 @@ func planParts(manifest []repo.ManifestEntry, start, length int64) []part {
 	return parts
 }
 
-// OpenRange returns a stream of the object bytes [start, start+length) of the
-// manifest. The first blob is opened before it returns, so that a failure
+// OpenRange returns a stream of the bytes [start, start+length) of an object
+// with its manifest. An unavailable object is ServiceUnavailable and blobstore is not called. The first blob is opened before it returns, so that a failure
 // before the first byte is an error of the call; a later failure is an error of Read.
-func (s *Service) OpenRange(ctx context.Context, manifest []repo.ManifestEntry, start, length int64) (io.ReadCloser, error) {
+// A send limit before the first byte is SlowDown; at a later blob the stream waits it out.
+func (s *Service) OpenRange(ctx context.Context, o repo.Object, manifest []repo.ManifestEntry, start, length int64) (io.ReadCloser, error) {
+	if o.State == repo.BlobUnavailable {
+		return nil, s3err.UnavailableAfter(unavailableRetryAfter)
+	}
 	parts := planParts(manifest, start, length)
 	if len(parts) == 0 {
 		return http.NoBody, nil
 	}
-	r := &objectReader{ctx: ctx, blobs: s.blobs, parts: parts}
+	r := &objectReader{ctx: ctx, blobs: s.blobs, parts: parts, limitWait: s.opts.ReadLimitWait}
 	if err := r.openNext(); err != nil {
 		return nil, readFailure(ctx, parts[0].blob, err)
 	}
@@ -88,7 +99,7 @@ func readFailure(ctx context.Context, blob uuid.UUID, err error) error {
 		slog.ErrorContext(ctx, "referenced blob cannot be read", "blob_id", blob, "err", err)
 		return s3err.Internal()
 	}
-	return err
+	return limitFailure(err)
 }
 
 // objectReader streams the parts of a range one after another.
@@ -99,6 +110,8 @@ type objectReader struct {
 	cur   io.ReadCloser
 	// left is the number of bytes cur still owes.
 	left int64
+	// limitWait bounds the total wait for send limits before one later part.
+	limitWait time.Duration
 }
 
 // openNext opens the next part.
@@ -113,13 +126,34 @@ func (r *objectReader) openNext() error {
 	return nil
 }
 
+// openLater opens a part after bytes were delivered: the answer cannot report a send limit any more, so the
+// reader waits it out until the request ends or the waits reach limitWait.
+func (r *objectReader) openLater() error {
+	var waited time.Duration
+	for {
+		err := r.openNext()
+		var limit *blobstore.LimitError
+		if !errors.As(err, &limit) || waited+limit.RetryAfter > r.limitWait {
+			return err
+		}
+		waited += limit.RetryAfter
+		t := time.NewTimer(limit.RetryAfter)
+		select {
+		case <-r.ctx.Done():
+			t.Stop()
+			return r.ctx.Err()
+		case <-t.C:
+		}
+	}
+}
+
 func (r *objectReader) Read(b []byte) (int, error) {
 	for {
 		if r.cur == nil {
 			if len(r.parts) == 0 {
 				return 0, io.EOF
 			}
-			if err := r.openNext(); err != nil {
+			if err := r.openLater(); err != nil {
 				return 0, readFailure(r.ctx, r.parts[0].blob, err)
 			}
 		}

@@ -1,5 +1,5 @@
 // Package blobstore is the client of the blobstore service: write a blob, read
-// a byte range of it, delete it.
+// a byte range of it, delete it, and ask when a write can be sent.
 package blobstore
 
 import (
@@ -29,6 +29,12 @@ const (
 	maxJSONBody = 64 << 10
 	// corruptedCode is the error code of a blob whose stored bytes fail verification.
 	corruptedCode = "data_corrupted"
+	// rateLimitedCode is the error code of a call that a send limit stands in the way of.
+	rateLimitedCode = "rate_limited"
+	// noTargetCode is the error code of a write that nothing can take.
+	noTargetCode = "no_target"
+	// minLimitWait is the wait of a limit answer that names none, so that no caller spins.
+	minLimitWait = time.Second
 
 	md5Size    = 16
 	sha256Size = 32
@@ -49,6 +55,18 @@ var (
 	ErrLength = errors.New("blobstore: unexpected read length")
 )
 
+// LimitError reports that a send limit stands in the way for RetryAfter.
+type LimitError struct{ RetryAfter time.Duration }
+
+func (e *LimitError) Error() string {
+	return "blobstore: send limit, retry after " + e.RetryAfter.String()
+}
+
+// NoTargetError reports that no bot and chat can take a write.
+type NoTargetError struct{ RetryAfter time.Duration }
+
+func (e *NoTargetError) Error() string { return "blobstore: no target" }
+
 // Stored is the answer of Put: the size and the hashes of the plaintext that was written.
 type Stored struct {
 	Size   int64
@@ -65,22 +83,22 @@ type putAnswer struct {
 
 // Client calls blobstore.
 type Client struct {
-	base     string
-	http     *http.Client
-	timeout  time.Duration
-	transfer time.Duration
+	base    string
+	http    *http.Client
+	timeout time.Duration
+	idle    time.Duration
 }
 
-// New creates a Client. timeout bounds calls without large bodies, transfer
-// bounds writes and reads.
-func New(baseURL string, timeout, transfer time.Duration) *Client {
+// New creates a Client. timeout bounds calls without large bodies, idle bounds
+// the time in which a write or a read makes no progress.
+func New(baseURL string, timeout, idle time.Duration) *Client {
 	t := http.DefaultTransport.(*http.Transport).Clone()
 	t.MaxIdleConnsPerHost = 16
 	return &Client{
-		base:     strings.TrimRight(baseURL, "/"),
-		http:     &http.Client{Transport: t},
-		timeout:  timeout,
-		transfer: transfer,
+		base:    strings.TrimRight(baseURL, "/"),
+		http:    &http.Client{Transport: t},
+		timeout: timeout,
+		idle:    idle,
 	}
 }
 
@@ -91,8 +109,8 @@ func (c *Client) blobURL(id uuid.UUID) string {
 // Put streams body to blobstore as the blob id. The length may be unknown. It
 // is not retried: the body cannot be replayed.
 func (c *Client) Put(ctx context.Context, id uuid.UUID, body io.Reader) (Stored, error) {
-	ctx, cancel := context.WithTimeout(ctx, c.transfer)
-	defer cancel()
+	ctx, idle := withIdle(ctx, c.idle)
+	defer idle.stop()
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodPut, c.blobURL(id), body)
 	if err != nil {
@@ -100,12 +118,14 @@ func (c *Client) Put(ctx context.Context, id uuid.UUID, body io.Reader) (Stored,
 	}
 	req.Header.Set("Content-Type", "application/octet-stream")
 	setRequestID(ctx, req)
+	idle.watch(req)
 
 	resp, err := c.http.Do(req)
 	if err != nil {
 		return Stored{}, unavailable(ctx, "put", cleanErr(err))
 	}
 	defer resp.Body.Close()
+	idle.reset()
 	if resp.StatusCode != http.StatusCreated {
 		return Stored{}, statusError(ctx, "put", resp)
 	}
@@ -124,31 +144,55 @@ func (c *Client) Put(ctx context.Context, id uuid.UUID, body io.Reader) (Stored,
 	return Stored{Size: ans.Size, MD5: md5sum, SHA256: sha}, nil
 }
 
+// Capacity returns the wait until a new write can be sent, 0 when it can be sent now. It reserves nothing. It is
+// idempotent and retried. When nothing can take a write the error is a NoTargetError.
+func (c *Client) Capacity(ctx context.Context) (time.Duration, error) {
+	ctx, cancel := context.WithTimeout(ctx, c.timeout)
+	defer cancel()
+	resp, err := c.do(ctx, "capacity", http.MethodGet, c.base+"/internal/v1/capacity")
+	if err != nil {
+		return 0, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return 0, statusError(ctx, "capacity", resp)
+	}
+	var out struct {
+		RetryAfterMS int64 `json:"retry_after_ms"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, maxJSONBody)).Decode(&out); err != nil {
+		return 0, fmt.Errorf("decode capacity: %w", err)
+	}
+	return time.Duration(out.RetryAfterMS) * time.Millisecond, nil
+}
+
 // Read returns length bytes of the blob starting at offset. The caller must
-// close the body. A read is retried before its first byte.
+// close the body. A read is retried before its first byte. A send limit is a
+// LimitError and is not retried.
 func (c *Client) Read(ctx context.Context, id uuid.UUID, offset, length int64) (io.ReadCloser, error) {
 	q := url.Values{}
 	q.Set("offset", strconv.FormatInt(offset, 10))
 	q.Set("length", strconv.FormatInt(length, 10))
 
-	ctx, cancel := context.WithTimeout(ctx, c.transfer)
+	ctx, idle := withIdle(ctx, c.idle)
 	resp, err := c.do(ctx, "read", http.MethodGet, c.blobURL(id)+"?"+q.Encode())
 	if err != nil {
-		cancel()
+		idle.stop()
 		return nil, err
 	}
 	if resp.StatusCode != http.StatusOK {
 		err := statusError(ctx, "read", resp)
 		resp.Body.Close()
-		cancel()
+		idle.stop()
 		return nil, err
 	}
 	if resp.ContentLength != length {
 		resp.Body.Close()
-		cancel()
+		idle.stop()
 		return nil, ErrLength
 	}
-	return &cancelBody{ReadCloser: resp.Body, cancel: cancel}, nil
+	idle.reset()
+	return &responseBody{ReadCloser: resp.Body, timer: idle}, nil
 }
 
 // Delete removes a blob. It is idempotent and retried.
@@ -168,7 +212,8 @@ func (c *Client) Delete(ctx context.Context, id uuid.UUID) error {
 
 // do sends a request without a body and retries connection errors and
 // 502/503/504 answers. It returns the first other answer; the caller closes its
-// body. A corrupted blob is reported at once, it is not retried.
+// body. A corrupted blob, a send limit and a missing target are reported at
+// once, they are not retried.
 func (c *Client) do(ctx context.Context, op, method, target string) (*http.Response, error) {
 	var last error
 	for attempt := 0; attempt <= retries; attempt++ {
@@ -193,6 +238,9 @@ func (c *Client) do(ctx context.Context, op, method, target string) (*http.Respo
 			if resp.StatusCode == http.StatusBadGateway && code == corruptedCode {
 				return nil, ErrCorrupted
 			}
+			if err := limitError(resp, code); err != nil {
+				return nil, err
+			}
 			last = fmt.Errorf("status %d", resp.StatusCode)
 			continue
 		}
@@ -215,6 +263,24 @@ func errorCode(resp *http.Response) string {
 	return body.Error.Code
 }
 
+// limitError returns the error of a 503 answer that names a send limit or a missing target, and nil for any other.
+func limitError(resp *http.Response, code string) error {
+	if resp.StatusCode != http.StatusServiceUnavailable {
+		return nil
+	}
+	var wait time.Duration
+	if seconds, err := strconv.ParseInt(resp.Header.Get("Retry-After"), 10, 64); err == nil && seconds > 0 {
+		wait = time.Duration(seconds) * time.Second
+	}
+	switch code {
+	case rateLimitedCode:
+		return &LimitError{RetryAfter: max(wait, minLimitWait)}
+	case noTargetCode:
+		return &NoTargetError{RetryAfter: wait}
+	}
+	return nil
+}
+
 // statusError turns an unexpected answer into an error.
 func statusError(ctx context.Context, op string, resp *http.Response) error {
 	switch {
@@ -228,6 +294,11 @@ func statusError(ctx context.Context, op string, resp *http.Response) error {
 		return ErrRange
 	case resp.StatusCode == http.StatusBadGateway && errorCode(resp) == corruptedCode:
 		return ErrCorrupted
+	case resp.StatusCode == http.StatusServiceUnavailable:
+		if err := limitError(resp, errorCode(resp)); err != nil {
+			return err
+		}
+		return unavailable(ctx, op, fmt.Errorf("status %d", resp.StatusCode))
 	case resp.StatusCode >= 500:
 		return unavailable(ctx, op, fmt.Errorf("status %d", resp.StatusCode))
 	default:
@@ -237,6 +308,9 @@ func statusError(ctx context.Context, op string, resp *http.Response) error {
 
 // unavailable logs the cause and returns the error that callers see.
 func unavailable(ctx context.Context, op string, cause error) error {
+	if errors.Is(context.Cause(ctx), errIdle) {
+		cause = errIdle
+	}
 	slog.WarnContext(ctx, "blobstore call failed", "op", op, "err", cause)
 	return httpx.UpstreamUnavailable(http.StatusServiceUnavailable, "blob storage unavailable")
 }
@@ -265,16 +339,4 @@ func sleep(ctx context.Context, d time.Duration) error {
 	case <-t.C:
 		return nil
 	}
-}
-
-// cancelBody releases the context of a read when its body is closed.
-type cancelBody struct {
-	io.ReadCloser
-	cancel context.CancelFunc
-}
-
-func (b *cancelBody) Close() error {
-	err := b.ReadCloser.Close()
-	b.cancel()
-	return err
 }

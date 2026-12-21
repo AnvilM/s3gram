@@ -1,7 +1,0 @@
-tmp/
-.git
-.gitignore
-.dockerignore
-Dockerfile.*
-.air.toml
-**/*_test.go
