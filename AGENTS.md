@@ -10,7 +10,7 @@ Run, build and env instructions for people: `README.md`.
 ```
 AGENTS.md                      this file
 docs/project.md                what the system is for: scope, services, data flows
-docs/shared.md                 conventions common to all services (errors, identity headers, outbox, events, wake-up signals, clients, copied code)
+docs/shared.md                 conventions common to all services (errors, identity headers, outbox, events, wake-up signals, clients, statistics, copied code)
 docs/service-template.md       template of SERVICE.md
 docs/decision-template.md      template of a decision file
 docs/decisions/BD-nnnn.md      why a choice was made over its alternatives; one file per decision
@@ -28,10 +28,12 @@ env/<env>.example/<name>.env   per-service configuration templates (copied to th
 | Service | Port | DB | ID | Calls | Role |
 |---|---|---|---|---|---|
 | gateway | 8080 | none | GWY | iam, s3, tgpool, blobstore (routing) | the only published service; nginx, routing, S3 endpoint, trusted identity headers |
-| tgpool | 8082 | yes | TGP | none | the only service that talks to Telegram |
-| blobstore | 8083 | yes | BLB | tgpool | blobs: chunking, encryption, stored files and their forwarded copies, replicator, packing |
+| tgpool | 8082 | yes | TGP | none | the only service that talks to Telegram; registry of bots and chats |
+| blobstore | 8083 | yes | BLB | tgpool | blobs: chunking, encryption, stored files and their forwarded copies, namespaces, replicator, packing |
 | s3 | 8084 | yes | OBJ | blobstore | S3 protocol and the catalog of buckets and objects |
 | iam | 8085 | yes | IAM | none | access keys, SigV4 verification, master token, coarse permissions |
+
+The port is that of the main server. `s3` also listens on 8086, which serves only its management routes.
 
 ## Reading order
 
@@ -40,7 +42,7 @@ env/<env>.example/<name>.env   per-service configuration templates (copied to th
 3. A topic file from the `Topics` section of that `SERVICE.md`, only if the task needs it.
 4. The code. For a cross-service task, also the `SERVICE.md` of each service it touches.
 
-`docs/shared.md` is read when the task touches errors, identity headers, outbox, events, wake-up signals, outbound clients or copied code.
+`docs/shared.md` is read when the task touches errors, identity headers, outbox, events, wake-up signals, outbound clients, statistics or copied code.
 
 - Before changing code run `python3 tools/docscheck.py affected <file...>` with the files you will change, and read every `docs/decisions/BD-nnnn.md` it lists. A change must not contradict an accepted decision.
 
@@ -55,7 +57,7 @@ env/<env>.example/<name>.env   per-service configuration templates (copied to th
 | Database schema | `internal/migrations/*.sql` |
 | What a service is for, boundaries, invariants, failure behavior | `services/<name>/SERVICE.md` |
 | Behavior of a complex domain | `services/<name>/docs/<topic>.md` |
-| Errors, identity headers, outbox, events, wake-up signals, retries, copied code | `docs/shared.md` |
+| Errors, identity headers, outbox, events, wake-up signals, retries, statistics, copied code | `docs/shared.md` |
 | Why a choice was made, the alternatives rejected | `docs/decisions/BD-nnnn.md` |
 
 A fact is written in exactly one place. Everything else links to it.

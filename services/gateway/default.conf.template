@@ -34,7 +34,6 @@ server {
     }
 
     client_max_body_size 1m;
-    limit_req_status 429;
     proxy_read_timeout ${GATEWAY_PROXY_TIMEOUT};
     proxy_send_timeout ${GATEWAY_PROXY_TIMEOUT};
 
@@ -42,14 +41,12 @@ server {
     error_page 403 = @e403;
     error_page 404 = @e404;
     error_page 413 = @e413;
-    error_page 429 = @e429;
     error_page 500 = @e500;
     error_page 502 503 504 = @e502;
 
     location @e401 { default_type application/json; return 401 '{"error":{"code":"unauthorized","message":"authentication required"}}'; }
     location @e403 { default_type application/json; return 403 '{"error":{"code":"forbidden","message":"forbidden"}}'; }
     location @e404 { default_type application/json; return 404 '{"error":{"code":"not_found","message":"not found"}}'; }
-    location @e429 { default_type application/json; return 429 '{"error":{"code":"rate_limited","message":"too many requests"}}'; }
     location @e413 { default_type application/json; return 413 '{"error":{"code":"payload_too_large","message":"payload too large"}}'; }
     location @e500 { default_type application/json; return 500 '{"error":{"code":"internal","message":"internal error"}}'; }
     location @e502 { default_type application/json; return 502 '{"error":{"code":"upstream_unavailable","message":"upstream unavailable"}}'; }
@@ -69,7 +66,7 @@ server {
     location ^~ /internal/ { return 404; }
 
     # Every location below overwrites X-Owner-Id through one of the snippets/hdr_*.conf files
-    # (hdr_anon, hdr_master, hdr_s3): a value sent by a client never reaches a service. INV GWY-1
+    # (hdr_master, hdr_s3): a value sent by a client never reaches a service. INV GWY-1
 
     # ---- master caller kind: iam verifies the master token ----
     location = /_auth_master {
@@ -81,31 +78,49 @@ server {
         include snippets/proxy_common.conf;
     }
 
-    # ---- access keys (iam admin routes) ----
+    # ---- access keys (iam management routes) ----
     # INV GWY-4
-    location ^~ /admin/v1/access-keys {
+    location ^~ /ctl/v1/access-keys {
         auth_request /_auth_master;
         include snippets/proxy_common.conf;
         include snippets/hdr_master.conf;
         proxy_pass http://iam:8085;
     }
 
-    # ---- pool registry (tgpool admin routes) ----
+    # ---- pool registry (tgpool management routes) ----
     # INV GWY-4
-    location ^~ /admin/v1/pool {
+    location ^~ /ctl/v1/pool {
         auth_request /_auth_master;
         include snippets/proxy_common.conf;
         include snippets/hdr_master.conf;
         proxy_pass http://tgpool:8082;
     }
 
-    # ---- storage usage (blobstore admin routes) ----
+    # ---- storage (blobstore management routes) ----
     # INV GWY-4
-    location ^~ /admin/v1/storage {
+    location ^~ /ctl/v1/storage {
         auth_request /_auth_master;
         include snippets/proxy_common.conf;
         include snippets/hdr_master.conf;
         proxy_pass http://blobstore:8083;
+    }
+
+    # ---- s3 management (s3 management listener) ----
+    # INV GWY-4
+    location ^~ /ctl/v1/s3 {
+        auth_request /_auth_master;
+        include snippets/proxy_common.conf;
+        include snippets/hdr_master.conf;
+        proxy_pass http://s3:8086;
+    }
+
+    # ---- authentication (iam management routes) ----
+    # INV GWY-4
+    location ^~ /ctl/v1/auth {
+        auth_request /_auth_master;
+        include snippets/proxy_common.conf;
+        include snippets/hdr_master.conf;
+        proxy_pass http://iam:8085;
     }
 
     # ---- everything else ----
@@ -129,13 +144,11 @@ server {
     # A failed verification is 401 from iam, a refused operation is 403.
     error_page 401 = @s3_signature;
     error_page 403 = @s3_denied;
-    error_page 429 = @s3_slowdown;
     error_page 500 = @s3_internal;
     error_page 502 503 504 = @s3_unavailable;
 
     location @s3_signature   { default_type application/xml; return 403 '<?xml version="1.0" encoding="UTF-8"?><Error><Code>SignatureDoesNotMatch</Code><Message>The request signature we calculated does not match the signature you provided.</Message><RequestId>$request_id</RequestId></Error>'; }
     location @s3_denied      { default_type application/xml; return 403 '<?xml version="1.0" encoding="UTF-8"?><Error><Code>AccessDenied</Code><Message>Access Denied</Message><RequestId>$request_id</RequestId></Error>'; }
-    location @s3_slowdown    { default_type application/xml; return 503 '<?xml version="1.0" encoding="UTF-8"?><Error><Code>SlowDown</Code><Message>Please reduce your request rate.</Message><RequestId>$request_id</RequestId></Error>'; }
     location @s3_internal    { default_type application/xml; return 500 '<?xml version="1.0" encoding="UTF-8"?><Error><Code>InternalError</Code><Message>We encountered an internal error. Please try again.</Message><RequestId>$request_id</RequestId></Error>'; }
     location @s3_unavailable { default_type application/xml; return 503 '<?xml version="1.0" encoding="UTF-8"?><Error><Code>ServiceUnavailable</Code><Message>Service is unable to handle request.</Message><RequestId>$request_id</RequestId></Error>'; }
 

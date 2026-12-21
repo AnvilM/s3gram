@@ -2,14 +2,18 @@ package repo
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 )
 
 // Group is a row of file_groups.
 type Group struct {
-	ID   int64
-	Size int64
+	ID     int64
+	Bucket string
+	Size   int64
 }
 
 // ScheduleRepairOfFile makes the group of a stored file due for repair at the given time, unless it is due earlier already.
@@ -30,7 +34,7 @@ type ClaimedGroup struct {
 	Lease time.Time
 }
 
-// ClaimRepair takes up to limit groups that are due for repair and that a chunk still refers to, and pushes
+// ClaimRepair takes up to limit groups that are due for repair and that a live blob still refers to, and pushes
 // their due time forward by the lease, so that no other worker takes them while they are repaired. A group
 // that is not finished within the lease becomes due again.
 func (r *Repo) ClaimRepair(ctx context.Context, limit int, lease time.Duration) ([]ClaimedGroup, error) {
@@ -39,7 +43,7 @@ WITH picked AS (
     SELECT g.id
     FROM file_groups g
     WHERE g.repair_due_at <= now()
-      AND EXISTS (SELECT 1 FROM chunks c WHERE c.group_id = g.id)
+      AND `+liveGroup+`
     ORDER BY g.repair_due_at, g.id
     LIMIT $1
     FOR UPDATE OF g SKIP LOCKED
@@ -47,7 +51,7 @@ WITH picked AS (
 UPDATE file_groups g SET repair_due_at = now() + make_interval(secs => $2)
 FROM picked
 WHERE g.id = picked.id
-RETURNING g.id, g.size, g.repair_due_at`, limit, lease.Seconds())
+RETURNING g.id, g.bucket, g.size, g.repair_due_at`, limit, lease.Seconds())
 	if err != nil {
 		return nil, fmt.Errorf("claim groups for repair: %w", err)
 	}
@@ -55,7 +59,7 @@ RETURNING g.id, g.size, g.repair_due_at`, limit, lease.Seconds())
 	var out []ClaimedGroup
 	for rows.Next() {
 		var c ClaimedGroup
-		if err := rows.Scan(&c.ID, &c.Size, &c.Lease); err != nil {
+		if err := rows.Scan(&c.ID, &c.Bucket, &c.Size, &c.Lease); err != nil {
 			return nil, fmt.Errorf("scan claimed group: %w", err)
 		}
 		out = append(out, c)
@@ -66,13 +70,13 @@ RETURNING g.id, g.size, g.repair_due_at`, limit, lease.Seconds())
 	return out, nil
 }
 
-// NextRepair returns the time until the earliest group with chunks is due for repair, zero when one is due
+// NextRepair returns the time until the earliest group of a live blob is due for repair, zero when one is due
 // already. ok is false when none is scheduled.
 func (r *Repo) NextRepair(ctx context.Context) (time.Duration, bool, error) {
 	return r.untilDue(ctx, `
 SELECT EXTRACT(EPOCH FROM min(g.repair_due_at) - now())::float8
 FROM file_groups g
-WHERE g.repair_due_at IS NOT NULL AND EXISTS (SELECT 1 FROM chunks c WHERE c.group_id = g.id)`)
+WHERE g.repair_due_at IS NOT NULL AND `+liveGroup)
 }
 
 // FinishRepair ends a claim: the group becomes due at the given time, or not due at all when due is nil.
@@ -86,41 +90,45 @@ UPDATE file_groups SET repair_due_at = $3 WHERE id = $1 AND repair_due_at = $2`,
 	return nil
 }
 
-// Requirements is what the chats of the pool require of every file group. A file is excluded when its bot or
-// chat is unreadable or draining. Every slice is non-nil.
+// Requirements is what the pool health says about the registry; together with the namespaces it decides which
+// copies a file group needs. A group needs a readable file in every storage chat of the namespace of its bucket.
+// Every slice is non-nil.
 type Requirements struct {
-	// StorageChats are the storage chats; a group needs a counted file in one of them.
+	// StorageChats are the registered chats of the type storage.
 	StorageChats []int64
-	// ForwardChats and SourceChats are parallel: a group with a file in SourceChats[i] needs a counted file in ForwardChats[i].
-	ForwardChats []int64
-	SourceChats  []int64
-	ExcludedBots  []int64
-	ExcludedChats []int64
+	// LiveBots and LiveChats are the registered bots and chats that are not dead.
+	LiveBots  []int64
+	LiveChats []int64
 }
 
 func (q Requirements) args() []any {
-	return []any{q.StorageChats, q.ForwardChats, q.SourceChats, q.ExcludedBots, q.ExcludedChats}
+	return []any{q.StorageChats, q.LiveBots, q.LiveChats}
 }
 
-// missingRequirement is true for a group g that misses a requirement; its parameters are Requirements.args.
-const missingRequirement = `(
-    (cardinality($1::bigint[]) > 0 AND NOT EXISTS (
-        SELECT 1 FROM stored_files s WHERE s.group_id = g.id AND s.state = 'ok'
-          AND s.chat_id = ANY($1::bigint[]) AND s.bot_id <> ALL($4::bigint[]) AND s.chat_id <> ALL($5::bigint[])))
-    OR EXISTS (
-        SELECT 1 FROM unnest($2::bigint[], $3::bigint[]) AS p(forward_id, source_id)
-        WHERE EXISTS (SELECT 1 FROM stored_files s WHERE s.group_id = g.id AND s.chat_id = p.source_id)
-          AND NOT EXISTS (SELECT 1 FROM stored_files s WHERE s.group_id = g.id AND s.state = 'ok'
-              AND s.chat_id = p.forward_id AND s.bot_id <> ALL($4::bigint[]) AND s.chat_id <> ALL($5::bigint[])))
-)`
+// namespaceOfGroup is the id of the namespace of a group g: that of its bucket, else the default one.
+const namespaceOfGroup = `COALESCE((SELECT n.id FROM namespaces n WHERE n.bucket = g.bucket),
+             (SELECT n.id FROM namespaces n WHERE n.bucket IS NULL))`
 
-// UnparkGroups makes due every group that is not scheduled, that a chunk refers to and that misses a
+// liveGroup is true for a group g that a chunk of a blob that is not deleted refers to.
+const liveGroup = `EXISTS (SELECT 1 FROM chunks c JOIN blobs b ON b.id = c.blob_id
+                     WHERE c.group_id = g.id AND b.state <> 'deleted')`
+
+// missingRequirement is true for a group g that misses a requirement; its parameters are Requirements.args.
+const missingRequirement = `EXISTS (
+    SELECT 1 FROM namespace_chats nc
+    WHERE nc.namespace_id = ` + namespaceOfGroup + `
+      AND nc.chat_id = ANY($1::bigint[])
+      AND NOT EXISTS (
+          SELECT 1 FROM stored_files s WHERE s.group_id = g.id AND s.state = 'ok' AND s.chat_id = nc.chat_id
+            AND s.bot_id = ANY($2::bigint[]) AND s.chat_id = ANY($3::bigint[])))`
+
+// UnparkGroups makes due every group that is not scheduled, that a live blob refers to and that misses a
 // requirement. It returns the number of groups it made due.
 func (r *Repo) UnparkGroups(ctx context.Context, need Requirements) (int64, error) {
 	tag, err := r.pool.Exec(ctx, `
 UPDATE file_groups g SET repair_due_at = now()
 WHERE g.repair_due_at IS NULL
-  AND EXISTS (SELECT 1 FROM chunks c WHERE c.group_id = g.id)
+  AND `+liveGroup+`
   AND `+missingRequirement, need.args()...)
 	if err != nil {
 		return 0, fmt.Errorf("unpark groups: %w", err)
@@ -131,71 +139,55 @@ WHERE g.repair_due_at IS NULL
 	return tag.RowsAffected(), nil
 }
 
-// scheduleForEntity makes every group that has an ok file matching column and that a chunk refers to due for
-// repair: at once when no ok file of the group is readable, at the given time otherwise, and never later than it
-// is due already.
-func (r *Repo) scheduleForEntity(ctx context.Context, column string, id int64, due time.Time, unreadableBots, unreadableChats []int64) (int64, error) {
-	tag, err := r.pool.Exec(ctx, `
-WITH affected AS (
-    SELECT g.id,
-           CASE WHEN EXISTS (SELECT 1 FROM stored_files s
-                             WHERE s.group_id = g.id AND s.state = 'ok'
-                               AND s.bot_id <> ALL($3::bigint[]) AND s.chat_id <> ALL($4::bigint[]))
-                THEN $2::timestamptz ELSE now() END AS due
-    FROM file_groups g
-    WHERE g.id IN (SELECT group_id FROM stored_files WHERE `+column+` = $1 AND state = 'ok')
-      AND EXISTS (SELECT 1 FROM chunks c WHERE c.group_id = g.id)
-)
-UPDATE file_groups g SET repair_due_at = LEAST(COALESCE(g.repair_due_at, a.due), a.due)
-FROM affected a
-WHERE g.id = a.id`, id, due, unreadableBots, unreadableChats)
-	if err != nil {
-		return 0, fmt.Errorf("schedule repair by %s: %w", column, err)
-	}
-	if tag.RowsAffected() > 0 {
-		r.due()
-	}
-	return tag.RowsAffected(), nil
-}
-
-// ScheduleRepairForBot schedules the repair of the groups that have an ok file stored by the bot. A group without
-// a readable copy, judged by the non-nil sets of unreadable bots and chats, is due at once; others at due. Groups
-// that no chunk refers to are left to the purge.
-func (r *Repo) ScheduleRepairForBot(ctx context.Context, botID int64, due time.Time, unreadableBots, unreadableChats []int64) (int64, error) {
-	return r.scheduleForEntity(ctx, "bot_id", botID, due, unreadableBots, unreadableChats)
-}
-
-// ScheduleRepairForChat is ScheduleRepairForBot for the files stored in a chat.
-func (r *Repo) ScheduleRepairForChat(ctx context.Context, chatID int64, due time.Time, unreadableBots, unreadableChats []int64) (int64, error) {
-	return r.scheduleForEntity(ctx, "chat_id", chatID, due, unreadableBots, unreadableChats)
-}
-
-// GroupHasChunks reports whether a chunk refers to the group.
-func (r *Repo) GroupHasChunks(ctx context.Context, groupID int64) (bool, error) {
-	var used bool
-	if err := r.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM chunks WHERE group_id = $1)`, groupID).Scan(&used); err != nil {
+// GroupLive reports whether a chunk of a blob that is not deleted refers to the group.
+func (r *Repo) GroupLive(ctx context.Context, groupID int64) (bool, error) {
+	var live bool
+	if err := r.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM file_groups g WHERE g.id = $1 AND `+liveGroup+`)`,
+		groupID).Scan(&live); err != nil {
 		return false, fmt.Errorf("select group chunks: %w", err)
 	}
-	return used, nil
+	return live, nil
 }
 
-// AddReplica records a new file of a group in the state ok. It reports false and records nothing when no chunk
-// refers to the group any more, because the purge may have removed it meanwhile.
-func (r *Repo) AddReplica(ctx context.Context, groupID int64, l Location) (bool, error) {
-	tag, err := r.pool.Exec(ctx, `
+// Replica is the outcome of AddReplica.
+type Replica struct {
+	// OK is false when nothing was recorded, because no live blob refers to the group any more.
+	OK bool
+	// FileID is the id of the row of the copy.
+	FileID int64
+	// First marks the first copy that the group got besides the file it was created with; Lag is then the time
+	// since the creation of the group.
+	First bool
+	Lag   time.Duration
+}
+
+// AddReplica records a new file of a group in the state ok. It records nothing when no live blob refers to the
+// group any more, because its blobs may have been deleted meanwhile.
+func (r *Repo) AddReplica(ctx context.Context, groupID int64, l Location) (Replica, error) {
+	// now() is the time of the transaction, so first_copy_at equals it only when this statement set it.
+	var first bool
+	var lagSeconds float64
+	var fileID int64
+	err := r.pool.QueryRow(ctx, `
 WITH added AS (
     INSERT INTO stored_files (group_id, bot_id, chat_id, message_id, file_id, file_unique_id, state)
     SELECT $1, $2, $3, $4, $5, $6, 'ok'
-    WHERE EXISTS (SELECT 1 FROM chunks WHERE group_id = $1)
-    RETURNING group_id
+    WHERE EXISTS (SELECT 1 FROM file_groups g WHERE g.id = $1 AND `+liveGroup+`)
+    RETURNING id, group_id
 )
-UPDATE file_groups SET availability_dirty = true WHERE id IN (SELECT group_id FROM added)`,
-		groupID, l.BotID, l.ChatID, l.MessageID, l.FileID, l.FileUniqueID)
+UPDATE file_groups g SET availability_dirty = true, first_copy_at = COALESCE(g.first_copy_at, now())
+WHERE g.id IN (SELECT group_id FROM added)
+RETURNING g.first_copy_at = now(), EXTRACT(EPOCH FROM now() - g.created_at)::float8, (SELECT id FROM added)`,
+		groupID, l.BotID, l.ChatID, l.MessageID, l.FileID, l.FileUniqueID).Scan(&first, &lagSeconds, &fileID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		r.dirty()
+		return Replica{}, nil
+	}
 	if err != nil {
-		return false, fmt.Errorf("insert replica: %w", err)
+		return Replica{}, fmt.Errorf("insert replica: %w", err)
 	}
 	r.dirty()
-	return tag.RowsAffected() == 1, nil
+	return Replica{OK: true, FileID: fileID, First: first, Lag: time.Duration(lagSeconds * float64(time.Second))}, nil
 }
 
 // DeleteStoredFile removes the row of one stored file.

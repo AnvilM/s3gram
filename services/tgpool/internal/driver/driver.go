@@ -28,8 +28,16 @@ type Pair struct {
 	ChatID int64
 }
 
+// Lists are the bots and chats that a send may use; the caller of tgpool names them.
+type Lists struct {
+	BotIDs  []int64
+	ChatIDs []int64
+}
+
 // PutOptions tell Put how to upload a file.
 type PutOptions struct {
+	// To are the bots and inbox chats that the upload may use.
+	To Lists
 	// Reserved, when set, is the pair that Reserve gave for this upload; the first attempt goes through it.
 	Reserved *Pair
 }
@@ -97,7 +105,7 @@ var (
 	ErrUnavailable = errors.New("storage unavailable")
 	// ErrBotRejected reports that Telegram refused a bot token.
 	ErrBotRejected = errors.New("bot token rejected")
-	// ErrCannotForward reports that a message cannot be copied by forwarding: no usable bot of the target chats has
+	// ErrCannotForward reports that a message cannot be copied by forwarding: no usable bot that the caller named has
 	// healthy links to the target and to the source chat, or the forwarded document is not the source file. It is
 	// final for this source; nothing uploads the bytes again.
 	ErrCannotForward = errors.New("forwarding is impossible")
@@ -116,15 +124,16 @@ type Stream struct {
 // Driver stores and serves stored files. Files are given as paths of local
 // spool files so that every attempt of an upload can reopen its source.
 type Driver interface {
-	// Reserve takes a send slot for an upload without waiting. It answers a LimitError when no slot is free.
-	Reserve() (Pair, error)
-	// Put stores the file at path in a storage chat through a bot that the registry selects.
+	// Reserve takes a send slot for an upload through the lists without waiting. It answers a LimitError when no
+	// slot is free.
+	Reserve(to Lists) (Pair, error)
+	// Put stores the file at path in an inbox chat of opts.To through a bot that the registry selects.
 	Put(ctx context.Context, path string, size int64, opts PutOptions) (Location, error)
-	// Copy forwards the message of the file at src into one of the target chats, through a bot that is attached
-	// to the target and has healthy links to the target and to the chat of src. size and the file unique id of src
-	// must equal those of the forwarded document. It answers ErrNotFound when the source message is gone and
-	// ErrCannotForward when forwarding cannot work.
-	Copy(ctx context.Context, src Location, size int64, targets []int64) (Location, error)
+	// Copy forwards the message of the file at src into one of the storage chats of to, through a bot of to that
+	// has healthy links to the target and to the chat of src. size and the file unique id of src must equal those of
+	// the forwarded document. It answers ErrNotFound when the source message is gone and ErrCannotForward when
+	// forwarding cannot work.
+	Copy(ctx context.Context, src Location, size int64, to Lists) (Location, error)
 	// Read returns Length bytes of the file starting at offset. A negative length
 	// means up to the end; a length beyond the end is clamped.
 	Read(ctx context.Context, loc Location, offset, length int64) (Stream, error)

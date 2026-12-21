@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -22,6 +23,8 @@ const (
 var (
 	// ErrExists reports that a blob with the id already exists.
 	ErrExists = errors.New("blob already exists")
+	// ErrNotWriting reports that no blob of the chunks of a file is being written any more.
+	ErrNotWriting = errors.New("blob is not being written")
 	// ErrNotFound reports that a blob does not exist.
 	ErrNotFound = errors.New("blob not found")
 )
@@ -65,6 +68,7 @@ type Location struct {
 // Blob is a row of blobs. Size is zero and WrappedKey is empty when the column is null.
 type Blob struct {
 	State      string
+	Bucket     string
 	Size       int64
 	WrappedKey []byte
 }
@@ -82,7 +86,11 @@ type NewChunk struct {
 // NewGroup is one stored file, as uploaded to every location in Files, with
 // the chunks it holds. A group with chunks is due for the replicator at once.
 type NewGroup struct {
+	// Bucket is the bucket of the blobs of every chunk; empty for a group without chunks.
+	Bucket string
 	Size   int64
+	// Packed says that the packer built the file of the chunks of small blobs.
+	Packed bool
 	Files  []Location
 	Chunks []NewChunk
 }
@@ -107,10 +115,10 @@ type ChunkRef struct {
 }
 
 // CreateBlob inserts a blob in state writing. It returns ErrExists when the id is taken.
-func (r *Repo) CreateBlob(ctx context.Context, id uuid.UUID, wrappedKey []byte) error {
+func (r *Repo) CreateBlob(ctx context.Context, id uuid.UUID, bucket string, wrappedKey []byte) error {
 	tag, err := r.pool.Exec(ctx,
-		`INSERT INTO blobs (id, state, wrapped_key) VALUES ($1, $2, $3) ON CONFLICT (id) DO NOTHING`,
-		id, StateWriting, wrappedKey)
+		`INSERT INTO blobs (id, state, bucket, wrapped_key) VALUES ($1, $2, $3, $4) ON CONFLICT (id) DO NOTHING`,
+		id, StateWriting, bucket, wrappedKey)
 	if err != nil {
 		return fmt.Errorf("insert blob: %w", err)
 	}
@@ -120,46 +128,87 @@ func (r *Repo) CreateBlob(ctx context.Context, id uuid.UUID, wrappedKey []byte) 
 	return nil
 }
 
-// InsertGroup records an uploaded stored file with its chunks in one transaction.
-func (r *Repo) InsertGroup(ctx context.Context, g NewGroup) error {
+// InsertGroup records an uploaded stored file with its chunks in one transaction. A chunk whose blob is not being
+// written any more is left out and its blob is reported in refused. When that leaves a file that had chunks without
+// any, nothing is recorded and the error is ErrNotWriting.
+func (r *Repo) InsertGroup(ctx context.Context, g NewGroup) (refused map[uuid.UUID]bool, err error) {
 	tx, err := r.pool.Begin(ctx)
 	if err != nil {
-		return fmt.Errorf("begin: %w", err)
+		return nil, fmt.Errorf("begin: %w", err)
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
 
+	chunks, refused, err := writableChunks(ctx, tx, g.Chunks)
+	if err != nil {
+		return nil, err
+	}
+	if len(g.Chunks) > 0 && len(chunks) == 0 {
+		return nil, ErrNotWriting
+	}
+
 	var groupID int64
 	if err := tx.QueryRow(ctx,
-		`INSERT INTO file_groups (size, repair_due_at, availability_dirty) VALUES ($1, CASE WHEN $2 THEN now() END, true) RETURNING id`,
-		g.Size, len(g.Chunks) > 0).Scan(&groupID); err != nil {
-		return fmt.Errorf("insert file group: %w", err)
+		`INSERT INTO file_groups (bucket, size, repair_due_at, availability_dirty, packed)
+		 VALUES ($1, $2, CASE WHEN $3 THEN now() END, true, $4) RETURNING id`,
+		g.Bucket, g.Size, len(chunks) > 0, g.Packed).Scan(&groupID); err != nil {
+		return nil, fmt.Errorf("insert file group: %w", err)
 	}
 	for _, l := range g.Files {
 		if _, err := tx.Exec(ctx,
 			`INSERT INTO stored_files (group_id, bot_id, chat_id, message_id, file_id, file_unique_id, state)
 			 VALUES ($1, $2, $3, $4, $5, $6, 'ok')`,
 			groupID, l.BotID, l.ChatID, l.MessageID, l.FileID, l.FileUniqueID); err != nil {
-			return fmt.Errorf("insert stored file: %w", err)
+			return nil, fmt.Errorf("insert stored file: %w", err)
 		}
 	}
-	for _, c := range g.Chunks {
+	for _, c := range chunks {
 		if _, err := tx.Exec(ctx,
 			`INSERT INTO chunks (blob_id, idx, plaintext_size, stored_size, group_id, group_offset)
 			 VALUES ($1, $2, $3, $4, $5, $6)`,
 			c.BlobID, c.Index, c.PlaintextSize, c.StoredSize, groupID, c.GroupOffset); err != nil {
-			return fmt.Errorf("insert chunk: %w", err)
+			return nil, fmt.Errorf("insert chunk: %w", err)
 		}
 	}
 	if err := tx.Commit(ctx); err != nil {
-		return fmt.Errorf("commit: %w", err)
+		return nil, fmt.Errorf("commit: %w", err)
 	}
 	r.dirty()
-	if len(g.Chunks) == 0 {
+	if len(chunks) == 0 {
 		r.purgeable()
 	} else {
 		r.due()
 	}
-	return nil
+	return refused, nil
+}
+
+// writableChunks returns the chunks whose blob is still being written and locks those blobs until the
+// transaction ends, so that none is deleted while its chunk is recorded.
+func writableChunks(ctx context.Context, tx pgx.Tx, chunks []NewChunk) ([]NewChunk, map[uuid.UUID]bool, error) {
+	if len(chunks) == 0 {
+		return nil, nil, nil
+	}
+	ids := make([]uuid.UUID, len(chunks))
+	for i, c := range chunks {
+		ids[i] = c.BlobID
+	}
+	rows, err := tx.Query(ctx, `SELECT id FROM blobs WHERE id = ANY($1) AND state = $2 ORDER BY id FOR SHARE`, ids, StateWriting)
+	if err != nil {
+		return nil, nil, fmt.Errorf("lock blobs of chunks: %w", err)
+	}
+	writing, err := pgx.CollectRows(rows, pgx.RowTo[uuid.UUID])
+	if err != nil {
+		return nil, nil, fmt.Errorf("read blobs of chunks: %w", err)
+	}
+	var out []NewChunk
+	refused := map[uuid.UUID]bool{}
+	for _, c := range chunks {
+		if slices.Contains(writing, c.BlobID) {
+			out = append(out, c)
+		} else {
+			refused[c.BlobID] = true
+		}
+	}
+	return out, refused, nil
 }
 
 // MarkFileBad marks a stored file that failed verification or could not be found.
@@ -199,15 +248,27 @@ SELECT count(*) FROM completed`, id, StateStored, size, md5, sha256, StateWritin
 	return stored == 1, nil
 }
 
-// MarkDeleted sets a blob deleted and drops its wrapped key in one statement.
+// MarkDeleted sets a blob deleted, drops its wrapped key in the same statement and acknowledges its erasure.
 // It is idempotent and succeeds for an unknown id.
 func (r *Repo) MarkDeleted(ctx context.Context, id uuid.UUID) error {
 	// INV BLB-4: the state change and the loss of the wrapped key are one transaction.
-	if _, err := r.pool.Exec(ctx,
-		`UPDATE blobs SET state = $2, deleted_at = now(), wrapped_key = NULL
-		 WHERE id = $1 AND state <> $2`,
-		id, StateDeleted); err != nil {
+	if _, err := r.pool.Exec(ctx, `
+UPDATE blobs SET state = $2, deleted_at = COALESCE(deleted_at, now()), wrapped_key = NULL,
+    availability = CASE WHEN availability = 'erased' THEN 'ok' ELSE availability END
+WHERE id = $1 AND (state <> $2 OR availability = 'erased')`, id, StateDeleted); err != nil {
 		return fmt.Errorf("mark blob deleted: %w", err)
+	}
+	r.purgeable()
+	return nil
+}
+
+// AbandonBlob is MarkDeleted for a write that failed: it acknowledges no erasure, which is the caller's to do.
+func (r *Repo) AbandonBlob(ctx context.Context, id uuid.UUID) error {
+	// INV BLB-4: the state change and the loss of the wrapped key are one transaction.
+	if _, err := r.pool.Exec(ctx,
+		`UPDATE blobs SET state = $2, deleted_at = now(), wrapped_key = NULL WHERE id = $1 AND state <> $2`,
+		id, StateDeleted); err != nil {
+		return fmt.Errorf("abandon blob: %w", err)
 	}
 	r.purgeable()
 	return nil
@@ -217,8 +278,8 @@ func (r *Repo) MarkDeleted(ctx context.Context, id uuid.UUID) error {
 func (r *Repo) Blob(ctx context.Context, id uuid.UUID) (Blob, error) {
 	var b Blob
 	err := r.pool.QueryRow(ctx,
-		`SELECT state, COALESCE(plaintext_size, 0), COALESCE(wrapped_key, ''::bytea) FROM blobs WHERE id = $1`,
-		id).Scan(&b.State, &b.Size, &b.WrappedKey)
+		`SELECT state, bucket, COALESCE(plaintext_size, 0), COALESCE(wrapped_key, ''::bytea) FROM blobs WHERE id = $1`,
+		id).Scan(&b.State, &b.Bucket, &b.Size, &b.WrappedKey)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Blob{}, ErrNotFound
 	}
@@ -351,6 +412,8 @@ SELECT count(DISTINCT blob_id) FROM removed`, StateDeleted, limit).Scan(&blobs)
 // PurgeGroup is a file group that no chunk refers to and that is due for the purge.
 type PurgeGroup struct {
 	ID int64
+	// Size is the size of each stored file of the group.
+	Size int64
 	// Attempts is the number of failed purges of the group.
 	Attempts int
 }
@@ -358,7 +421,7 @@ type PurgeGroup struct {
 // ChunklessGroups returns up to limit file groups that no chunk refers to and whose purge is due.
 func (r *Repo) ChunklessGroups(ctx context.Context, limit int) ([]PurgeGroup, error) {
 	rows, err := r.pool.Query(ctx, `
-SELECT g.id, g.purge_attempts
+SELECT g.id, g.size, g.purge_attempts
 FROM file_groups g
 WHERE NOT EXISTS (SELECT 1 FROM chunks c WHERE c.group_id = g.id)
   AND (g.purge_retry_at IS NULL OR g.purge_retry_at <= now())
@@ -371,7 +434,7 @@ LIMIT $1`, limit)
 	var groups []PurgeGroup
 	for rows.Next() {
 		var g PurgeGroup
-		if err := rows.Scan(&g.ID, &g.Attempts); err != nil {
+		if err := rows.Scan(&g.ID, &g.Size, &g.Attempts); err != nil {
 			return nil, fmt.Errorf("scan group: %w", err)
 		}
 		groups = append(groups, g)

@@ -13,7 +13,6 @@ import (
 	"io"
 	"log/slog"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -48,24 +47,24 @@ type Service struct {
 	keys      *keys.Wrapper
 	tg        *tgpool.Client
 	health    *PoolHealth
+	traffic   Traffic
 	chunkSize int
 	packMax   int
 	packer    *packer
 	writes    chan struct{}
 	// maxLimitWait bounds the waiting for send limits.
 	maxLimitWait time.Duration
-	// rotation spreads reads over the copies of a group.
-	rotation atomic.Uint64
 	log      *slog.Logger
 }
 
 // New creates a Service.
-func New(r *repo.Repo, k *keys.Wrapper, tg *tgpool.Client, health *PoolHealth, opts Options, log *slog.Logger) *Service {
+func New(r *repo.Repo, k *keys.Wrapper, tg *tgpool.Client, health *PoolHealth, traffic Traffic, opts Options, log *slog.Logger) *Service {
 	s := &Service{
 		repo:         r,
 		keys:         k,
 		tg:           tg,
 		health:       health,
+		traffic:      traffic,
 		chunkSize:    opts.ChunkSize,
 		packMax:      opts.PackMaxBlobBytes,
 		writes:       make(chan struct{}, opts.MaxConcurrentWrites),
@@ -90,7 +89,14 @@ type Written struct {
 }
 
 // Write stores the stream under id. The stream may be of unknown length.
-func (s *Service) Write(ctx context.Context, id uuid.UUID, body io.Reader) (Written, error) {
+func (s *Service) Write(ctx context.Context, bucket string, id uuid.UUID, body io.Reader) (res Written, err error) {
+	started := time.Now()
+	// A failed write has an empty result, so it counts no bytes.
+	defer func() { s.traffic.operation(ctx, opWrite, started, res.Size, err) }()
+	// A write that nothing can take is refused before anything is stored.
+	if _, err := s.uploadTargets(bucket); err != nil {
+		return Written{}, err
+	}
 	select {
 	case s.writes <- struct{}{}:
 	case <-ctx.Done():
@@ -100,14 +106,14 @@ func (s *Service) Write(ctx context.Context, id uuid.UUID, body io.Reader) (Writ
 	defer release()
 
 	dataKey := keys.NewDataKey()
-	if err := s.repo.CreateBlob(ctx, id, s.keys.Wrap(id, dataKey)); err != nil {
+	if err := s.repo.CreateBlob(ctx, id, bucket, s.keys.Wrap(id, dataKey)); err != nil {
 		// INV BLB-6: an existing blob id is never overwritten.
 		if errors.Is(err, repo.ErrExists) {
 			return Written{}, httpx.Conflict("blob already exists", nil)
 		}
 		return Written{}, err
 	}
-	res, err := s.writeBlob(ctx, id, dataKey, body, release)
+	res, err = s.writeBlob(ctx, bucket, id, dataKey, body, release)
 	if err != nil {
 		s.abandon(id)
 		return Written{}, err
@@ -119,7 +125,7 @@ func (s *Service) Write(ctx context.Context, id uuid.UUID, body io.Reader) (Writ
 // first PackMaxBlobBytes is a small blob: its single chunk goes to the packer.
 // Any other stream is cut into chunks of a file each, the bytes already read in front.
 // release gives the write slot back when the write only waits for the packer.
-func (s *Service) writeBlob(ctx context.Context, id uuid.UUID, dataKey []byte, body io.Reader, release func()) (Written, error) {
+func (s *Service) writeBlob(ctx context.Context, bucket string, id uuid.UUID, dataKey []byte, body io.Reader, release func()) (Written, error) {
 	if s.packMax > 0 {
 		head := make([]byte, s.packMax+1)
 		n, err := io.ReadFull(body, head)
@@ -128,18 +134,18 @@ func (s *Service) writeBlob(ctx context.Context, id uuid.UUID, dataKey []byte, b
 			body = io.MultiReader(bytes.NewReader(head[:n]), body)
 		case errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF):
 			if n > 0 {
-				return s.writeSmall(ctx, id, dataKey, head[:n], release)
+				return s.writeSmall(ctx, bucket, id, dataKey, head[:n], release)
 			}
 		default:
 			s.log.WarnContext(ctx, "read blob stream failed", "blob_id", id, "err", err)
 			return Written{}, httpx.BadRequest("could not read the request body")
 		}
 	}
-	return s.writeChunks(ctx, id, dataKey, body)
+	return s.writeChunks(ctx, bucket, id, dataKey, body)
 }
 
 // writeSmall seals a whole small blob as one chunk and hands it to the packer.
-func (s *Service) writeSmall(ctx context.Context, id uuid.UUID, dataKey, plaintext []byte, release func()) (Written, error) {
+func (s *Service) writeSmall(ctx context.Context, bucket string, id uuid.UUID, dataKey, plaintext []byte, release func()) (Written, error) {
 	file, err := sealed.SealChunk(dataKey, id, 0, plaintext)
 	if err != nil {
 		return Written{}, fmt.Errorf("seal chunk 0: %w", err)
@@ -148,7 +154,7 @@ func (s *Service) writeSmall(ctx context.Context, id uuid.UUID, dataKey, plainte
 	sha := sha256.Sum256(plaintext)
 	// The slot bounds the memory of chunk buffers; a small blob holds none of them.
 	release()
-	err = s.packer.submit(ctx, file, repo.NewChunk{
+	err = s.packer.submit(ctx, bucket, file, repo.NewChunk{
 		BlobID:        id,
 		Index:         0,
 		PlaintextSize: len(plaintext),
@@ -161,7 +167,7 @@ func (s *Service) writeSmall(ctx context.Context, id uuid.UUID, dataKey, plainte
 }
 
 // writeChunks cuts the stream into chunks, uploads each one and completes the blob.
-func (s *Service) writeChunks(ctx context.Context, id uuid.UUID, dataKey []byte, body io.Reader) (Written, error) {
+func (s *Service) writeChunks(ctx context.Context, bucket string, id uuid.UUID, dataKey []byte, body io.Reader) (Written, error) {
 	buf := make([]byte, s.chunkSize)
 	md5h := md5.New()
 	sha := sha256.New()
@@ -176,7 +182,7 @@ func (s *Service) writeChunks(ctx context.Context, id uuid.UUID, dataKey []byte,
 			chunk := buf[:n]
 			md5h.Write(chunk)
 			sha.Write(chunk)
-			if err := s.storeChunk(ctx, id, dataKey, index, chunk); err != nil {
+			if err := s.storeChunk(ctx, bucket, id, dataKey, index, chunk); err != nil {
 				return Written{}, err
 			}
 			total += int64(n)
@@ -191,6 +197,10 @@ func (s *Service) writeChunks(ctx context.Context, id uuid.UUID, dataKey []byte,
 	return s.complete(ctx, id, Written{Size: total, MD5: md5h.Sum(nil), SHA256: sha.Sum(nil)})
 }
 
+func errDeletedWhileWritten() error {
+	return httpx.Conflict("blob was deleted while it was written", nil)
+}
+
 // complete marks a blob whose chunks are all recorded as stored.
 func (s *Service) complete(ctx context.Context, id uuid.UUID, res Written) (Written, error) {
 	ok, err := s.repo.MarkStored(ctx, id, res.Size, res.MD5, res.SHA256)
@@ -198,22 +208,22 @@ func (s *Service) complete(ctx context.Context, id uuid.UUID, res Written) (Writ
 		return Written{}, err
 	}
 	if !ok {
-		return Written{}, httpx.Conflict("blob was deleted while it was written", nil)
+		return Written{}, errDeletedWhileWritten()
 	}
 	return res, nil
 }
 
 // storeChunk seals one chunk, uploads it as a stored file of its own and records where it went.
-func (s *Service) storeChunk(ctx context.Context, id uuid.UUID, dataKey []byte, index int, plaintext []byte) error {
+func (s *Service) storeChunk(ctx context.Context, bucket string, id uuid.UUID, dataKey []byte, index int, plaintext []byte) error {
 	file, err := sealed.SealChunk(dataKey, id, uint32(index), plaintext)
 	if err != nil {
 		return fmt.Errorf("seal chunk %d: %w", index, err)
 	}
-	loc, err := s.putFile(ctx, file)
+	loc, err := s.putFile(ctx, bucket, file)
 	if err != nil {
 		return fmt.Errorf("chunk %d: %w", index, err)
 	}
-	err = s.repo.InsertGroup(ctx, s.newGroup(int64(len(file)), loc, []repo.NewChunk{{
+	_, err = s.repo.InsertGroup(ctx, s.newGroup(bucket, int64(len(file)), loc, []repo.NewChunk{{
 		BlobID:        id,
 		Index:         index,
 		PlaintextSize: len(plaintext),
@@ -221,6 +231,9 @@ func (s *Service) storeChunk(ctx context.Context, id uuid.UUID, dataKey []byte, 
 	}}))
 	if err != nil {
 		s.dropFile(ctx, loc, int64(len(file)))
+		if errors.Is(err, repo.ErrNotWriting) {
+			return errDeletedWhileWritten()
+		}
 		return fmt.Errorf("record chunk %d: %w", index, err)
 	}
 	return nil
@@ -230,7 +243,7 @@ func (s *Service) storeChunk(ctx context.Context, id uuid.UUID, dataKey []byte, 
 func (s *Service) abandon(id uuid.UUID) {
 	ctx, cancel := context.WithTimeout(context.Background(), abandonTimeout)
 	defer cancel()
-	if err := s.repo.MarkDeleted(ctx, id); err != nil {
+	if err := s.repo.AbandonBlob(ctx, id); err != nil {
 		s.log.Error("mark failed blob deleted", "blob_id", id, "err", err)
 	}
 }

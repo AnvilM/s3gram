@@ -8,11 +8,11 @@ import (
 	"project/tgpool/internal/service"
 )
 
-// adminPrefix is the one prefix of tgpool that the gateway publishes.
-const adminPrefix = "/admin/v1/pool"
+// ctlPrefix is the one prefix of tgpool that the gateway publishes.
+const ctlPrefix = "/ctl/v1/pool"
 
-// registerAdmin adds the admin routes of the pool registry. Every one of them requires the master identity.
-func (a *handler) registerAdmin(mux *http.ServeMux) {
+// registerCtl adds the management routes of the pool registry. Every one of them requires the master identity.
+func (a *handler) registerCtl(mux *http.ServeMux) {
 	route := func(pattern string, h httpx.HandlerFunc) {
 		mux.HandleFunc(pattern, httpx.Handle(func(w http.ResponseWriter, r *http.Request) error {
 			if err := requireMaster(r); err != nil {
@@ -21,18 +21,19 @@ func (a *handler) registerAdmin(mux *http.ServeMux) {
 			return h(w, r)
 		}))
 	}
-	route("GET "+adminPrefix, a.overview)
-	route("POST "+adminPrefix+"/bots", a.createBot)
-	route("GET "+adminPrefix+"/bots/{id}", a.getBot)
-	route("PATCH "+adminPrefix+"/bots/{id}", a.patchBot)
-	route("DELETE "+adminPrefix+"/bots/{id}", a.deleteBot)
-	route("POST "+adminPrefix+"/chats", a.createChat)
-	route("GET "+adminPrefix+"/chats/{id}", a.getChat)
-	route("PATCH "+adminPrefix+"/chats/{id}", a.patchChat)
-	route("DELETE "+adminPrefix+"/chats/{id}", a.deleteChat)
-	route("PUT "+adminPrefix+"/chats/{id}/bots", a.setChatBots)
-	route("PUT "+adminPrefix+"/chats/{id}/sources", a.setChatSources)
-	route("POST "+adminPrefix+"/chats/{id}/bots/{bot_id}/check", a.checkChatBot)
+	route("GET "+ctlPrefix, a.overview)
+	route("GET "+ctlPrefix+"/stats", a.poolStats)
+	route("GET "+ctlPrefix+"/stats/deletes", a.statsDeletes)
+	route("GET "+ctlPrefix+"/stats/series", a.statsSeries)
+	route("POST "+ctlPrefix+"/bots", a.createBot)
+	route("GET "+ctlPrefix+"/bots/{id}", a.getBot)
+	route("PATCH "+ctlPrefix+"/bots/{id}", a.patchBot)
+	route("DELETE "+ctlPrefix+"/bots/{id}", a.deleteBot)
+	route("POST "+ctlPrefix+"/chats", a.createChat)
+	route("GET "+ctlPrefix+"/chats/{id}", a.getChat)
+	route("PATCH "+ctlPrefix+"/chats/{id}", a.patchChat)
+	route("DELETE "+ctlPrefix+"/chats/{id}", a.deleteChat)
+	route("POST "+ctlPrefix+"/chats/{id}/bots/{bot_id}/check", a.checkLink)
 }
 
 // requireMaster refuses a request whose trusted identity header is not "master".
@@ -56,17 +57,7 @@ func pathID(r *http.Request, name string) (int64, error) {
 }
 
 func (a *handler) overview(w http.ResponseWriter, r *http.Request) error {
-	includeDeleted := false
-	switch r.URL.Query().Get("include_deleted") {
-	case "", "false":
-	case "true":
-		includeDeleted = true
-	default:
-		var p httpx.Problems
-		p.Add("include_deleted", "must be true or false")
-		return p.Err()
-	}
-	out, err := a.admin.Overview(r.Context(), includeDeleted)
+	out, err := a.ctl.Overview(r.Context())
 	if err != nil {
 		return err
 	}
@@ -79,7 +70,7 @@ func (a *handler) createBot(w http.ResponseWriter, r *http.Request) error {
 	if err := httpx.DecodeJSON(w, r, &in, maxJSONBody); err != nil {
 		return err
 	}
-	bot, err := a.admin.CreateBot(r.Context(), in)
+	bot, err := a.ctl.CreateBot(r.Context(), in)
 	if err != nil {
 		return err
 	}
@@ -92,7 +83,7 @@ func (a *handler) getBot(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	bot, err := a.admin.Bot(id)
+	bot, err := a.ctl.Bot(id)
 	if err != nil {
 		return err
 	}
@@ -109,7 +100,7 @@ func (a *handler) patchBot(w http.ResponseWriter, r *http.Request) error {
 	if err := httpx.DecodeJSON(w, r, &in, maxJSONBody); err != nil {
 		return err
 	}
-	bot, err := a.admin.UpdateBot(r.Context(), id, in)
+	bot, err := a.ctl.UpdateBot(r.Context(), id, in)
 	if err != nil {
 		return err
 	}
@@ -122,7 +113,7 @@ func (a *handler) deleteBot(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	if err := a.admin.DeleteBot(r.Context(), id); err != nil {
+	if err := a.ctl.DeleteBot(r.Context(), id); err != nil {
 		return err
 	}
 	httpx.WriteNoContent(w)
@@ -134,7 +125,7 @@ func (a *handler) createChat(w http.ResponseWriter, r *http.Request) error {
 	if err := httpx.DecodeJSON(w, r, &in, maxJSONBody); err != nil {
 		return err
 	}
-	chat, err := a.admin.CreateChat(r.Context(), in)
+	chat, err := a.ctl.CreateChat(r.Context(), in)
 	if err != nil {
 		return err
 	}
@@ -147,7 +138,7 @@ func (a *handler) getChat(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	chat, err := a.admin.Chat(id)
+	chat, err := a.ctl.Chat(id)
 	if err != nil {
 		return err
 	}
@@ -164,7 +155,7 @@ func (a *handler) patchChat(w http.ResponseWriter, r *http.Request) error {
 	if err := httpx.DecodeJSON(w, r, &in, maxJSONBody); err != nil {
 		return err
 	}
-	chat, err := a.admin.UpdateChat(r.Context(), id, in)
+	chat, err := a.ctl.UpdateChat(r.Context(), id, in)
 	if err != nil {
 		return err
 	}
@@ -177,48 +168,14 @@ func (a *handler) deleteChat(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	if err := a.admin.DeleteChat(r.Context(), id); err != nil {
+	if err := a.ctl.DeleteChat(r.Context(), id); err != nil {
 		return err
 	}
 	httpx.WriteNoContent(w)
 	return nil
 }
 
-func (a *handler) setChatBots(w http.ResponseWriter, r *http.Request) error {
-	id, err := pathID(r, "id")
-	if err != nil {
-		return err
-	}
-	var in service.SetChatBotsInput
-	if err := httpx.DecodeJSON(w, r, &in, maxJSONBody); err != nil {
-		return err
-	}
-	out, err := a.admin.SetChatBots(r.Context(), id, in)
-	if err != nil {
-		return err
-	}
-	httpx.WriteJSON(w, http.StatusOK, out)
-	return nil
-}
-
-func (a *handler) setChatSources(w http.ResponseWriter, r *http.Request) error {
-	id, err := pathID(r, "id")
-	if err != nil {
-		return err
-	}
-	var in service.SetChatSourcesInput
-	if err := httpx.DecodeJSON(w, r, &in, maxJSONBody); err != nil {
-		return err
-	}
-	out, err := a.admin.SetChatSources(r.Context(), id, in)
-	if err != nil {
-		return err
-	}
-	httpx.WriteJSON(w, http.StatusOK, out)
-	return nil
-}
-
-func (a *handler) checkChatBot(w http.ResponseWriter, r *http.Request) error {
+func (a *handler) checkLink(w http.ResponseWriter, r *http.Request) error {
 	chatID, err := pathID(r, "id")
 	if err != nil {
 		return err
@@ -227,7 +184,7 @@ func (a *handler) checkChatBot(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	out, err := a.admin.CheckChatBot(r.Context(), chatID, botID)
+	out, err := a.ctl.CheckLink(r.Context(), chatID, botID)
 	if err != nil {
 		return err
 	}

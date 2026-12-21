@@ -18,6 +18,8 @@ import (
 	"project/blobstore/internal/platform/events"
 	"project/blobstore/internal/platform/health"
 	"project/blobstore/internal/platform/httpx"
+	"project/blobstore/internal/platform/snapshot"
+	"project/blobstore/internal/platform/stats"
 	"project/blobstore/internal/platform/wake"
 	"project/blobstore/internal/repo"
 	"project/blobstore/internal/service"
@@ -69,9 +71,22 @@ func run() error {
 	}
 	defer pool.Close()
 
+	// The recorder writes what is left after the servers and workers have stopped, before the pool closes.
+	recorder := stats.NewRecorder(pool, cfg.Stats, logger, service.BlobStats, service.BlobEventStats)
+	statsCtx, stopStats := context.WithCancel(context.Background())
+	statsDone := make(chan struct{})
+	go func() {
+		defer close(statsDone)
+		recorder.Run(statsCtx)
+	}()
+	defer func() {
+		stopStats()
+		<-statsDone
+	}()
+
 	tg := tgpool.New(cfg.TgpoolURL, cfg.UpstreamTimeout, cfg.IdleTimeout)
 	store := repo.New(pool)
-	poolHealth := service.NewPoolHealth(store, tg, cfg.RepairGrace, logger)
+	poolHealth := service.NewPoolHealth(store, tg, logger)
 	rdb, err := events.Open(cfg.RedisURL)
 	if err != nil {
 		return fmt.Errorf("redis: %w", err)
@@ -81,7 +96,9 @@ func run() error {
 	availability := service.NewAvailability(store, poolHealth, relay.Signal, wake.New(rdb, "blobstore:wake:availability", logger), logger)
 	store.OnDirty(availability.Signal)
 	poolHealth.OnRead(availability.Signal)
-	svc := service.New(store, wrapper, tg, poolHealth, service.Options{
+	poolHealth.OnErase(relay.Signal)
+	traffic := service.NewTraffic(recorder)
+	svc := service.New(store, wrapper, tg, poolHealth, traffic, service.Options{
 		ChunkSize:           cfg.ChunkSize,
 		MaxConcurrentWrites: cfg.MaxConcurrentWrites,
 		PackMaxBlobBytes:    cfg.PackMaxBlobBytes,
@@ -92,12 +109,14 @@ func run() error {
 	store.OnDue(replicate.Notify)
 	purge := wake.New(rdb, "blobstore:wake:purge", logger)
 	store.OnPurgeable(purge.Notify)
-	replicator := service.NewReplicator(store, tg, poolHealth, replicate, cfg.ReplicateConcurrency, logger)
-	purger := service.NewPurger(store, tg, cfg.PurgeBatch, purge, logger)
+	replicator := service.NewReplicator(store, tg, poolHealth, replicate, traffic, cfg.ReplicateConcurrency, logger)
+	purger := service.NewPurger(store, tg, cfg.PurgeBatch, purge, traffic, logger)
 
 	poolConsumer := events.NewConsumer(rdb, poolEvents, consumerName, consumerName, poolHealth.Apply, poolHealth.Refresh, logger)
 
-	handler := httpx.Chain(api.New(svc),
+	statistics := service.NewStats(store, poolHealth, cfg.MaxStoredFileBytes, recorder)
+	snapshots := snapshot.NewWorker(pool, cfg.Stats, logger, service.SnapshotMetrics, statistics.Sample)
+	handler := httpx.Chain(api.New(svc, poolHealth, statistics),
 		httpx.RequestID,
 		httpx.Logging(logger),
 		httpx.Recover(logger),
@@ -107,7 +126,7 @@ func run() error {
 	// The workers outlive the HTTP server: a write that is still running at shutdown may wait for the packer.
 	workerCtx, stopWorkers := context.WithCancel(context.Background())
 	var workers sync.WaitGroup
-	workers.Add(7)
+	workers.Add(8)
 	go func() {
 		defer workers.Done()
 		poolHealth.Run(workerCtx)
@@ -135,6 +154,10 @@ func run() error {
 	go func() {
 		defer workers.Done()
 		svc.RunPacker(workerCtx)
+	}()
+	go func() {
+		defer workers.Done()
+		snapshots.Run(workerCtx)
 	}()
 
 	logger.Info("blobstore starting", "addr", cfg.ListenAddr, "chunk_size", cfg.ChunkSize)

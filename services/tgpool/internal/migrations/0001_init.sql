@@ -3,52 +3,32 @@ CREATE TABLE bots (
     id            bigint PRIMARY KEY,
     label         text NOT NULL DEFAULT '',
     username      text NOT NULL DEFAULT '',
-    token_sealed  bytea,
-    admin_state   text NOT NULL DEFAULT 'active' CHECK (admin_state IN ('active', 'disabled', 'draining')),
+    token_sealed  bytea NOT NULL,
     health        text NOT NULL DEFAULT 'pending' CHECK (health IN ('pending', 'ok', 'dead')),
     health_reason text NOT NULL DEFAULT '',
     health_since  timestamptz NOT NULL DEFAULT now(),
     created_at    timestamptz NOT NULL DEFAULT now(),
     updated_at    timestamptz NOT NULL DEFAULT now(),
-    deleted_at    timestamptz,
-    CHECK ((deleted_at IS NULL) = (token_sealed IS NOT NULL))
+    -- Differs for every registration of the same id.
+    registration  bigint GENERATED ALWAYS AS IDENTITY
 );
 
 CREATE TABLE chats (
     id            bigint PRIMARY KEY,
     label         text NOT NULL DEFAULT '',
-    type          text NOT NULL CHECK (type IN ('storage', 'forward')),
-    admin_state   text NOT NULL DEFAULT 'active' CHECK (admin_state IN ('active', 'disabled', 'draining')),
+    type          text NOT NULL CHECK (type IN ('inbox', 'storage')),
     health        text NOT NULL DEFAULT 'pending' CHECK (health IN ('pending', 'ok', 'dead')),
     health_reason text NOT NULL DEFAULT '',
     health_since  timestamptz NOT NULL DEFAULT now(),
     created_at    timestamptz NOT NULL DEFAULT now(),
     updated_at    timestamptz NOT NULL DEFAULT now(),
-    deleted_at    timestamptz
+    registration  bigint GENERATED ALWAYS AS IDENTITY
 );
 
--- The bots attached to a chat. A storage chat uploads through them; a forward chat receives copies through them.
-CREATE TABLE chat_bots (
-    chat_id    bigint NOT NULL REFERENCES chats (id),
-    bot_id     bigint NOT NULL REFERENCES bots (id),
-    created_at timestamptz NOT NULL DEFAULT now(),
-    PRIMARY KEY (chat_id, bot_id)
-);
-CREATE INDEX chat_bots_bot_id_idx ON chat_bots (bot_id);
-
--- The storage chats whose files a forward chat holds copies of.
-CREATE TABLE chat_sources (
-    chat_id        bigint NOT NULL REFERENCES chats (id),
-    source_chat_id bigint NOT NULL REFERENCES chats (id),
-    PRIMARY KEY (chat_id, source_chat_id),
-    CHECK (chat_id <> source_chat_id)
-);
-CREATE INDEX chat_sources_source_chat_id_idx ON chat_sources (source_chat_id);
-
--- The observed state of one (bot, chat) pair. The rows are exactly the pairs that chat_bots and chat_sources imply.
+-- The observed state of one (bot, chat) pair. The rows are exactly all pairs of the registered bots and chats.
 CREATE TABLE links (
-    bot_id        bigint NOT NULL REFERENCES bots (id),
-    chat_id       bigint NOT NULL REFERENCES chats (id),
+    bot_id        bigint NOT NULL REFERENCES bots (id) ON DELETE CASCADE,
+    chat_id       bigint NOT NULL REFERENCES chats (id) ON DELETE CASCADE,
     health        text NOT NULL DEFAULT 'pending' CHECK (health IN ('pending', 'ok', 'dead')),
     health_reason text NOT NULL DEFAULT '',
     health_since  timestamptz NOT NULL DEFAULT now(),
@@ -75,6 +55,7 @@ CREATE TABLE pending_deletes (
     UNIQUE (chat_id, message_id)
 );
 CREATE INDEX pending_deletes_due_idx ON pending_deletes (next_attempt_at) WHERE state = 'pending';
+CREATE INDEX pending_deletes_state_idx ON pending_deletes (state, id);
 
 -- Events that are committed with their change and not yet in their Redis stream. Rows are removed once sent.
 CREATE TABLE event_outbox (
@@ -84,11 +65,57 @@ CREATE TABLE event_outbox (
     created_at timestamptz NOT NULL DEFAULT now()
 );
 
+-- Counters of traffic: one row per resolution, time bucket and combination of dimensions.
+-- The le_ columns count durations in milliseconds; they are not cumulative.
+CREATE TABLE tg_stats (
+    resolution      text NOT NULL CHECK (resolution IN ('minute', 'hour', 'day')),
+    ts              timestamptz NOT NULL,
+    bot_id          bigint NOT NULL DEFAULT 0,
+    chat_id         bigint NOT NULL DEFAULT 0,
+    op              text NOT NULL DEFAULT '',
+    outcome         text NOT NULL DEFAULT '',
+    calls           bigint NOT NULL DEFAULT 0,
+    bytes           bigint NOT NULL DEFAULT 0,
+    retry_after_sum bigint NOT NULL DEFAULT 0,
+    duration_ms_sum bigint NOT NULL DEFAULT 0,
+    le_50           bigint NOT NULL DEFAULT 0,
+    le_100          bigint NOT NULL DEFAULT 0,
+    le_250          bigint NOT NULL DEFAULT 0,
+    le_500          bigint NOT NULL DEFAULT 0,
+    le_1000         bigint NOT NULL DEFAULT 0,
+    le_2500         bigint NOT NULL DEFAULT 0,
+    le_5000         bigint NOT NULL DEFAULT 0,
+    le_10000        bigint NOT NULL DEFAULT 0,
+    le_30000        bigint NOT NULL DEFAULT 0,
+    le_inf          bigint NOT NULL DEFAULT 0,
+    PRIMARY KEY (resolution, ts, bot_id, chat_id, op, outcome)
+);
+
+CREATE TABLE tg_local_stats (
+    resolution text NOT NULL CHECK (resolution IN ('minute', 'hour', 'day')),
+    ts         timestamptz NOT NULL,
+    event      text NOT NULL DEFAULT '',
+    count      bigint NOT NULL DEFAULT 0,
+    bytes      bigint NOT NULL DEFAULT 0,
+    PRIMARY KEY (resolution, ts, event)
+);
+
+-- Hourly samples of gauges; the sample of a day is its latest one. A metric without a dimension has ''.
+CREATE TABLE stats_snapshots (
+    resolution text NOT NULL CHECK (resolution IN ('hour', 'day')),
+    ts         timestamptz NOT NULL,
+    metric     text NOT NULL,
+    dimension  text NOT NULL DEFAULT '',
+    value      bigint NOT NULL,
+    PRIMARY KEY (resolution, ts, metric, dimension)
+);
+
 -- +goose Down
+DROP TABLE stats_snapshots;
+DROP TABLE tg_local_stats;
+DROP TABLE tg_stats;
 DROP TABLE event_outbox;
 DROP TABLE pending_deletes;
 DROP TABLE links;
-DROP TABLE chat_sources;
-DROP TABLE chat_bots;
 DROP TABLE chats;
 DROP TABLE bots;

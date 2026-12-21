@@ -11,6 +11,7 @@ import (
 
 	"project/blobstore/internal/keys"
 	"project/blobstore/internal/platform/envcfg"
+	"project/blobstore/internal/platform/stats"
 	"project/blobstore/internal/sealed"
 )
 
@@ -46,14 +47,15 @@ type Config struct {
 	// MaxStoredFileBytes is the largest stored file.
 	MaxStoredFileBytes      int64
 	MaxConcurrentWrites     int
-	// RepairGrace is the wait before the copies of a bot or chat that became unreadable are replaced.
-	RepairGrace             time.Duration
 	// ReplicateConcurrency is the number of groups the replicator repairs at the same time.
 	ReplicateConcurrency    int
 	// PackMaxBlobBytes is the largest blob that is packed with others into one stored file; 0 disables packing.
 	PackMaxBlobBytes        int
 	// PurgeBatch is the number of blobs one purge round clears.
 	PurgeBatch              int
+
+	// Stats configures the flushing and the retention of the counters.
+	Stats stats.Options
 }
 
 // Load reads BLOBSTORE_* and common variables and validates them. Its errors never quote the master key.
@@ -75,9 +77,9 @@ func Load() (Config, error) {
 		MaxStoredFileBytes:      r.Int64Or("BLOBSTORE_MAX_STORED_FILE_BYTES", 19990000),
 		MaxConcurrentWrites:     r.IntOr("BLOBSTORE_MAX_CONCURRENT_WRITES", 4),
 		PackMaxBlobBytes:        r.IntOr("BLOBSTORE_PACK_MAX_BLOB_BYTES", 262144),
-		RepairGrace:             r.DurationOr("BLOBSTORE_REPAIR_GRACE", 10*time.Minute),
 		ReplicateConcurrency:    r.IntOr("BLOBSTORE_REPLICATE_CONCURRENCY", 2),
 		PurgeBatch:              r.IntOr("BLOBSTORE_PURGE_BATCH", 100),
+		Stats:                   stats.LoadOptions(r, "BLOBSTORE"),
 	}
 	masterKey := r.String("BLOBSTORE_MASTER_KEY")
 	if err := r.Err(); err != nil {
@@ -113,9 +115,6 @@ func Load() (Config, error) {
 	if c.PackMaxBlobBytes < 0 || c.PackMaxBlobBytes > c.ChunkSize {
 		errs = append(errs, errors.New("BLOBSTORE_PACK_MAX_BLOB_BYTES must be between 0 and BLOBSTORE_CHUNK_SIZE"))
 	}
-	if c.RepairGrace <= 0 {
-		errs = append(errs, errors.New("BLOBSTORE_REPAIR_GRACE must be positive"))
-	}
 	if c.ReplicateConcurrency <= 0 {
 		errs = append(errs, errors.New("BLOBSTORE_REPLICATE_CONCURRENCY must be positive"))
 	}
@@ -128,6 +127,10 @@ func Load() (Config, error) {
 		errs = append(errs, fmt.Errorf("BLOBSTORE_CHUNK_SIZE must be between %d and %d", minChunkSize, maxChunkSize))
 	} else if sealed.StoredSize(int64(c.ChunkSize)) > c.MaxStoredFileBytes {
 		errs = append(errs, errors.New("BLOBSTORE_CHUNK_SIZE plus the header and tags exceeds BLOBSTORE_MAX_STORED_FILE_BYTES"))
+	}
+
+	if err := c.Stats.Validate("BLOBSTORE"); err != nil {
+		errs = append(errs, err)
 	}
 
 	// A secret must not be left as the CHANGE_ME placeholder of an env example.

@@ -22,6 +22,8 @@ var (
 	ErrBucketExists = errors.New("bucket already exists")
 	// ErrBucketNotEmpty reports that a bucket still holds objects.
 	ErrBucketNotEmpty = errors.New("bucket is not empty")
+	// ErrBlobErased reports that blobstore erased a blob before the catalog committed it.
+	ErrBlobErased = errors.New("blob was erased")
 )
 
 // Repo is the PostgreSQL access layer.
@@ -64,11 +66,11 @@ type Object struct {
 	State string
 }
 
-// lostObject selects, for a row of objects, whether a blob of its manifest is lost.
+// hiddenObject selects, for a row of objects, whether a blob of its manifest is hidden.
 //
-// INV OBJ-16: only lost hides an object; an unavailable one stays visible, so that it is not overwritten.
-const lostObject = `EXISTS (SELECT 1 FROM manifest_entries m
-    JOIN blob_states s ON s.blob_id = m.blob_id AND s.state = 'lost'
+// INV OBJ-20: only hidden hides an object; an unavailable one stays visible, so that it is not overwritten.
+const hiddenObject = `EXISTS (SELECT 1 FROM manifest_entries m
+    JOIN blob_states s ON s.blob_id = m.blob_id AND s.state = 'hidden'
     WHERE m.object_id = objects.id)`
 
 // ManifestEntry is one blob of an object's manifest.
@@ -148,7 +150,7 @@ func (r *Repo) ReadObject(ctx context.Context, bucket string, key []byte, withMa
 	o := Object{BucketID: bucketID, Key: key}
 	err = tx.QueryRow(ctx,
 		`SELECT id, size, etag, content_type, headers, metadata, last_modified,
-		     (SELECT CASE WHEN bool_or(s.state = 'lost') THEN 'lost'
+		     (SELECT CASE WHEN bool_or(s.state = 'hidden') THEN 'hidden'
 		                  WHEN bool_or(s.state = 'unavailable') THEN 'unavailable'
 		                  ELSE 'ok' END
 		      FROM manifest_entries m

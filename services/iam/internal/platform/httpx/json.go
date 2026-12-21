@@ -8,8 +8,6 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
-
-	"github.com/google/uuid"
 )
 
 // WriteJSON serialises v and writes it with the given status.
@@ -74,18 +72,4 @@ func decodeError(err error) error {
 		return ValidationFailed(Problem{Field: name, Problem: "unknown field"})
 	}
 	return BadRequest("invalid JSON")
-}
-
-// PathUUID reads a path parameter that must be a canonical UUID.
-// A malformed value yields 404 not_found.
-func PathUUID(r *http.Request, name string) (uuid.UUID, error) {
-	s := r.PathValue(name)
-	if len(s) != 36 {
-		return uuid.Nil, NotFound("not found")
-	}
-	id, err := uuid.Parse(s)
-	if err != nil {
-		return uuid.Nil, NotFound("not found")
-	}
-	return id, nil
 }

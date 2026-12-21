@@ -52,34 +52,34 @@ func (t *Tx) LockBucket(ctx context.Context, name string, exclusive bool) (Bucke
 	return b, nil
 }
 
-// LostObjects returns the ids of the lost objects of a bucket.
-func (t *Tx) LostObjects(ctx context.Context, bucketID int64) ([]int64, error) {
-	rows, err := t.tx.Query(ctx, `SELECT id FROM objects WHERE bucket_id = $1 AND `+lostObject, bucketID)
+// HiddenObjects returns the ids of the hidden objects of a bucket.
+func (t *Tx) HiddenObjects(ctx context.Context, bucketID int64) ([]int64, error) {
+	rows, err := t.tx.Query(ctx, `SELECT id FROM objects WHERE bucket_id = $1 AND `+hiddenObject, bucketID)
 	if err != nil {
-		return nil, fmt.Errorf("select lost objects: %w", err)
+		return nil, fmt.Errorf("select hidden objects: %w", err)
 	}
 	defer rows.Close()
 	ids := []int64{}
 	for rows.Next() {
 		var id int64
 		if err := rows.Scan(&id); err != nil {
-			return nil, fmt.Errorf("scan lost object: %w", err)
+			return nil, fmt.Errorf("scan hidden object: %w", err)
 		}
 		ids = append(ids, id)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("read lost objects: %w", err)
+		return nil, fmt.Errorf("read hidden objects: %w", err)
 	}
 	return ids, nil
 }
 
-// ObjectLost reports whether a blob of the manifest of an object is lost.
-func (t *Tx) ObjectLost(ctx context.Context, objectID int64) (bool, error) {
-	var lost bool
-	if err := t.tx.QueryRow(ctx, `SELECT `+lostObject+` FROM objects WHERE id = $1`, objectID).Scan(&lost); err != nil {
-		return false, fmt.Errorf("check lost object: %w", err)
+// ObjectHidden reports whether a blob of the manifest of an object is hidden.
+func (t *Tx) ObjectHidden(ctx context.Context, objectID int64) (bool, error) {
+	var hidden bool
+	if err := t.tx.QueryRow(ctx, `SELECT `+hiddenObject+` FROM objects WHERE id = $1`, objectID).Scan(&hidden); err != nil {
+		return false, fmt.Errorf("check hidden object: %w", err)
 	}
-	return lost, nil
+	return hidden, nil
 }
 
 // BucketHasObjects reports whether an object other than those of except, or an unfinished multipart upload,
@@ -161,6 +161,10 @@ func (t *Tx) UpsertObject(ctx context.Context, o NewObject) (int64, error) {
 		orEmpty(o.Attrs.Headers), orEmpty(o.Attrs.Metadata), o.LastModified).Scan(&id)
 	if err != nil {
 		return 0, fmt.Errorf("upsert object: %w", err)
+	}
+	// The downloads are those of the replaced version.
+	if _, err := t.tx.Exec(ctx, `DELETE FROM object_access WHERE object_id = $1`, id); err != nil {
+		return 0, fmt.Errorf("reset object access: %w", err)
 	}
 	return id, nil
 }

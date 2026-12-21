@@ -27,12 +27,22 @@ type usageFile struct {
 	PendingGroups int64 `json:"pending_groups"`
 }
 
-// usageResponse is the answer of GET /admin/v1/storage/usage. Bytes are the sizes of the file groups of the
+// usageNamespace counts the file groups that one namespace applies to.
+type usageNamespace struct {
+	// Bucket is null for the default namespace.
+	Bucket            *string `json:"bucket"`
+	Groups            int64   `json:"groups"`
+	GroupsMissingCopy int64   `json:"groups_missing_copy"`
+	HiddenGroups      int64   `json:"hidden_groups"`
+}
+
+// usageResponse is the answer of GET /ctl/v1/storage/usage. Bytes are the sizes of the file groups of the
 // counted files.
 type usageResponse struct {
-	Files               []usageFile `json:"files"`
-	BadFiles            int64       `json:"bad_files"`
-	GroupsPendingRepair int64       `json:"groups_pending_repair"`
+	Files               []usageFile      `json:"files"`
+	Namespaces          []usageNamespace `json:"namespaces"`
+	BadFiles            int64            `json:"bad_files"`
+	GroupsPendingRepair int64            `json:"groups_pending_repair"`
 }
 
 func (a *handler) usage(w http.ResponseWriter, r *http.Request) error {
@@ -46,6 +56,14 @@ func (a *handler) usage(w http.ResponseWriter, r *http.Request) error {
 	out := usageResponse{Files: make([]usageFile, 0, len(u.Files)), BadFiles: u.BadFiles, GroupsPendingRepair: u.GroupsPendingRepair}
 	for _, f := range u.Files {
 		out.Files = append(out.Files, usageFile{BotID: f.BotID, ChatID: f.ChatID, Files: f.Files, Bytes: f.Bytes, PendingGroups: f.PendingGroups})
+	}
+	out.Namespaces = make([]usageNamespace, 0, len(u.Namespaces))
+	for _, n := range u.Namespaces {
+		item := usageNamespace{Groups: n.Groups, GroupsMissingCopy: n.MissingCopy, HiddenGroups: n.Hidden}
+		if n.Bucket != "" {
+			item.Bucket = &n.Bucket
+		}
+		out.Namespaces = append(out.Namespaces, item)
 	}
 	httpx.WriteJSON(w, http.StatusOK, out)
 	return nil

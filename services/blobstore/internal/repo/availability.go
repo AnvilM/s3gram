@@ -7,20 +7,6 @@ import (
 	"github.com/google/uuid"
 )
 
-// Availability states of a blob.
-const (
-	AvailabilityOK          = "ok"
-	AvailabilityUnavailable = "unavailable"
-	AvailabilityLost        = "lost"
-)
-
-// Pool is what the availability of a stored file depends on. Every slice is non-nil.
-type Pool struct {
-	UnreadableBots, UnreadableChats []int64
-	DeletedBots, DeletedChats       []int64
-	ForwardableChats                []int64
-}
-
 // BlobState is the availability of a blob that is not ok.
 type BlobState struct {
 	ID       uuid.UUID
@@ -29,27 +15,32 @@ type BlobState struct {
 }
 
 // saveStates derives the availability of the stored blobs selected by the CTE "targets" and records the
-// differences: the revision counter advances, the blobs are updated and one event per blob is written.
+// differences: the revision counter advances, the blobs are updated and one event per blob is written. Its first
+// two parameters are the live bots and the live chats.
 //
-// A file in the state ok is readable when neither its bot nor its chat is unreadable. It is gone when its chat is
-// deleted, or its bot is deleted and its chat cannot be forwarded from. A group is ok with a readable file, lost
-// when it has ok files and all of them are gone, and unavailable otherwise. A blob takes the worst state of the
-// groups of its chunks. A group without an ok file joins one row of nulls, for which both conditions are false.
+// A file is present when it is ok and its chat is in the namespace of the bucket of its group, and readable when
+// it is present and its bot and chat are live. A group is ok with a readable file, unavailable with present files
+// only, and hidden without a present file. A blob takes the worst state of the groups of its chunks. A group
+// without an ok file joins one row of nulls, which is not present.
 //
-// INV BLB-16: availability is derived here and only the differences are saved and published, in one statement.
+// INV BLB-21: availability never changes the state of a stored file.
+// INV BLB-22: availability is derived here and only the differences are saved and published, in one statement.
 const saveStates = `,
 involved AS (
-    SELECT DISTINCT c.group_id FROM chunks c WHERE c.blob_id IN (SELECT id FROM targets)
+    SELECT DISTINCT g.id AS group_id, ` + namespaceOfGroup + ` AS namespace_id
+    FROM chunks c
+    JOIN file_groups g ON g.id = c.group_id
+    WHERE c.blob_id IN (SELECT id FROM targets)
 ), group_rank AS (
     SELECT i.group_id,
            CASE
-               WHEN bool_or(s.id IS NOT NULL AND s.bot_id <> ALL($1::bigint[]) AND s.chat_id <> ALL($2::bigint[])) THEN 0
-               WHEN bool_and(s.id IS NOT NULL AND (s.chat_id = ANY($4::bigint[])
-                             OR (s.bot_id = ANY($3::bigint[]) AND s.chat_id <> ALL($5::bigint[])))) THEN 2
-               ELSE 1
+               WHEN bool_or(nc.chat_id IS NOT NULL AND s.bot_id = ANY($1::bigint[]) AND s.chat_id = ANY($2::bigint[])) THEN 0
+               WHEN bool_or(nc.chat_id IS NOT NULL) THEN 1
+               ELSE 2
            END AS rank
     FROM involved i
     LEFT JOIN stored_files s ON s.group_id = i.group_id AND s.state = 'ok'
+    LEFT JOIN namespace_chats nc ON nc.namespace_id = i.namespace_id AND nc.chat_id = s.chat_id
     GROUP BY i.group_id
 ), blob_rank AS (
     SELECT c.blob_id, max(g.rank) AS rank
@@ -58,10 +49,10 @@ involved AS (
     WHERE c.blob_id IN (SELECT id FROM targets)
     GROUP BY c.blob_id
 ), diff AS (
-    SELECT b.id, (ARRAY['ok', 'unavailable', 'lost'])[r.rank + 1] AS state
+    SELECT b.id, (ARRAY['ok', 'unavailable', 'hidden'])[r.rank + 1] AS state
     FROM blob_rank r
     JOIN blobs b ON b.id = r.blob_id
-    WHERE b.availability <> (ARRAY['ok', 'unavailable', 'lost'])[r.rank + 1]
+    WHERE b.availability <> (ARRAY['ok', 'unavailable', 'hidden'])[r.rank + 1]
 ), rev AS (
     UPDATE availability_revision SET value = value + 1
     WHERE EXISTS (SELECT 1 FROM diff)
@@ -76,13 +67,10 @@ INSERT INTO event_outbox (stream, payload)
 SELECT '` + BlobEvents + `', jsonb_build_object('blob_id', id, 'state', availability, 'revision', availability_revision)
 FROM changed`
 
-func (p Pool) args() []any {
-	return []any{p.UnreadableBots, p.UnreadableChats, p.DeletedBots, p.DeletedChats, p.ForwardableChats}
-}
-
 // RecomputeAll derives the availability of every stored blob. It returns the number of blobs that changed.
-func (r *Repo) RecomputeAll(ctx context.Context, p Pool) (int64, error) {
-	tag, err := r.pool.Exec(ctx, `WITH targets AS (SELECT id FROM blobs WHERE state = 'stored')`+saveStates, p.args()...)
+func (r *Repo) RecomputeAll(ctx context.Context, need Requirements) (int64, error) {
+	tag, err := r.pool.Exec(ctx, `WITH targets AS (SELECT id FROM blobs WHERE state = 'stored')`+saveStates,
+		need.LiveBots, need.LiveChats)
 	if err != nil {
 		return 0, fmt.Errorf("recompute availability: %w", err)
 	}
@@ -91,7 +79,7 @@ func (r *Repo) RecomputeAll(ctx context.Context, p Pool) (int64, error) {
 
 // RecomputeDirty derives the availability of the stored blobs that have a chunk in a dirty group and clears the
 // flags in the same transaction. It returns the number of blobs that changed.
-func (r *Repo) RecomputeDirty(ctx context.Context, p Pool) (int64, error) {
+func (r *Repo) RecomputeDirty(ctx context.Context, need Requirements) (int64, error) {
 	tx, err := r.pool.Begin(ctx)
 	if err != nil {
 		return 0, fmt.Errorf("begin: %w", err)
@@ -124,8 +112,8 @@ WITH targets AS (
     SELECT DISTINCT b.id
     FROM chunks c
     JOIN blobs b ON b.id = c.blob_id
-    WHERE c.group_id = ANY($6) AND b.state = 'stored'
-)`+saveStates, append(p.args(), groups)...)
+    WHERE c.group_id = ANY($3) AND b.state = 'stored'
+)`+saveStates, need.LiveBots, need.LiveChats, groups)
 	if err != nil {
 		return 0, fmt.Errorf("recompute availability: %w", err)
 	}
@@ -144,12 +132,14 @@ func (r *Repo) AvailabilityRevision(ctx context.Context) (int64, error) {
 	return rev, nil
 }
 
-// BlobStates returns up to limit stored blobs that are not ok and whose id is after the given one, in id order.
+// BlobStates returns up to limit blobs whose id is after the given one, in id order: stored blobs that are not ok
+// and deleted blobs whose erasure is not acknowledged.
 func (r *Repo) BlobStates(ctx context.Context, after uuid.UUID, limit int) ([]BlobState, error) {
 	rows, err := r.pool.Query(ctx, `
 SELECT id, availability, availability_revision
 FROM blobs
-WHERE state = 'stored' AND availability <> 'ok' AND id > $1
+WHERE ((state = 'stored' AND availability <> 'ok') OR (state = 'deleted' AND availability = 'erased'))
+  AND id > $1
 ORDER BY id
 LIMIT $2`, after, limit)
 	if err != nil {

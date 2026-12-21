@@ -52,17 +52,17 @@ type Stored struct {
 	Size     int64
 }
 
-// Put stores one file in a storage chat, through a bot that the registry selects.
-func (s *Service) Put(ctx context.Context, body io.Reader, contentLength int64) (Stored, error) {
+// Put stores one file in an inbox chat of to, through a bot of to that the registry selects.
+func (s *Service) Put(ctx context.Context, body io.Reader, contentLength int64, to driver.Lists) (Stored, error) {
 	if err := s.checkSize(contentLength); err != nil {
 		return Stored{}, err
 	}
 	// The slot is taken before the body is read: a limited upload reads and stores nothing.
-	pair, err := s.drv.Reserve()
+	pair, err := s.drv.Reserve(to)
 	if err != nil {
 		return Stored{}, s.mapErr("put", err)
 	}
-	opts := driver.PutOptions{Reserved: &pair}
+	opts := driver.PutOptions{To: to, Reserved: &pair}
 	path, size, err := s.spool(body, contentLength)
 	if err != nil {
 		return Stored{}, err
@@ -81,6 +81,8 @@ type CopyRequest struct {
 	Source driver.Location
 	// Size is the size of the source file in bytes; the forwarded file must have the same.
 	Size int64
+	// BotIDs are the bots that may forward; the caller names them and the list is not empty.
+	BotIDs []int64
 	// TargetChatIDs are the chats that may receive the copy; the caller names them and the list is not empty.
 	TargetChatIDs []int64
 }
@@ -103,6 +105,15 @@ func (s *Service) Copy(ctx context.Context, req CopyRequest) (Stored, error) {
 	if req.Size <= 0 {
 		problems.Add("size", "must be positive")
 	}
+	if len(req.BotIDs) == 0 {
+		problems.Add("bot_ids", "must not be empty")
+	}
+	for _, id := range req.BotIDs {
+		if id == 0 {
+			problems.Add("bot_ids", "must not contain zero")
+			break
+		}
+	}
 	if len(req.TargetChatIDs) == 0 {
 		problems.Add("target_chat_ids", "must not be empty")
 	}
@@ -115,7 +126,7 @@ func (s *Service) Copy(ctx context.Context, req CopyRequest) (Stored, error) {
 	if err := problems.Err(); err != nil {
 		return Stored{}, err
 	}
-	loc, err := s.drv.Copy(ctx, req.Source, req.Size, req.TargetChatIDs)
+	loc, err := s.drv.Copy(ctx, req.Source, req.Size, driver.Lists{BotIDs: req.BotIDs, ChatIDs: req.TargetChatIDs})
 	if err != nil {
 		return Stored{}, s.mapErr("copy", err)
 	}

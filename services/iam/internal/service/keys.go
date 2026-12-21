@@ -28,7 +28,7 @@ const (
 
 var bucketName = regexp.MustCompile(`^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$`)
 
-// KeyView is an access key as the admin routes show it. It never holds the secret.
+// KeyView is an access key as the management routes show it. It never holds the secret.
 type KeyView struct {
 	ID         string
 	Name       string

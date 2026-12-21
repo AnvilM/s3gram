@@ -115,11 +115,11 @@ func (b *botAPI) do(client *http.Client, req *http.Request) (*http.Response, err
 func (b *botAPI) callJSON(ctx context.Context, token, method string, params, out any) error {
 	body, err := json.Marshal(params)
 	if err != nil {
-		return fmt.Errorf("encode %s parameters: %w", method, err)
+		return notSent{fmt.Errorf("encode %s parameters: %w", method, err)}
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, b.botURL(token, "/bot", method), bytes.NewReader(body))
 	if err != nil {
-		return fmt.Errorf("build %s request: %w", method, stripURL(err))
+		return notSent{fmt.Errorf("build %s request: %w", method, stripURL(err))}
 	}
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := b.do(b.call, req)
@@ -193,21 +193,21 @@ func decodeEnvelope(resp *http.Response, out any) error {
 func (b *botAPI) sendDocument(ctx context.Context, token string, chatID int64, path string, size int64) (message, error) {
 	name, err := driver.RandomName()
 	if err != nil {
-		return message{}, err
+		return message{}, notSent{err}
 	}
 	head, tail, contentType, err := multipartFrame(chatID, name+".bin")
 	if err != nil {
-		return message{}, fmt.Errorf("build multipart body: %w", err)
+		return message{}, notSent{fmt.Errorf("build multipart body: %w", err)}
 	}
 	f, err := os.Open(path)
 	if err != nil {
-		return message{}, fmt.Errorf("open spool file: %w", err)
+		return message{}, notSent{fmt.Errorf("open spool file: %w", err)}
 	}
 	defer f.Close()
 	body := io.MultiReader(bytes.NewReader(head), f, bytes.NewReader(tail))
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, b.botURL(token, "/bot", "sendDocument"), io.NopCloser(body))
 	if err != nil {
-		return message{}, fmt.Errorf("build sendDocument request: %w", stripURL(err))
+		return message{}, notSent{fmt.Errorf("build sendDocument request: %w", stripURL(err))}
 	}
 	req.ContentLength = int64(len(head)) + size + int64(len(tail))
 	req.Header.Set("Content-Type", contentType)
@@ -254,7 +254,7 @@ func (b *botAPI) openFile(ctx context.Context, token, filePath string, rng *byte
 	u := b.botURL(token, "/file/bot", strings.TrimLeft(filePath, "/"))
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 	if err != nil {
-		return nil, fmt.Errorf("build download request: %w", stripURL(err))
+		return nil, notSent{fmt.Errorf("build download request: %w", stripURL(err))}
 	}
 	if rng != nil {
 		req.Header.Set("Range", "bytes="+strconv.FormatInt(rng.start, 10)+"-"+strconv.FormatInt(rng.end, 10))

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -26,40 +27,53 @@ type Stream struct {
 // means up to the end and a length beyond the end is clamped. The first frame is
 // verified before Read returns, so a corrupt blob is reported before any byte.
 func (s *Service) Read(ctx context.Context, id uuid.UUID, offset, length int64) (Stream, error) {
-	blob, err := s.repo.Blob(ctx, id)
-	if errors.Is(err, repo.ErrNotFound) {
-		return Stream{}, httpx.NotFound("blob not found")
-	}
+	started := time.Now()
+	br, err := s.openBlob(ctx, id, offset, length)
 	if err != nil {
+		s.traffic.operation(ctx, opRead, started, 0, err)
 		return Stream{}, err
 	}
+	// The read is recorded when the stream is closed, so that a failure after the first byte counts.
+	br.started = started
+	return Stream{Body: br, Length: br.length}, nil
+}
+
+// openBlob plans the range of a read and opens its first chunk.
+func (s *Service) openBlob(ctx context.Context, id uuid.UUID, offset, length int64) (*blobReader, error) {
+	blob, err := s.repo.Blob(ctx, id)
+	if errors.Is(err, repo.ErrNotFound) {
+		return nil, httpx.NotFound("blob not found")
+	}
+	if err != nil {
+		return nil, err
+	}
 	if blob.State != repo.StateStored {
-		return Stream{}, httpx.NotFound("blob not found")
+		return nil, httpx.NotFound("blob not found")
 	}
 	if offset >= blob.Size {
-		return Stream{}, httpx.ValidationFailed(httpx.Problem{Field: "offset", Problem: "is at or after the end of the blob"})
+		return nil, httpx.ValidationFailed(httpx.Problem{Field: "offset", Problem: "is at or after the end of the blob"})
 	}
 	if length < 0 || length > blob.Size-offset {
 		length = blob.Size - offset
 	}
 	refs, err := s.repo.ChunksInRange(ctx, id, offset, offset+length)
 	if err != nil {
-		return Stream{}, err
+		return nil, err
 	}
 	plans, err := planChunks(refs, offset, length)
 	if err != nil {
-		return Stream{}, s.readFailure(ctx, id, err)
+		return nil, s.readFailure(ctx, id, err)
 	}
 	dataKey, err := s.keys.Unwrap(id, blob.WrappedKey)
 	if err != nil {
-		return Stream{}, s.readFailure(ctx, id, fmt.Errorf("%w: %v", sealed.ErrCorrupt, err))
+		return nil, s.readFailure(ctx, id, fmt.Errorf("%w: %v", sealed.ErrCorrupt, err))
 	}
-	br := &blobReader{svc: s, ctx: ctx, id: id, key: dataKey, plans: plans}
+	br := &blobReader{svc: s, ctx: ctx, id: id, bucket: blob.Bucket, key: dataKey, plans: plans, length: length}
 	if err := br.openNext(); err != nil {
-		br.Close()
-		return Stream{}, s.readFailure(ctx, id, err)
+		br.closeCurrent()
+		return nil, s.readFailure(ctx, id, err)
 	}
-	return Stream{Body: br, Length: length}, nil
+	return br, nil
 }
 
 // chunkPlan is one chunk of a read with the plaintext range taken from it.
@@ -128,43 +142,49 @@ func (s *Service) readFailure(ctx context.Context, id uuid.UUID, err error) erro
 // unreadableRetryAfter is the wait that a read without a readable copy asks for.
 const unreadableRetryAfter = 30 * time.Second
 
-// errNoReadableFile means that every ok file of a chunk is behind a bot or chat that tgpool cannot use. It says
-// nothing about the files themselves.
+// errNoReadableFile means that the namespace of the bucket has no readable ok file of a chunk. It says nothing
+// about the files themselves.
 var errNoReadableFile = errors.New("no ok file of the chunk is readable")
 
-// readableFiles keeps the files whose bot and chat can be read from.
-func (s *Service) readableFiles(files []repo.File) []repo.File {
-	out := make([]repo.File, 0, len(files))
+// readableFiles keeps the files that are readable for the bucket, in source order.
+func (s *Service) readableFiles(bucket string, files []repo.File) []repo.File {
+	p, ok := s.health.current()
+	if !ok {
+		return nil
+	}
+	n := p.namespaceOf(bucket)
+	var out []repo.File
 	for _, f := range files {
-		if s.health.Readable(f.Location) {
+		if p.readable(n, f.Location) {
 			out = append(out, f)
 		}
 	}
+	slices.SortFunc(out, func(a, b repo.File) int {
+		return n.compareSources(a.Location.ChatID, a.ID, b.Location.ChatID, b.ID)
+	})
 	return out
 }
 
 // openChunk opens the plaintext of a chunk range from one of the readable files of its
 // group and verifies the first frame, so that a bad file is seen before a byte
-// is delivered. It starts at a rotating file; a missing file, a failed
+// is delivered. It tries the files in source order; a missing file, a failed
 // verification or a failed call moves on to the next one. A file that is
 // missing or fails verification is marked bad, a failed call says nothing
 // about the file. A chunk without a readable file has its group made due for repair at once. A send limit says nothing about the file either; when limits
 // are all that stands in the way the answer is the LimitError with the shortest
 // wait. When no file is readable the answer is a failure of the backend, not of
 // the data.
-func (s *Service) openChunk(ctx context.Context, id uuid.UUID, dataKey []byte, p chunkPlan) (*sealed.FrameReader, io.Closer, repo.File, error) {
-	files := s.readableFiles(p.ref.Files)
+func (s *Service) openChunk(ctx context.Context, bucket string, id uuid.UUID, dataKey []byte, p chunkPlan) (*sealed.FrameReader, io.Closer, repo.File, error) {
+	files := s.readableFiles(bucket, p.ref.Files)
 	if len(files) == 0 {
 		s.scheduleRepair(context.WithoutCancel(ctx), p.ref.Files[0].ID)
 		return nil, nil, repo.File{}, errNoReadableFile
 	}
-	start := int(s.rotation.Add(1) % uint64(len(files)))
 	var failure error
 	var limited *tgpool.LimitError
 	// broken reports a failed call that is neither a send limit nor a fault of the file.
 	var broken bool
-	for i := range files {
-		f := files[(start+i)%len(files)]
+	for _, f := range files {
 		fr, body, err := s.openChunkFile(ctx, id, dataKey, p, f.Location)
 		if err == nil {
 			return fr, body, f, nil
@@ -203,11 +223,15 @@ func isFileFault(err error) bool {
 // markBad records that a stored file is missing or damaged and makes its group due for repair.
 func (s *Service) markBad(ctx context.Context, id uuid.UUID, f repo.File, cause error) {
 	s.log.ErrorContext(ctx, "stored file is bad", "blob_id", id, "file_id", f.ID, "err", cause)
+	if errors.Is(cause, sealed.ErrTag) {
+		s.traffic.event(eventTagFailure, 0)
+	}
 	ctx = context.WithoutCancel(ctx)
 	if err := s.repo.MarkFileBad(ctx, f.ID); err != nil {
 		s.log.ErrorContext(ctx, "mark stored file bad failed", "file_id", f.ID, "err", err)
 		return
 	}
+	s.traffic.event(eventCopyMarkedBad, 0)
 	s.scheduleRepair(ctx, f.ID)
 }
 
@@ -284,17 +308,24 @@ type blobReader struct {
 	svc     *Service
 	ctx     context.Context
 	id      uuid.UUID
+	bucket  string
 	key     []byte
 	plans   []chunkPlan
 	next    int
 	cur     *sealed.FrameReader
 	curFile repo.File
 	body    io.Closer
+	// The record of the read: its range, what was delivered of it and the failure that ended it.
+	started   time.Time
+	length    int64
+	delivered int64
+	failure   error
+	recorded  bool
 }
 
 // openNext opens the next chunk; its first frame is verified.
 func (b *blobReader) openNext() error {
-	fr, body, file, err := b.svc.openChunk(b.ctx, b.id, b.key, b.plans[b.next])
+	fr, body, file, err := b.svc.openChunk(b.ctx, b.bucket, b.id, b.key, b.plans[b.next])
 	if err != nil {
 		return err
 	}
@@ -320,6 +351,15 @@ func (b *blobReader) openLater() error {
 }
 
 func (b *blobReader) Read(p []byte) (int, error) {
+	n, err := b.read(p)
+	b.delivered += int64(n)
+	if err != nil && err != io.EOF {
+		b.failure = err
+	}
+	return n, err
+}
+
+func (b *blobReader) read(p []byte) (int, error) {
 	for {
 		if b.cur == nil {
 			if b.next >= len(b.plans) {
@@ -345,10 +385,29 @@ func (b *blobReader) Read(p []byte) (int, error) {
 	}
 }
 
-// Close releases the open chunk.
+// Close releases the open chunk and records the read.
 func (b *blobReader) Close() error {
 	b.closeCurrent()
+	if !b.recorded {
+		b.recorded = true
+		b.record()
+	}
 	return nil
+}
+
+// record counts the read with the bytes it delivered.
+func (b *blobReader) record() {
+	ctx, err := b.ctx, b.failure
+	var apiErr *httpx.APIError
+	switch {
+	case err == nil && b.delivered < b.length:
+		// The caller stopped taking bytes.
+		err = context.Canceled
+	case err != nil && !errors.As(err, &apiErr) && outcomeOf(ctx, err) == "internal":
+		// A call that failed in the middle of a stream is a failure of the backend.
+		err = httpx.UpstreamUnavailable(http.StatusServiceUnavailable, "storage backend unavailable")
+	}
+	b.svc.traffic.operation(ctx, opRead, b.started, b.delivered, err)
 }
 
 func (b *blobReader) closeCurrent() {

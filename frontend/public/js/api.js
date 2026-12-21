@@ -1,4 +1,4 @@
-// Client of the admin API of the gateway. Every call goes to /api/admin/v1/..., which the frontend's own
+// Client of the admin API of the gateway. Every call goes to /api/ctl/v1/..., which the frontend's own
 // nginx forwards to the gateway. The master token is sent as a bearer token on every call.
 
 const BASE = '/api';
@@ -104,36 +104,40 @@ const enc = encodeURIComponent;
 
 /** Checks a token by calling an admin route; resolves when the gateway accepts it. */
 export function verifyToken(token) {
-  return request('GET', '/admin/v1/access-keys', { token, quiet401: true });
+  return request('GET', '/ctl/v1/access-keys', { token, quiet401: true });
 }
 
-// ---- iam: access keys (/admin/v1/access-keys) ----
+// ---- iam: access keys (/ctl/v1/access-keys) ----
 export const keys = {
-  list: () => request('GET', '/admin/v1/access-keys'),
-  get: (id) => request('GET', `/admin/v1/access-keys/${enc(id)}`),
-  create: (body) => request('POST', '/admin/v1/access-keys', { body }),
-  patch: (id, body) => request('PATCH', `/admin/v1/access-keys/${enc(id)}`, { body }),
-  remove: (id) => request('DELETE', `/admin/v1/access-keys/${enc(id)}`),
+  list: () => request('GET', '/ctl/v1/access-keys'),
+  get: (id) => request('GET', `/ctl/v1/access-keys/${enc(id)}`),
+  create: (body) => request('POST', '/ctl/v1/access-keys', { body }),
+  patch: (id, body) => request('PATCH', `/ctl/v1/access-keys/${enc(id)}`, { body }),
+  remove: (id) => request('DELETE', `/ctl/v1/access-keys/${enc(id)}`),
 };
 
-// ---- tgpool: bots and chats of the pool (/admin/v1/pool) ----
+// ---- tgpool: bots, chats and links of the registry (/ctl/v1/pool) ----
 export const pool = {
-  overview: (includeDeleted = false) =>
-    request('GET', '/admin/v1/pool', { query: includeDeleted ? { include_deleted: 'true' } : {} }),
-  createBot: (body) => request('POST', '/admin/v1/pool/bots', { body }),
-  getBot: (id) => request('GET', `/admin/v1/pool/bots/${enc(id)}`),
-  patchBot: (id, body) => request('PATCH', `/admin/v1/pool/bots/${enc(id)}`, { body }),
-  deleteBot: (id) => request('DELETE', `/admin/v1/pool/bots/${enc(id)}`),
-  createChat: (body) => request('POST', '/admin/v1/pool/chats', { body }),
-  getChat: (id) => request('GET', `/admin/v1/pool/chats/${enc(id)}`),
-  patchChat: (id, body) => request('PATCH', `/admin/v1/pool/chats/${enc(id)}`, { body }),
-  deleteChat: (id) => request('DELETE', `/admin/v1/pool/chats/${enc(id)}`),
-  setChatBots: (id, botIds) => request('PUT', `/admin/v1/pool/chats/${enc(id)}/bots`, { body: { bot_ids: botIds } }),
-  setChatSources: (id, chatIds) => request('PUT', `/admin/v1/pool/chats/${enc(id)}/sources`, { body: { chat_ids: chatIds } }),
-  checkChatBot: (id, botId) => request('POST', `/admin/v1/pool/chats/${enc(id)}/bots/${enc(botId)}/check`),
+  overview: () => request('GET', '/ctl/v1/pool'),
+  createBot: (body) => request('POST', '/ctl/v1/pool/bots', { body }),
+  getBot: (id) => request('GET', `/ctl/v1/pool/bots/${enc(id)}`),
+  patchBot: (id, body) => request('PATCH', `/ctl/v1/pool/bots/${enc(id)}`, { body }),
+  deleteBot: (id) => request('DELETE', `/ctl/v1/pool/bots/${enc(id)}`),
+  createChat: (body) => request('POST', '/ctl/v1/pool/chats', { body }),
+  getChat: (id) => request('GET', `/ctl/v1/pool/chats/${enc(id)}`),
+  patchChat: (id, body) => request('PATCH', `/ctl/v1/pool/chats/${enc(id)}`, { body }),
+  deleteChat: (id) => request('DELETE', `/ctl/v1/pool/chats/${enc(id)}`),
+  checkLink: (chatId, botId) => request('POST', `/ctl/v1/pool/chats/${enc(chatId)}/bots/${enc(botId)}/check`),
 };
 
-// ---- blobstore: usage of the stored files (/admin/v1/storage) ----
+// ---- blobstore: usage of the stored files and namespaces (/ctl/v1/storage) ----
 export const storage = {
-  usage: () => request('GET', '/admin/v1/storage/usage'),
+  usage: () => request('GET', '/ctl/v1/storage/usage'),
+};
+
+export const namespaces = {
+  list: () => request('GET', '/ctl/v1/storage/namespaces'),
+  putDefault: (body) => request('PUT', '/ctl/v1/storage/namespaces/default', { body }),
+  putBucket: (bucket, body) => request('PUT', `/ctl/v1/storage/namespaces/buckets/${enc(bucket)}`, { body }),
+  deleteBucket: (bucket) => request('DELETE', `/ctl/v1/storage/namespaces/buckets/${enc(bucket)}`),
 };

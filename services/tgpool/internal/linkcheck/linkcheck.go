@@ -88,7 +88,7 @@ func (c *Checker) CheckLinks(ctx context.Context, pairs []driver.Pair) (checked 
 			continue
 		}
 		bot, ok := view.Bot(pr.BotID)
-		if !ok || bot.DeletedAt != nil || (bot.Health == registry.HealthDead && !accepted[pr.BotID]) {
+		if !ok || (bot.Health == registry.HealthDead && !accepted[pr.BotID]) {
 			checked = false
 			continue
 		}

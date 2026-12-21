@@ -58,7 +58,7 @@ func (w *Writer) Gate(ctx context.Context) (func(), error) {
 }
 
 // Reload rebuilds the registry view from the database. It is the first
-// step after startup and after every change made outside Admin and Health.
+// step after startup and after every change made outside Control and Health.
 func (w *Writer) Reload(ctx context.Context) error {
 	w.mu.Lock()
 	defer w.mu.Unlock()

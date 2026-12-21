@@ -19,7 +19,7 @@ func dropFile(ctx context.Context, tg *tgpool.Client, rp *repo.Repo, log *slog.L
 	}
 	log.WarnContext(ctx, "delete unreferenced stored file failed, left to the purge", "err", err)
 	g := repo.NewGroup{Size: size, Files: []repo.Location{fromTG(loc)}}
-	if err := rp.InsertGroup(ctx, g); err != nil {
+	if _, err := rp.InsertGroup(ctx, g); err != nil {
 		log.ErrorContext(ctx, "record unreferenced stored file failed, the file stays in Telegram",
 			"bot_id", loc.BotID, "chat_id", loc.ChatID, "message_id", loc.MessageID, "err", err)
 	}

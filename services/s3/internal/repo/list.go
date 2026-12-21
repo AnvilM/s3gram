@@ -25,7 +25,7 @@ type KeyRange struct {
 	Limit int
 }
 
-// ListKeys returns up to Limit objects of the range in key order. Lost objects are left out.
+// ListKeys returns up to Limit objects of the range in key order. Hidden objects are left out.
 func (r *Repo) ListKeys(ctx context.Context, q KeyRange) ([]KeyRow, error) {
 	lower := q.Lower
 	if lower == nil {
@@ -34,7 +34,7 @@ func (r *Repo) ListKeys(ctx context.Context, q KeyRange) ([]KeyRow, error) {
 	rows, err := r.pool.Query(ctx,
 		`SELECT key, size, etag, last_modified FROM objects
 		 WHERE bucket_id = $1 AND key >= $2 AND ($3 OR key <> $2) AND ($4::bytea IS NULL OR key < $4)
-		   AND NOT `+lostObject+`
+		   AND NOT `+hiddenObject+`
 		 ORDER BY key LIMIT $5`,
 		q.BucketID, lower, q.LowerInclusive, q.Upper, q.Limit)
 	if err != nil {

@@ -80,7 +80,6 @@ h2 { font-size: 16px; margin: 0 0 10px; }
 
 /* ---- cards and stats ---- */
 .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 16px; margin-top: 14px; }
-.two-col { display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 16px; align-items: start; }
 .card { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 16px; }
 .card h2 a { color: var(--text); }
 .card-error { color: var(--bad); margin: 0; }
@@ -118,7 +117,6 @@ td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
 .badge-ok { background: var(--ok-bg); color: var(--ok); }
 .badge-warn { background: var(--warn-bg); color: var(--warn); }
 .badge-bad { background: var(--bad-bg); color: var(--bad); }
-.badge-muted { color: var(--muted); }
 
 /* ---- buttons and forms ---- */
 .btn {
@@ -166,7 +164,6 @@ input:focus, select:focus, textarea:focus, .btn:focus-visible { outline: 2px sol
 /* ---- modal and toasts ---- */
 .backdrop { position: fixed; inset: 0; background: rgba(8, 12, 20, 0.55); display: flex; align-items: flex-start; justify-content: center; padding: 8vh 16px 16px; overflow-y: auto; z-index: 50; }
 .modal { background: var(--surface); border-radius: 12px; box-shadow: var(--shadow); width: 100%; max-width: 480px; }
-.modal-wide { max-width: 720px; }
 .modal-head { display: flex; justify-content: space-between; align-items: center; padding: 14px 18px; border-bottom: 1px solid var(--border); }
 .modal-head h2 { margin: 0; word-break: break-all; }
 .modal-body { padding: 18px; }

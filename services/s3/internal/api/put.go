@@ -59,7 +59,10 @@ func newPutRequest(r *http.Request) (putRequest, error) {
 			return putRequest{}, err
 		}
 		dec = newChunkedReader(r.Body, want)
-		body, size = dec, want
+		// The bytes received are counted after decoding.
+		decoded := &countingReader{Reader: dec}
+		recordOf(r).decoded = decoded
+		body, size = decoded, want
 	default:
 		// The ECDSA (SigV4A) variants and any other streaming mode are not implemented.
 		if strings.HasPrefix(mode, streamingMode) {

@@ -75,14 +75,13 @@ export function errorText(err) {
 // ---- small components ----
 
 const BADGE_KIND = {
-  active: 'ok', ok: 'ok', yes: 'ok',
-  disabled: 'warn', draining: 'warn', pending: 'warn',
-  dead: 'bad', failed: 'bad', bad: 'bad',
-  deleted: 'muted',
+  active: 'ok', ok: 'ok',
+  disabled: 'warn', pending: 'warn',
+  dead: 'bad',
 };
 
-export function badge(text, kind) {
-  return h('span', { class: 'badge badge-' + (kind || BADGE_KIND[text] || 'neutral') }, text);
+export function badge(text) {
+  return h('span', { class: 'badge badge-' + (BADGE_KIND[text] || 'neutral') }, text);
 }
 
 /** A health badge with the reason in the tooltip. */
@@ -159,7 +158,7 @@ export async function attempt(fn, okMessage) {
 
 // ---- dialogs ----
 
-export function openModal({ title, content, wide = false, onClose }) {
+export function openModal({ title, content, onClose }) {
   let closed = false;
   const backdrop = h('div', { class: 'backdrop' });
   const close = () => {
@@ -174,7 +173,7 @@ export function openModal({ title, content, wide = false, onClose }) {
   };
   const box = h(
     'div',
-    { class: 'modal' + (wide ? ' modal-wide' : ''), role: 'dialog', 'aria-modal': 'true', 'aria-label': title },
+    { class: 'modal', role: 'dialog', 'aria-modal': 'true', 'aria-label': title },
     h('div', { class: 'modal-head' }, h('h2', {}, title), h('button', { class: 'icon-btn', type: 'button', 'aria-label': 'Close', onClick: close }, '×')),
     h('div', { class: 'modal-body' }, content)
   );
@@ -211,26 +210,24 @@ export function confirmDialog({ title = 'Confirm', message, confirmLabel = 'Conf
 }
 
 /** Shows read-only content with a Close button. */
-export function infoDialog({ title, content, wide = false }) {
+export function infoDialog({ title, content }) {
   let modal;
   modal = openModal({
     title,
-    wide,
     content: h('div', {}, content, h('div', { class: 'actions' }, button('Close', { onClick: () => modal.close() }))),
   });
   return modal;
 }
 
 /**
- * A dialog with a form. fields: [{name, label, type, value, hint, placeholder, required, disabled, rows,
- * options, visibleIf}]. type is text (default), password, number, textarea, select, checkbox or checkboxes.
- * options are strings or {value, label}, or a function of the current values. onSubmit(values) may throw;
+ * A dialog with a form. fields: [{name, label, type, value, hint, placeholder, required, rows, options,
+ * visibleIf}]. type is text (default), password, textarea, select, checkbox or checkboxes.
+ * options are strings or {value, label}. onSubmit(values) may throw;
  * its message is shown in the dialog. Resolves with the result of onSubmit, or null when cancelled.
  */
-export function formModal({ title, intro, fields, submitLabel = 'Save', danger = false, onSubmit }) {
+export function formModal({ title, intro, fields, submitLabel = 'Save', onSubmit }) {
   return new Promise((resolve) => {
     const values = {};
-    const refreshers = [];
     let result = null;
 
     for (const f of fields) {
@@ -238,7 +235,6 @@ export function formModal({ title, intro, fields, submitLabel = 'Save', danger =
     }
 
     const normalize = (opts) => opts.map((o) => (typeof o === 'string' ? { value: o, label: o } : o));
-    const optionsOf = (f) => normalize(typeof f.options === 'function' ? f.options(values) : f.options || []);
 
     const errorBox = h('div', { class: 'form-error', hidden: true, role: 'alert' });
     const form = h('form', { class: 'form', novalidate: true });
@@ -249,54 +245,41 @@ export function formModal({ title, intro, fields, submitLabel = 'Save', danger =
       let control;
 
       if (f.type === 'select') {
-        control = h('select', { id, disabled: f.disabled });
-        const paint = () => {
-          const opts = optionsOf(f);
-          if (!opts.some((o) => o.value === values[f.name]) && opts.length) values[f.name] = opts[0].value;
-          control.replaceChildren(...opts.map((o) => h('option', { value: o.value, selected: o.value === values[f.name] }, o.label)));
-          control.value = values[f.name];
-        };
+        const opts = normalize(f.options);
+        if (!opts.some((o) => o.value === values[f.name]) && opts.length) values[f.name] = opts[0].value;
+        control = h('select', { id }, opts.map((o) => h('option', { value: o.value, selected: o.value === values[f.name] }, o.label)));
+        control.value = values[f.name];
         control.addEventListener('change', () => {
           values[f.name] = control.value;
           refresh();
         });
-        refreshers.push(paint);
-        paint();
       } else if (f.type === 'checkbox') {
-        control = h('input', { id, type: 'checkbox', checked: Boolean(values[f.name]), disabled: f.disabled });
+        control = h('input', { id, type: 'checkbox', checked: Boolean(values[f.name]) });
         control.addEventListener('change', () => {
           values[f.name] = control.checked;
           refresh();
         });
       } else if (f.type === 'checkboxes') {
-        control = h('div', { class: 'checks', id });
-        let lastKey = null;
-        const paint = () => {
-          const opts = optionsOf(f);
-          const allowed = new Set(opts.map((o) => o.value));
-          const key = opts.map((o) => o.value).join('|');
-          // When the set of options changes, everything of the new set is ticked.
-          if (lastKey !== null && key !== lastKey) values[f.name] = opts.map((o) => o.value);
-          lastKey = key;
-          values[f.name] = values[f.name].filter((v) => allowed.has(v));
-          control.replaceChildren(
-            ...opts.map((o) => {
-              const box = h('input', { type: 'checkbox', checked: values[f.name].includes(o.value), disabled: f.disabled });
-              box.addEventListener('change', () => {
-                const set = new Set(values[f.name]);
-                if (box.checked) set.add(o.value);
-                else set.delete(o.value);
-                values[f.name] = opts.map((x) => x.value).filter((v) => set.has(v));
-                refresh();
-              });
-              return h('label', { class: 'check' }, box, ' ', o.label);
-            })
-          );
-        };
-        refreshers.push(paint);
-        paint();
+        const opts = normalize(f.options);
+        // A selected value without an option is dropped.
+        values[f.name] = values[f.name].filter((v) => opts.some((o) => o.value === v));
+        control = h(
+          'div',
+          { class: 'checks', id },
+          opts.map((o) => {
+            const box = h('input', { type: 'checkbox', checked: values[f.name].includes(o.value) });
+            box.addEventListener('change', () => {
+              const set = new Set(values[f.name]);
+              if (box.checked) set.add(o.value);
+              else set.delete(o.value);
+              values[f.name] = opts.map((x) => x.value).filter((v) => set.has(v));
+              refresh();
+            });
+            return h('label', { class: 'check' }, box, ' ', o.label);
+          })
+        );
       } else if (f.type === 'textarea') {
-        control = h('textarea', { id, rows: f.rows || 4, placeholder: f.placeholder, value: String(values[f.name]), disabled: f.disabled });
+        control = h('textarea', { id, rows: f.rows || 4, placeholder: f.placeholder, value: String(values[f.name]) });
         control.addEventListener('input', () => {
           values[f.name] = control.value;
           refresh();
@@ -307,7 +290,6 @@ export function formModal({ title, intro, fields, submitLabel = 'Save', danger =
           type: f.type || 'text',
           value: String(values[f.name]),
           placeholder: f.placeholder,
-          disabled: f.disabled,
           autocomplete: f.type === 'password' ? 'off' : undefined,
         });
         control.addEventListener('input', () => {
@@ -328,10 +310,9 @@ export function formModal({ title, intro, fields, submitLabel = 'Save', danger =
 
     function refresh() {
       for (const { f, wrapper } of fieldNodes) wrapper.hidden = f.visibleIf ? !f.visibleIf(values) : false;
-      for (const paint of refreshers) paint();
     }
 
-    const submitBtn = button(submitLabel, { kind: danger ? 'danger' : 'primary', type: 'submit' });
+    const submitBtn = button(submitLabel, { kind: 'primary', type: 'submit' });
     const cancelBtn = button('Cancel', { onClick: () => modal.close() });
     form.append(
       ...(intro ? [h('p', { class: 'intro' }, intro)] : []),

@@ -2,6 +2,8 @@
 package pool
 
 import (
+	"cmp"
+	"slices"
 	"sync"
 	"time"
 
@@ -116,10 +118,17 @@ func (p *Pool) BlockedFor(botID int64, now time.Time) time.Duration {
 
 // availableLocked returns the earliest time a send through pair is allowed.
 func (p *Pool) availableLocked(pair driver.Pair, now time.Time, forward bool) time.Time {
-	// INV TGP-5: the bot spacing, the forward spacing of the bot, the chat spacing, the pair spacing, the per-pair window per minute and a 429 block all gate a send.
 	b := p.botLocked(pair.BotID)
 	c := p.chatLocked(pair.ChatID)
 	pr := p.pairLocked(pair)
+	pr.window = pr.window[expired(pr.window, now):]
+	return p.earliest(b, c, pr.lastSend, pr.window, forward)
+}
+
+// earliest returns the earliest time the limits allow a send, from the state of the bot, the chat and the pair.
+// window holds the sends of the pair within the last minute. It changes nothing.
+func (p *Pool) earliest(b *botState, c *chatState, pairLastSend time.Time, window []time.Time, forward bool) time.Time {
+	// INV TGP-5: the bot spacing, the forward spacing of the bot, the chat spacing, the pair spacing, the per-pair window per minute and a 429 block all gate a send.
 	at := b.blockedUntil
 	if t := b.lastSend.Add(p.limits.BotInterval); t.After(at) {
 		at = t
@@ -132,21 +141,90 @@ func (p *Pool) availableLocked(pair driver.Pair, now time.Time, forward bool) ti
 	if t := c.lastSend.Add(p.limits.ChatInterval); t.After(at) {
 		at = t
 	}
-	if t := pr.lastSend.Add(p.limits.PairInterval); t.After(at) {
+	if t := pairLastSend.Add(p.limits.PairInterval); t.After(at) {
 		at = t
 	}
-	cut := now.Add(-time.Minute)
-	drop := 0
-	for drop < len(pr.window) && !pr.window[drop].After(cut) {
-		drop++
-	}
-	pr.window = pr.window[drop:]
-	if k := p.limits.PairPerMinute; k > 0 && len(pr.window) >= k {
-		if t := pr.window[len(pr.window)-k].Add(time.Minute); t.After(at) {
+	if k := p.limits.PairPerMinute; k > 0 && len(window) >= k {
+		if t := window[len(window)-k].Add(time.Minute); t.After(at) {
 			at = t
 		}
 	}
 	return at
+}
+
+// expired returns how many leading sends of a window are a minute old or older at now.
+func expired(window []time.Time, now time.Time) int {
+	cut := now.Add(-time.Minute)
+	n := 0
+	for n < len(window) && !window[n].After(cut) {
+		n++
+	}
+	return n
+}
+
+// PairSnapshot is the state of the send limits of one (bot, chat) pair.
+type PairSnapshot struct {
+	Pair            driver.Pair
+	SendsLastMinute int
+	// AvailableAt is the earliest time an upload through the pair is allowed, never before the time of the snapshot.
+	AvailableAt time.Time
+}
+
+// BotSnapshot is the state of the send limits of one bot.
+type BotSnapshot struct {
+	BotID int64
+	// BlockedUntil is the end of a block; zero when the bot is not blocked.
+	BlockedUntil time.Time
+}
+
+// Snapshot is a copy of the state of a Pool at one time.
+type Snapshot struct {
+	// Pairs are the pairs that have state, in (bot id, chat id) order.
+	Pairs []PairSnapshot
+	// Bots are the bots that have state, in id order.
+	Bots                []BotSnapshot
+	LimitPerMinute      int
+	ForwardSharePercent int
+}
+
+// Snapshot reads the state of the limits at now. It creates no state for a bot, chat or pair.
+func (p *Pool) Snapshot(now time.Time) Snapshot {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	out := Snapshot{
+		Pairs:               make([]PairSnapshot, 0, len(p.pairs)),
+		Bots:                make([]BotSnapshot, 0, len(p.bots)),
+		LimitPerMinute:      p.limits.PairPerMinute,
+		ForwardSharePercent: p.limits.ForwardBotSharePercent,
+	}
+	for pair, pr := range p.pairs {
+		b, ok := p.bots[pair.BotID]
+		if !ok {
+			b = &botState{}
+		}
+		c, ok := p.chats[pair.ChatID]
+		if !ok {
+			c = &chatState{}
+		}
+		window := pr.window[expired(pr.window, now):]
+		at := p.earliest(b, c, pr.lastSend, window, false)
+		if at.Before(now) {
+			at = now
+		}
+		out.Pairs = append(out.Pairs, PairSnapshot{Pair: pair, SendsLastMinute: len(window), AvailableAt: at})
+	}
+	for id, b := range p.bots {
+		bot := BotSnapshot{BotID: id}
+		if b.blockedUntil.After(now) {
+			bot.BlockedUntil = b.blockedUntil
+		}
+		out.Bots = append(out.Bots, bot)
+	}
+	slices.SortFunc(out.Pairs, func(a, b PairSnapshot) int {
+		return cmp.Or(cmp.Compare(a.Pair.BotID, b.Pair.BotID), cmp.Compare(a.Pair.ChatID, b.Pair.ChatID))
+	})
+	slices.SortFunc(out.Bots, func(a, b BotSnapshot) int { return cmp.Compare(a.BotID, b.BotID) })
+	return out
 }
 
 func (p *Pool) botLocked(id int64) *botState {
