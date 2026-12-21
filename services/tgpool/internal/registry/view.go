@@ -477,6 +477,34 @@ func (r *Registry) Select(q Query) (Target, error) {
 	return target, nil
 }
 
+// take walks the links of a tier round-robin, starting after the link that the previous send of the same purpose
+// and pool took. It reserves the send slot of the first link whose limits allow a send now and moves the rotation
+// past it. When every link is limited nothing is reserved and the rotation stays; the wait is the shortest one.
+func (r *Registry) take(q Query, tier int, links []Link) (Target, time.Duration, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	now := time.Now()
+	key := rotationKey(q)
+	n := len(links)
+	start := r.rotation[key] % n
+	wait := time.Duration(-1)
+	for i := 0; i < n; i++ {
+		idx := (start + i) % n
+		l := links[idx]
+		pair := driver.Pair{BotID: l.BotID, ChatID: l.ChatID}
+		at := r.limiter.Available(pair, now)
+		if !at.After(now) {
+			r.limiter.Reserve(pair, now)
+			r.rotation[key] = idx + 1
+			return Target{BotID: l.BotID, ChatID: l.ChatID, Tier: tier}, 0, true
+		}
+		if d := at.Sub(now); wait < 0 || d < wait {
+			wait = d
+		}
+	}
+	return Target{}, wait, false
+}
+
 // Capacity answers how long until a send by q finds a free slot, 0 when one is free now. It reserves nothing and
 // leaves the rotation alone. It answers ErrNoTarget when no tier has a link.
 func (r *Registry) Capacity(q Query) (time.Duration, error) {
