@@ -1,5 +1,6 @@
 import { useMutation } from '@tanstack/vue-query'
 import { ref, watch } from 'vue'
+import { useRouter } from 'vue-router'
 import { errorStatus } from '@/shared/api'
 import { token } from '@/shared/auth'
 import { verifyToken } from '../api/verifyToken'
@@ -8,6 +9,7 @@ import { verifyToken } from '../api/verifyToken'
 const SENDABLE = /^[\x21-\x7e]+$/
 
 export function useLoginForm(focusInput: () => void) {
+  const router = useRouter()
   const value = ref('')
   const error = ref<'emptyToken' | 'badToken'>()
   const serverDown = ref(false)
@@ -17,10 +19,11 @@ export function useLoginForm(focusInput: () => void) {
     focusInput()
   }
 
-  const { mutate, isPending, isSuccess } = useMutation({
+  const { mutate, isPending } = useMutation({
     mutationFn: verifyToken,
     onSuccess: (_data, accepted) => {
       token.value = accepted
+      router.replace('/')
     },
     onError: (failure) => {
       if (errorStatus(failure) === 401) reject('badToken')
@@ -53,5 +56,5 @@ export function useLoginForm(focusInput: () => void) {
     if (error.value) error.value = next.trim() ? undefined : 'emptyToken'
   })
 
-  return { value, error, serverDown, isPending, isSuccess, submit, retry, validateOnBlur }
+  return { value, error, serverDown, isPending, submit, retry, validateOnBlur }
 }

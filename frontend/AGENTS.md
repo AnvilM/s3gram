@@ -3,8 +3,8 @@
 ## Design
 [design-system.en.md](design-system.en.md) is the single authority for all design and UI work. The whole design MUST follow it completely.
 - Read it before any UI change; when code and the document disagree, the document wins.
-- `src/app/styles/{tokens,base,components}.css` are copies of its "Ready-made code" section. Change the document first, then the copies.
-- Layout additions go to `src/app/styles/app.css` and use tokens only.
+- Global CSS is only `src/app/styles/{tokens,base}.css`: copies of the "Ready-made code" section. Change the document first, then the copies.
+- Styles of a component or a page are written in its `<style scoped>`, never in a global file. They use tokens only ([Where styles live](design-system.en.md#111-where-styles-live)).
 - Before finishing, check the change against "Definition of Done".
 
 ## Stack

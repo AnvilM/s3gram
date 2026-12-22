@@ -6,6 +6,10 @@ import { IconTile } from '@/shared/ui/icon-tile'
 <template>
   <div class="brand">
     <IconTile><Database class="icon icon-md" /></IconTile>
-    s3gram
+    S3Gram
   </div>
 </template>
+
+<style scoped>
+.brand { display:flex; align-items:center; gap:var(--space-3); font-size:var(--text-h3); font-weight:600; }
+</style>

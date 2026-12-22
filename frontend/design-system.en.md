@@ -1,6 +1,6 @@
 ---
 title: "Clearway Design System"
-version: 1.2.0
+version: 1.4.0
 status: authoritative
 language: en (identifiers and code — en)
 audience: [LLM coding agents, frontend engineers, designers]
@@ -10,7 +10,7 @@ themes: [light, dark]
 compliance: "WCAG 2.2 AA"
 ---
 
-# Clearway Design System — v1.2
+# Clearway Design System — v1.4
 
 > **In one line.** A precise, mostly neutral interface in the spirit of Vercel with a few deliberate spots of color, spacious, large and softly rounded: there are few elements on screen, and each one is easy to see and press.
 
@@ -74,8 +74,8 @@ compliance: "WCAG 2.2 AA"
 | Decorative color | `violet`, `pink`, `teal`: marks categories and content, never actions or statuses. **≤ 2 hues per screen** (§3.1.1) |
 | Fonts | `Geist` (everything), `Geist Mono` (code and IDs only) |
 | Density | ≤ 3 blocks on the first screen, ≤ 3 actions per group |
-| We animate | only `transform` and `opacity` (colors — ≤ 150 ms) |
-| Durations | 120 / 200 / 320 ms |
+| Focus | always visible: fields color their border, other controls get an outline (§3.7) |
+| Durations | 70 / 120 / 200 / 320 ms |
 | Themes | `data-theme="light\|dark"` on `<html>` |
 
 ---
@@ -139,7 +139,7 @@ The project domain is not specified, so the system is **universal**: web apps, d
 ## 3. Tokens
 
 ### 3.0 Architecture
-Two levels: **semantic** (`--bg-surface`, changed by theme) and **scales** (`--space-4`, shared). Components MUST NOT contain raw colors, radii or durations. A component's own dimensions (for example, the width of Switch) are allowed inside `components.css`.
+Two levels: **semantic** (`--bg-surface`, changed by theme) and **scales** (`--space-4`, shared). Components MUST NOT contain raw colors, radii or durations. A component's own dimensions (for example, the width of Switch) are allowed inside its own styles.
 
 ### 3.1 Color
 
@@ -238,7 +238,14 @@ Rules:
 - Z-index: `--z-header` 10, `--z-overlay` 100, `--z-toast` 200.
 
 ### 3.7 Borders and focus
-Border 1 px. Focus: `outline: 3px solid var(--accent); outline-offset: 2px`.
+Border 1 px. Focus is always visible, and its shape follows the element:
+
+| Element | Focus |
+|---|---|
+| field (`.input`) | the border itself takes the color, with no gap: 1 px `--accent` border + 1 px `box-shadow`, `outline: 2px solid transparent` (keeps focus visible in forced-colors mode) |
+| invalid field | 1 px `--error-fg` border + 1 px shadow; 2 px shadow when focused |
+| button inside a field | `outline: 3px solid var(--accent); outline-offset: -6px` |
+| everything else | `outline: 3px solid var(--accent); outline-offset: 2px` |
 
 ### 3.8 Icons
 - Set: **Lucide**, `stroke-width: 2`, one for the whole project.
@@ -261,18 +268,17 @@ Containers: `--w-narrow` 640 (forms), `--w-content` 960 (default), `--w-wide` 12
 ## 4. Motion
 
 ### 4.1 Rules
-- Animate `transform` and `opacity`. Color changes take no longer than 150 ms.
-- MUST NOT: `transition: all`, animating `width/height/top/left`.
 - Motion explains where an element came from. No decorative looping animations.
 
 ### 4.2 Tokens
-`--dur-fast` 120 · `--dur-base` 200 · `--dur-slow` 320. `--ease-out` — enter, `--ease-in` — exit.
+`--dur-focus` 70 · `--dur-fast` 120 · `--dur-base` 200 · `--dur-slow` 320. `--ease-out` — enter, `--ease-in` — exit.
 
 ### 4.3 Patterns
 
 | ID | What happens |
 |---|---|
 | `MO-press` | `scale(.97)`, fast |
+| `MO-field-focus` | field focus and blur: `border-color` + `box-shadow`, `--dur-focus`, `ease-out` |
 | `MO-pop` | menu, dialog: opacity + `scale(.96→1)`, base |
 | `MO-sheet` | `translateY(100%→0)`, slow |
 | `MO-toast` | `translateY(12px→0)` + opacity, base |
@@ -316,7 +322,7 @@ With `prefers-reduced-motion: reduce`, disable movement, scaling and shimmer; sw
 |---|---|
 | default | base tokens |
 | hover | `--bg-hover`, or `opacity: .88` for filled ones; only `(hover: hover)` |
-| focus-visible | focus ring §3.7 |
+| focus-visible | focus §3.7 |
 | pressed | `MO-press` |
 | disabled | `opacity: .45`, `cursor: not-allowed`; the reason is written nearby |
 | loading | `aria-busy="true"`, repeated presses are ignored |
@@ -355,7 +361,9 @@ A square 44 or 52 px area, round shape, 24 icon. `aria-label` is required. Combi
 `--accent`, always underlined within text.
 
 ### 6.4 TextField — `.field`
-**Anatomy:** label → input → hint or error. Height 52, text 17 px, radius 14.
+**Anatomy:** label → input → hint or error. Height 52, text 17 px, radius 14. Focus: §3.7.
+
+The label is only as wide as its text, so a click beside it does not focus the field. Pressing the label of a focused field MUST NOT blur it (cancel `mousedown` on the label).
 ```html
 <div class="field">
   <label for="email">Email</label>
@@ -512,7 +520,7 @@ The frontend follows [Feature-Sliced Design](https://feature-sliced.design). A l
 ```
 src/
   app/            entry point, router, global providers
-    styles/       tokens.css  base.css  components.css  app.css
+    styles/       tokens.css  base.css   (global styles only)
   pages/<slice>/  one screen: ui/ model/ api/, public API in index.ts
   widgets/        large blocks reused by several pages
   features/       user actions reused by several pages
@@ -524,10 +532,22 @@ src/
 ```
 - Code used by one page stays in that page. It moves to `widgets`, `features` or `entities` when a second page needs it; these layers are not created empty.
 - A slice or a `shared` segment is imported only through its `index.ts`.
-- Import order: tokens → base → components → app.
+- Import order: tokens → base, before any component.
 - Fonts are self-hosted: `npm i @fontsource-variable/geist @fontsource-variable/geist-mono`; import both packages in the entry point.
 - Component props repeat the variant names from §6.
+- Styles follow §11.1.
 - With Tailwind: map tokens via `@theme inline`; do not use `text-xs`, `text-sm` or arbitrary values.
+
+### 11.1 Where styles live
+| What | Where |
+|---|---|
+| tokens | `app/styles/tokens.css` |
+| reset, typography, default focus, reduced motion, utilities that belong to no component (`.icon`, `.container`, `.stack`) | `app/styles/base.css` |
+| everything that concerns one component, including its states, media queries and keyframes | `<style scoped>` of that component |
+
+- MUST NOT: put a component's or a page's styles into a global CSS file.
+- A style needed by two components means a shared component in `shared/ui`, not a global class. For example, a link that looks like a button is `Button` with `href`.
+- A parent may place a child component (position, grid cell, focus offset) from its own styles.
 
 ---
 
@@ -574,7 +594,7 @@ src/
   --w-narrow:640px; --w-content:960px; --w-wide:1200px; --gutter:20px;
   --z-header:10; --z-overlay:100; --z-toast:200;
 
-  --dur-fast:120ms; --dur-base:200ms; --dur-slow:320ms;
+  --dur-focus:70ms; --dur-fast:120ms; --dur-base:200ms; --dur-slow:320ms;
   --ease-out:cubic-bezier(.16,1,.3,1); --ease-in:cubic-bezier(.7,0,.84,0);
 }
 :root[data-theme="dark"] {
@@ -639,7 +659,8 @@ button,input,select,textarea { font:inherit; color:inherit; }
 ```
 In "System" mode, the app also listens for `change` on the same media query.
 
-### 12.4 `components.css`
+### 12.4 Component styles
+Reference CSS. Each block goes into the `<style scoped>` of its component, when that component is created (§11.1). Do not collect them in one file. Status classes (`.is-*`) and hue classes are declared by each component that uses them.
 ```css
 .btn { display:inline-flex; align-items:center; justify-content:center; gap:var(--space-2);
   min-block-size:var(--control-md); padding:var(--space-2) var(--space-5);
@@ -663,13 +684,17 @@ In "System" mode, the app also listens for `change` on the same media query.
 }
 
 .field { display:flex; flex-direction:column; gap:var(--space-2); }
-.field label { font-size:var(--text-label); font-weight:500; }
+.field label { align-self:flex-start; font-size:var(--text-label); font-weight:500; }
 .input { inline-size:100%; min-block-size:var(--control-md); padding:var(--space-3) var(--space-4);
   background:var(--bg-surface); border:1px solid var(--border-control); border-radius:var(--radius-md);
-  font-size:var(--text-body); }
+  font-size:var(--text-body); box-shadow:0 0 0 0 transparent;
+  transition:border-color var(--dur-focus) ease-out,box-shadow var(--dur-focus) ease-out; }
 textarea.input { min-block-size:8rem; resize:vertical; }
 .input::placeholder { color:var(--text-tertiary); }
-.input[aria-invalid="true"] { border:2px solid var(--error-fg); }
+.input:focus,.input:focus-visible { outline:2px solid transparent; outline-offset:0;
+  border-color:var(--accent); box-shadow:0 0 0 1px var(--accent); }
+.input[aria-invalid="true"] { border:1px solid var(--error-fg); box-shadow:0 0 0 1px var(--error-fg); }
+.input[aria-invalid="true"]:focus { border-color:var(--error-fg); box-shadow:0 0 0 2px var(--error-fg); }
 .field-msg { display:flex; gap:var(--space-2); align-items:center;
   font-size:var(--text-meta); color:var(--text-secondary); }
 .field-msg.is-error { color:var(--error-fg); }
@@ -712,7 +737,7 @@ textarea.input { min-block-size:8rem; resize:vertical; }
 .is-error:not(.field-msg) { background:var(--error-bg); color:var(--error-fg); }
 .is-info { background:var(--info-bg); color:var(--info-fg); }
 
-.card { display:block; padding:var(--space-5); background:var(--bg-surface);
+.card { padding:var(--space-5); background:var(--bg-surface);
   border:1px solid var(--border-subtle); border-radius:var(--radius-xl); }
 .panel { padding:var(--space-4); background:var(--bg-subtle); border-radius:var(--radius-lg); }
 .card-link { color:inherit; text-decoration:none; }
@@ -764,7 +789,7 @@ textarea.input { min-block-size:8rem; resize:vertical; }
   padding:var(--space-3) var(--space-4); background:var(--bg-surface);
   border:1px solid var(--border-subtle); border-radius:var(--radius-lg);
   box-shadow:var(--shadow-float); animation:toast var(--dur-base) var(--ease-out); }
-.banner { display:flex; align-items:center; flex-wrap:wrap; gap:var(--space-3);
+.banner { display:grid; grid-template-columns:auto 1fr; align-items:start; gap:var(--space-3);
   padding:var(--space-4); border-radius:var(--radius-lg); }
 
 .state { display:flex; flex-direction:column; align-items:center; gap:var(--space-4);
@@ -818,7 +843,7 @@ textarea.input { min-block-size:8rem; resize:vertical; }
 8. Raw colors and radii in components.
 9. A placeholder instead of a label.
 10. Meaning conveyed by color alone.
-11. Clickable `div`s; removing the focus ring.
+11. Clickable `div`s.
 12. Decorative gradients, grids, glows.
 13. Decorative hues on buttons, links, fields or statuses.
 14. More than two decorative hues on a screen (charts excepted), or colors assigned by list position.
@@ -874,7 +899,7 @@ textarea.input { min-block-size:8rem; resize:vertical; }
   "breakpointsPx": { "md": 640, "lg": 1024 },
   "density": { "primaryPerView": 1, "actionsPerGroup": 3, "blocksFirstScreen": 3, "tableColumns": 5, "huesPerView": 2, "tintedCardsPerView": 1 },
   "decorativeHues": ["violet", "pink", "teal"],
-  "durationMs": { "fast": 120, "base": 200, "slow": 320 }
+  "durationMs": { "focus": 70, "fast": 120, "base": 200, "slow": 320 }
 }
 ```
 
@@ -885,6 +910,8 @@ textarea.input { min-block-size:8rem; resize:vertical; }
 4. Update the version (semver).
 
 ### 15.4 Changelog
+- **1.4.0** — component styles live in the component itself (§11.1); only tokens and base styles are global. `components.css` and `app.css` are gone.
+- **1.3.0** — any property may be animated; focus is defined per element (§3.7); fields color their own border on focus with a 70 ms transition (`MO-field-focus`, `--dur-focus`); the error border no longer shifts the content; a button inside a field has an inward focus ring.
 - **1.2.0** — §11 follows Feature-Sliced Design. Tokens and classes are unchanged.
 - **1.1.0** — decorative color layer: hues violet, pink, teal; chart tokens; `IconTile`; tinted `Card`; colored avatar fallback; color budget. Existing tokens and classes are unchanged.
 - **1.0.0** — first version.

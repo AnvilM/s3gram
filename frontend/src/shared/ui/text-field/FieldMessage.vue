@@ -10,3 +10,9 @@ defineProps<{ error?: string; hint?: string }>()
     <span>{{ error || hint }}</span>
   </p>
 </template>
+
+<style scoped>
+.field-msg { display:flex; gap:var(--space-2); align-items:center;
+  font-size:var(--text-meta); color:var(--text-secondary); }
+.field-msg.is-error { color:var(--error-fg); }
+</style>

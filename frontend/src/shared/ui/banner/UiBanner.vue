@@ -11,3 +11,11 @@ const { tone } = defineProps<{ tone: 'error' | 'success' }>()
     <slot name="action" />
   </div>
 </template>
+
+<style scoped>
+.banner { display:grid; grid-template-columns:auto 1fr; align-items:start; gap:var(--space-3);
+  padding:var(--space-4); border-radius:var(--radius-lg); }
+.banner :deep(.btn) { grid-column:2; justify-self:start; }
+.is-success { background:var(--success-bg); color:var(--success-fg); }
+.is-error { background:var(--error-bg); color:var(--error-fg); }
+</style>

@@ -12,7 +12,6 @@
     "emptyToken": "Paste the token to sign in.",
     "badToken": "The token was rejected. Check it and paste it again.",
     "serverDown": "The server is not responding. Check that the service is running.",
-    "retry": "Retry",
-    "success": "You are signed in."
+    "retry": "Retry"
   }
 }
