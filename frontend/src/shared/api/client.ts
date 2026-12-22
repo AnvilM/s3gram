@@ -18,6 +18,9 @@ export const api = ofetch.create({
   },
 })
 
+/** Items of a list route. */
+export const apiList = <T>(url: string) => api<{ items: T[] }>(url).then((r) => r.items)
+
 /** Message of the service error body, if there is one. */
 export const errorText = (e: unknown): string | undefined =>
   (e as { data?: { error?: { message?: string } } } | null)?.data?.error?.message

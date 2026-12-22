@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"project/blobstore/internal/clients/tgpool"
-	"project/blobstore/internal/platform/httpx"
 	"project/blobstore/internal/platform/wake"
 	"project/blobstore/internal/repo"
 )
@@ -24,9 +23,6 @@ const (
 	bookkeepingTimeout = 30 * time.Second
 )
 
-// errGroupGone ends a copy of a group that was purged while it was forwarded.
-var errGroupGone = httpx.NotFound("file group not found")
-
 // Replicator forwards the files of every due group into every storage chat of the namespace of its bucket that has
 // no readable file of it. It is the only code that adds a copy after the first: new writes, the loss of a bot or
 // chat, read findings and namespace changes all end here. No bytes pass through it.
@@ -35,14 +31,13 @@ type Replicator struct {
 	tg          *tgpool.Client
 	health      *PoolHealth
 	wake        *wake.Signal
-	traffic     Traffic
 	concurrency int
 	log         *slog.Logger
 }
 
 // NewReplicator creates a Replicator that repairs up to concurrency groups at the same time.
-func NewReplicator(r *repo.Repo, tg *tgpool.Client, health *PoolHealth, signal *wake.Signal, traffic Traffic, concurrency int, log *slog.Logger) *Replicator {
-	return &Replicator{repo: r, tg: tg, health: health, wake: signal, traffic: traffic, concurrency: concurrency, log: log}
+func NewReplicator(r *repo.Repo, tg *tgpool.Client, health *PoolHealth, signal *wake.Signal, concurrency int, log *slog.Logger) *Replicator {
+	return &Replicator{repo: r, tg: tg, health: health, wake: signal, concurrency: concurrency, log: log}
 }
 
 // Run repairs due groups until ctx ends: when a group becomes due and at the earliest scheduled time.
@@ -214,7 +209,6 @@ func (r *Replicator) copyInto(ctx context.Context, p *placement, n *namespace, g
 	g := gr.group
 	if !slices.ContainsFunc(gr.files, func(f repo.StoredFile) bool { return f.State == repo.FileOK }) {
 		r.log.ErrorContext(ctx, "data loss: no ok file in the group", "group_id", g.ID)
-		r.traffic.event(eventDataLoss, 0)
 		gr.noFile = true
 		return
 	}
@@ -227,22 +221,13 @@ func (r *Replicator) copyInto(ctx context.Context, p *placement, n *namespace, g
 		tried[chat] = true
 		// INV BLB-9: a copy is made by forwarding only; tgpool checks its file unique id, the size is checked here.
 		// INV BLB-24: the target is a storage chat; nothing is forwarded into an inbox chat.
-		started := time.Now()
 		stored, err := r.tg.Copy(ctx, tgpool.CopyRequest{
 			Source: toTG(src.Location), Size: g.Size, BotIDs: n.copyBots, TargetChatIDs: []int64{target},
 		})
-		if err != nil {
-			r.traffic.operation(ctx, opReplicate, started, 0, err)
-		}
 		var limit *tgpool.LimitError
 		switch {
 		case err == nil:
-			var copied int64
-			err = r.record(ctx, gr, stored)
-			if err == nil {
-				copied = g.Size
-			}
-			r.traffic.operation(ctx, opReplicate, started, copied, err)
+			r.record(ctx, gr, stored)
 		case ctx.Err() != nil:
 		case errors.Is(err, tgpool.ErrCannotForward):
 			continue
@@ -271,34 +256,29 @@ func (r *Replicator) copyInto(ctx context.Context, p *placement, n *namespace, g
 	r.log.WarnContext(ctx, "no source for a copy until the pool or the namespace changes", "group_id", g.ID, "target_chat_id", target)
 }
 
-// record adds a forwarded file to the group, or drops it when it cannot be a copy. The error says why the group
-// did not get the copy.
-func (r *Replicator) record(ctx context.Context, gr *groupRepair, stored tgpool.Stored) error {
+// record adds a forwarded file to the group, or drops it when it cannot be a copy.
+func (r *Replicator) record(ctx context.Context, gr *groupRepair, stored tgpool.Stored) {
 	g := gr.group
 	if stored.Size != g.Size {
 		r.dropFile(ctx, stored.Location, g.Size)
 		r.log.WarnContext(ctx, "forwarded copy has another size than the group", "group_id", g.ID, "size", stored.Size, "want", g.Size)
 		gr.failed = true
-		return tgpool.ErrLength
+		return
 	}
 	added, err := r.repo.AddReplica(ctx, g.ID, fromTG(stored.Location))
 	if err != nil {
 		r.dropFile(ctx, stored.Location, g.Size)
 		r.logError(ctx, "record of a copy failed", g.ID, err)
 		gr.failed = true
-		return err
+		return
 	}
 	if !added.OK {
 		// The purge removed the group meanwhile.
 		r.dropFile(ctx, stored.Location, g.Size)
 		gr.gone = true
-		return errGroupGone
-	}
-	if added.First {
-		r.traffic.event(eventReplicationLag, added.Lag)
+		return
 	}
 	gr.files = append(gr.files, repo.StoredFile{ID: added.FileID, State: repo.FileOK, Location: fromTG(stored.Location)})
-	return nil
 }
 
 // removeBad deletes the bad files of a group that misses nothing, through tgpool and then their rows. It reports
@@ -327,9 +307,7 @@ func (r *Replicator) markBad(ctx context.Context, groupID int64, f repo.StoredFi
 	r.log.ErrorContext(ctx, "stored file is bad", "group_id", groupID, "file_id", f.ID, "err", cause)
 	if err := r.repo.MarkFileBad(context.WithoutCancel(ctx), f.ID); err != nil {
 		r.logError(ctx, "mark stored file bad failed", groupID, err)
-		return
 	}
-	r.traffic.event(eventCopyMarkedBad, 0)
 }
 
 // dropFile deletes a file that no row refers to.

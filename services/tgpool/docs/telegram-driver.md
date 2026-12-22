@@ -75,13 +75,6 @@ How `tgpool` uses the Bot API. The facts about Telegram it relies on are in [../
 - A file larger than the cache limit is never cached and is read directly.
 - A reader that holds an open file keeps reading it after eviction.
 
-## Counting
-- Every Bot API attempt is counted by itself, so retries are visible; a call that made no request is not counted.
-- The latency of a download is the time until its headers.
-- Downloaded bytes are counted on the response body, so aborted downloads and skipped prefixes are included.
-- The other events are refused sends, the cache results and the bytes served.
-- The series metrics are `calls`, `bytes`, `retry_after`, `latency`, `events` and `event_bytes`.
-
 ## Secrets
 - The token appears in the request URL only; the URL is built in one function.
 - Every error of the HTTP client is reduced to its underlying error before it is wrapped, so no error text or log line holds a URL.
@@ -100,6 +93,6 @@ How `tgpool` uses the Bot API. The facts about Telegram it relies on are in [../
 - A transient failure postpones the row with a backoff of 5 seconds doubling to 1 hour.
 - A `401` or `403` marks health as a send does; the row is tried again and the registry chooses another actor.
 - An unreadable chat, or a chat with no bot that may delete, parks the row; every rebuild of the registry view releases the parked rows whose chat has an actor again.
-- Any other refusal makes the row `failed`; it is kept for the owner and counted in the overview.
+- Any other refusal makes the row `failed`; it is kept for the owner.
 - The worker sleeps until a signal or the earliest due time, and waits for a signal only when no row is pending.
 - A new or released row signals the worker, see [wake-up signals](../../../docs/shared.md#wake-up-signals).

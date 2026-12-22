@@ -18,7 +18,7 @@ async function submit() {
   token.value = value.value.trim()
   try {
     if (!token.value) throw { status: 401 }
-    await api('/pool')
+    await api('/pool/bots')
     await router.push('/')
   } catch (e) {
     token.value = ''

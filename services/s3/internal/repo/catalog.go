@@ -2,17 +2,15 @@ package repo
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
 	"github.com/jackc/pgx/v5"
-
-	"project/s3/internal/platform/snapshot"
-	"project/s3/internal/platform/stats"
 )
 
-// BucketStats sums up one bucket.
-type BucketStats struct {
+// BucketSummary sums up one bucket.
+type BucketSummary struct {
 	Name    string
 	Objects int64
 	Bytes   int64
@@ -29,8 +27,8 @@ type SizeClass struct {
 	Bytes   int64
 }
 
-// ContentTypeStats sums up the objects of one content type.
-type ContentTypeStats struct {
+// ContentType sums up the objects of one content type.
+type ContentType struct {
 	ContentType string
 	Objects     int64
 	Bytes       int64
@@ -44,16 +42,16 @@ type LargeObject struct {
 	LastModified time.Time
 }
 
-// DedupStats compares the blobs of the objects with the bytes the objects show.
-type DedupStats struct {
+// Dedup compares the blobs of the objects with the bytes the objects show.
+type Dedup struct {
 	// UniqueBytes counts every blob of a manifest once.
 	UniqueBytes int64
 	// SharedBytes is what the further uses of a blob would take if it were not shared.
 	SharedBytes int64
 }
 
-// MultipartStats sums up the unfinished uploads.
-type MultipartStats struct {
+// Multipart sums up the unfinished uploads.
+type Multipart struct {
 	Uploads int64
 	Parts   int64
 	Bytes   int64
@@ -68,8 +66,8 @@ type QueueAge struct {
 	OldestSeconds *float64
 }
 
-// AvailabilityStats counts the blobs that are not ok and the objects that hold one.
-type AvailabilityStats struct {
+// Availability counts the blobs that are not ok and the objects that hold one.
+type Availability struct {
 	UnavailableBlobs int64
 	HiddenBlobs      int64
 	AffectedObjects  int64
@@ -107,9 +105,9 @@ func collect[T any](ctx context.Context, r *Repo, what string, scan func(pgx.Row
 	return out, nil
 }
 
-// BucketStats sums up every bucket, in name order.
-func (r *Repo) BucketStats(ctx context.Context) ([]BucketStats, error) {
-	return collect(ctx, r, "bucket statistics", func(rows pgx.Rows, b *BucketStats) error {
+// BucketSummaries sums up every bucket, in name order.
+func (r *Repo) BucketSummaries(ctx context.Context) ([]BucketSummary, error) {
+	return collect(ctx, r, "bucket summaries", func(rows pgx.Rows, b *BucketSummary) error {
 		return rows.Scan(&b.Name, &b.Objects, &b.Bytes, &b.LastModified, &b.Uploads)
 	}, `
 SELECT b.name, COALESCE(o.objects, 0), COALESCE(o.bytes, 0), o.last_modified, COALESCE(u.uploads, 0)
@@ -120,6 +118,27 @@ LEFT JOIN (
 ) o ON o.bucket_id = b.id
 LEFT JOIN (SELECT bucket_id, count(*) AS uploads FROM multipart_uploads GROUP BY bucket_id) u ON u.bucket_id = b.id
 ORDER BY b.name`)
+}
+
+// BucketSummary sums up one bucket; ErrBucketNotFound when there is none of that name.
+func (r *Repo) BucketSummary(ctx context.Context, name string) (BucketSummary, error) {
+	var b BucketSummary
+	err := r.pool.QueryRow(ctx, `
+SELECT b.name, o.objects, o.bytes, o.last_modified, u.uploads
+FROM buckets b
+CROSS JOIN LATERAL (
+    SELECT count(*) AS objects, COALESCE(sum(size), 0)::bigint AS bytes, max(last_modified) AS last_modified
+    FROM objects WHERE bucket_id = b.id
+) o
+CROSS JOIN LATERAL (SELECT count(*) AS uploads FROM multipart_uploads WHERE bucket_id = b.id) u
+WHERE b.name = $1`, name).Scan(&b.Name, &b.Objects, &b.Bytes, &b.LastModified, &b.Uploads)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return BucketSummary{}, ErrBucketNotFound
+	}
+	if err != nil {
+		return BucketSummary{}, fmt.Errorf("select bucket summary: %w", err)
+	}
+	return b, nil
 }
 
 // SizeClasses counts the objects by size. bounds are ascending; a size equal to a bound belongs to its class.
@@ -133,8 +152,8 @@ FROM objects GROUP BY class ORDER BY class`, bounds)
 }
 
 // ContentTypes sums up the objects of the limit most frequent content types.
-func (r *Repo) ContentTypes(ctx context.Context, limit int) ([]ContentTypeStats, error) {
-	return collect(ctx, r, "content types", func(rows pgx.Rows, c *ContentTypeStats) error {
+func (r *Repo) ContentTypes(ctx context.Context, limit int) ([]ContentType, error) {
+	return collect(ctx, r, "content types", func(rows pgx.Rows, c *ContentType) error {
 		return rows.Scan(&c.ContentType, &c.Objects, &c.Bytes)
 	}, `
 SELECT content_type, count(*), COALESCE(sum(size), 0)::bigint
@@ -151,22 +170,22 @@ FROM objects o JOIN buckets b ON b.id = o.bucket_id
 ORDER BY o.size DESC, o.id LIMIT $1`, limit)
 }
 
-// DedupStats sums up the blobs of the manifests.
-func (r *Repo) DedupStats(ctx context.Context) (DedupStats, error) {
-	var d DedupStats
+// Dedup sums up the blobs of the manifests.
+func (r *Repo) Dedup(ctx context.Context) (Dedup, error) {
+	var d Dedup
 	err := r.pool.QueryRow(ctx, `
 SELECT COALESCE(sum(size), 0)::bigint, COALESCE(sum(size * (uses - 1)), 0)::bigint
 FROM (SELECT max(size) AS size, count(*) AS uses FROM manifest_entries GROUP BY blob_id) blobs`).
 		Scan(&d.UniqueBytes, &d.SharedBytes)
 	if err != nil {
-		return DedupStats{}, fmt.Errorf("sum up shared blobs: %w", err)
+		return Dedup{}, fmt.Errorf("sum up shared blobs: %w", err)
 	}
 	return d, nil
 }
 
-// MultipartStats sums up the unfinished uploads.
-func (r *Repo) MultipartStats(ctx context.Context) (MultipartStats, error) {
-	var m MultipartStats
+// Multipart sums up the unfinished uploads.
+func (r *Repo) Multipart(ctx context.Context) (Multipart, error) {
+	var m Multipart
 	err := r.pool.QueryRow(ctx, `
 SELECT (SELECT count(*) FROM multipart_uploads),
        (SELECT count(*) FROM multipart_parts),
@@ -174,36 +193,36 @@ SELECT (SELECT count(*) FROM multipart_uploads),
        (SELECT EXTRACT(EPOCH FROM now() - min(created_at))::float8 FROM multipart_uploads)`).
 		Scan(&m.Uploads, &m.Parts, &m.Bytes, &m.OldestSeconds)
 	if err != nil {
-		return MultipartStats{}, fmt.Errorf("sum up multipart uploads: %w", err)
+		return Multipart{}, fmt.Errorf("sum up multipart uploads: %w", err)
 	}
 	return m, nil
 }
 
-// IntentStats reads the number of upload intents and the age of the oldest one.
-func (r *Repo) IntentStats(ctx context.Context) (QueueAge, error) {
+// IntentQueue reads the number of upload intents and the age of the oldest one.
+func (r *Repo) IntentQueue(ctx context.Context) (QueueAge, error) {
 	var q QueueAge
 	err := r.pool.QueryRow(ctx, `SELECT count(*), EXTRACT(EPOCH FROM now() - min(created_at))::float8 FROM upload_intents`).
 		Scan(&q.Rows, &q.OldestSeconds)
 	if err != nil {
-		return QueueAge{}, fmt.Errorf("select intent statistics: %w", err)
+		return QueueAge{}, fmt.Errorf("select intent queue: %w", err)
 	}
 	return q, nil
 }
 
-// OutboxStats reads the number of outbox rows, their failed attempts and the age of the oldest one.
-func (r *Repo) OutboxStats(ctx context.Context) (q QueueAge, attempts int64, err error) {
+// OutboxQueue reads the number of outbox rows, their failed attempts and the age of the oldest one.
+func (r *Repo) OutboxQueue(ctx context.Context) (q QueueAge, attempts int64, err error) {
 	err = r.pool.QueryRow(ctx, `
 SELECT count(*), EXTRACT(EPOCH FROM now() - min(created_at))::float8, COALESCE(sum(attempts), 0)::bigint FROM outbox`).
 		Scan(&q.Rows, &q.OldestSeconds, &attempts)
 	if err != nil {
-		return QueueAge{}, 0, fmt.Errorf("select outbox statistics: %w", err)
+		return QueueAge{}, 0, fmt.Errorf("select outbox queue: %w", err)
 	}
 	return q, attempts, nil
 }
 
-// AvailabilityStats counts the blobs that are not ok and the objects that hold one.
-func (r *Repo) AvailabilityStats(ctx context.Context) (AvailabilityStats, error) {
-	var a AvailabilityStats
+// Availability counts the blobs that are not ok and the objects that hold one.
+func (r *Repo) Availability(ctx context.Context) (Availability, error) {
+	var a Availability
 	err := r.pool.QueryRow(ctx, `
 SELECT (SELECT count(*) FROM blob_states WHERE state = 'unavailable'),
        (SELECT count(*) FROM blob_states WHERE state = 'hidden'),
@@ -211,7 +230,7 @@ SELECT (SELECT count(*) FROM blob_states WHERE state = 'unavailable'),
         JOIN blob_states s ON s.blob_id = m.blob_id AND s.state <> 'ok')`).
 		Scan(&a.UnavailableBlobs, &a.HiddenBlobs, &a.AffectedObjects)
 	if err != nil {
-		return AvailabilityStats{}, fmt.Errorf("select availability statistics: %w", err)
+		return Availability{}, fmt.Errorf("select availability: %w", err)
 	}
 	return a, nil
 }
@@ -230,27 +249,4 @@ JOIN blob_states s ON s.blob_id = m.blob_id AND s.state <> 'ok'
 WHERE o.id > $1
 GROUP BY o.id, b.name
 ORDER BY o.id LIMIT $2`, after, limit)
-}
-
-// KeyUse is the latest counted request of an access key.
-type KeyUse struct {
-	KeyID string
-	At    time.Time
-}
-
-// KeysLastUsed returns the start of the latest counted bucket of time of every access key, in key order.
-func (r *Repo) KeysLastUsed(ctx context.Context) ([]KeyUse, error) {
-	return collect(ctx, r, "key use", func(rows pgx.Rows, k *KeyUse) error {
-		return rows.Scan(&k.KeyID, &k.At)
-	}, `SELECT key_id, max(ts) FROM s3_stats WHERE key_id <> '' GROUP BY key_id ORDER BY key_id`)
-}
-
-// Series reads the history of one metric of the counters.
-func (r *Repo) Series(ctx context.Context, metrics map[string]stats.Metric, q stats.Query) (stats.Answer, error) {
-	return stats.Read(ctx, r.pool, metrics, q)
-}
-
-// Snapshots reads the history of one gauge of the samples.
-func (r *Repo) Snapshots(ctx context.Context, q stats.Query) (stats.Answer, error) {
-	return snapshot.Read(ctx, r.pool, q)
 }

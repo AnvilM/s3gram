@@ -61,8 +61,6 @@ CREATE TABLE file_groups (
     purge_retry_at timestamptz,
     -- Set when the files of the group change, until the availability of its blobs is derived again.
     availability_dirty boolean NOT NULL DEFAULT false,
-    -- When the group got its first copy besides the file it was created with.
-    first_copy_at timestamptz,
     created_at    timestamptz NOT NULL DEFAULT now()
 );
 CREATE INDEX file_groups_repair_due_idx ON file_groups (repair_due_at) WHERE repair_due_at IS NOT NULL;
@@ -111,52 +109,7 @@ CREATE TABLE event_outbox (
     created_at timestamptz NOT NULL DEFAULT now()
 );
 
--- Counters of traffic: one row per resolution, time bucket and combination of dimensions.
--- The le_ columns count durations in milliseconds; they are not cumulative.
-CREATE TABLE blob_stats (
-    resolution      text NOT NULL CHECK (resolution IN ('minute', 'hour', 'day')),
-    ts              timestamptz NOT NULL,
-    op              text NOT NULL DEFAULT '',
-    outcome         text NOT NULL DEFAULT '',
-    count           bigint NOT NULL DEFAULT 0,
-    bytes           bigint NOT NULL DEFAULT 0,
-    duration_ms_sum bigint NOT NULL DEFAULT 0,
-    le_50           bigint NOT NULL DEFAULT 0,
-    le_100          bigint NOT NULL DEFAULT 0,
-    le_250          bigint NOT NULL DEFAULT 0,
-    le_500          bigint NOT NULL DEFAULT 0,
-    le_1000         bigint NOT NULL DEFAULT 0,
-    le_2500         bigint NOT NULL DEFAULT 0,
-    le_5000         bigint NOT NULL DEFAULT 0,
-    le_10000        bigint NOT NULL DEFAULT 0,
-    le_30000        bigint NOT NULL DEFAULT 0,
-    le_inf          bigint NOT NULL DEFAULT 0,
-    PRIMARY KEY (resolution, ts, op, outcome)
-);
-
-CREATE TABLE blob_events_stats (
-    resolution      text NOT NULL CHECK (resolution IN ('minute', 'hour', 'day')),
-    ts              timestamptz NOT NULL,
-    event           text NOT NULL DEFAULT '',
-    count           bigint NOT NULL DEFAULT 0,
-    duration_ms_sum bigint NOT NULL DEFAULT 0,
-    PRIMARY KEY (resolution, ts, event)
-);
-
--- Hourly samples of gauges; the sample of a day is its latest one. A metric without a dimension has ''.
-CREATE TABLE stats_snapshots (
-    resolution text NOT NULL CHECK (resolution IN ('hour', 'day')),
-    ts         timestamptz NOT NULL,
-    metric     text NOT NULL,
-    dimension  text NOT NULL DEFAULT '',
-    value      bigint NOT NULL,
-    PRIMARY KEY (resolution, ts, metric, dimension)
-);
-
 -- +goose Down
-DROP TABLE stats_snapshots;
-DROP TABLE blob_events_stats;
-DROP TABLE blob_stats;
 DROP TABLE event_outbox;
 DROP TABLE availability_revision;
 DROP TABLE chunks;

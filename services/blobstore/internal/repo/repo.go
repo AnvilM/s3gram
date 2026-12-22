@@ -412,8 +412,6 @@ SELECT count(DISTINCT blob_id) FROM removed`, StateDeleted, limit).Scan(&blobs)
 // PurgeGroup is a file group that no chunk refers to and that is due for the purge.
 type PurgeGroup struct {
 	ID int64
-	// Size is the size of each stored file of the group.
-	Size int64
 	// Attempts is the number of failed purges of the group.
 	Attempts int
 }
@@ -421,7 +419,7 @@ type PurgeGroup struct {
 // ChunklessGroups returns up to limit file groups that no chunk refers to and whose purge is due.
 func (r *Repo) ChunklessGroups(ctx context.Context, limit int) ([]PurgeGroup, error) {
 	rows, err := r.pool.Query(ctx, `
-SELECT g.id, g.size, g.purge_attempts
+SELECT g.id, g.purge_attempts
 FROM file_groups g
 WHERE NOT EXISTS (SELECT 1 FROM chunks c WHERE c.group_id = g.id)
   AND (g.purge_retry_at IS NULL OR g.purge_retry_at <= now())
@@ -434,7 +432,7 @@ LIMIT $1`, limit)
 	var groups []PurgeGroup
 	for rows.Next() {
 		var g PurgeGroup
-		if err := rows.Scan(&g.ID, &g.Size, &g.Attempts); err != nil {
+		if err := rows.Scan(&g.ID, &g.Attempts); err != nil {
 			return nil, fmt.Errorf("scan group: %w", err)
 		}
 		groups = append(groups, g)

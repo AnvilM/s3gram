@@ -96,22 +96,17 @@ func (a *handler) multipartOp(w http.ResponseWriter, r *http.Request, t target) 
 	q := t.Query
 	switch {
 	case r.Method == http.MethodPost && q.Has("uploads") && !q.Has("uploadId"):
-		recordOf(r).op = "CreateMultipartUpload"
 		return a.createMultipart(w, r, t)
 	case r.Method == http.MethodPost && q.Has("uploadId") && !q.Has("uploads"):
-		recordOf(r).op = "CompleteMultipartUpload"
 		return a.completeMultipart(w, r, t)
 	case r.Method == http.MethodPut && q.Has("uploadId") && q.Has("partNumber"):
 		if r.Header.Get("x-amz-copy-source") != "" {
 			return notImplemented()
 		}
-		recordOf(r).op = "UploadPart"
 		return a.uploadPart(w, r, t)
 	case r.Method == http.MethodDelete && q.Has("uploadId"):
-		recordOf(r).op = "AbortMultipartUpload"
 		return a.abortMultipart(w, r, t)
 	case r.Method == http.MethodGet && q.Has("uploadId"):
-		recordOf(r).op = "ListParts"
 		return a.listParts(w, r, t)
 	}
 	return notImplemented()

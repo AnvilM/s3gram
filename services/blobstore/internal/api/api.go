@@ -19,13 +19,12 @@ import (
 type handler struct {
 	svc        *service.Service
 	namespaces *service.PoolHealth
-	stats      *service.Stats
 	pingWait   time.Duration
 }
 
 // New builds the blobstore HTTP handler.
-func New(svc *service.Service, namespaces *service.PoolHealth, stats *service.Stats) http.Handler {
-	a := &handler{svc: svc, namespaces: namespaces, stats: stats, pingWait: 3 * time.Second}
+func New(svc *service.Service, namespaces *service.PoolHealth) http.Handler {
+	a := &handler{svc: svc, namespaces: namespaces, pingWait: 3 * time.Second}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", httpx.Handle(a.healthz))
 	mux.HandleFunc("PUT /internal/v1/blobs/{id}", httpx.Handle(a.putBlob))
@@ -36,12 +35,12 @@ func New(svc *service.Service, namespaces *service.PoolHealth, stats *service.St
 	mux.HandleFunc("GET /ctl/v1/storage/namespaces", httpx.Handle(a.listNamespaces))
 	mux.HandleFunc("GET /ctl/v1/storage/namespaces/default", httpx.Handle(a.getNamespace))
 	mux.HandleFunc("PUT /ctl/v1/storage/namespaces/default", httpx.Handle(a.putNamespace))
+	mux.HandleFunc("GET /ctl/v1/storage/namespaces/default/warnings", httpx.Handle(a.namespaceWarnings))
 	mux.HandleFunc("GET /ctl/v1/storage/namespaces/buckets/{bucket}", httpx.Handle(a.getNamespace))
 	mux.HandleFunc("PUT /ctl/v1/storage/namespaces/buckets/{bucket}", httpx.Handle(a.putNamespace))
+	mux.HandleFunc("GET /ctl/v1/storage/namespaces/buckets/{bucket}/warnings", httpx.Handle(a.namespaceWarnings))
 	mux.HandleFunc("DELETE /ctl/v1/storage/namespaces/buckets/{bucket}", httpx.Handle(a.deleteNamespace))
-	mux.HandleFunc("GET /ctl/v1/storage/usage", httpx.Handle(a.usage))
-	mux.HandleFunc("GET /ctl/v1/storage/stats", httpx.Handle(a.storageStats))
-	mux.HandleFunc("GET /ctl/v1/storage/stats/series", httpx.Handle(a.statsSeries))
+	a.storageRoutes(mux)
 	mux.Handle("/", httpx.NotFoundHandler())
 	return mux
 }

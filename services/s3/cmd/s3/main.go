@@ -18,8 +18,6 @@ import (
 	"project/s3/internal/platform/events"
 	"project/s3/internal/platform/health"
 	"project/s3/internal/platform/httpx"
-	"project/s3/internal/platform/snapshot"
-	"project/s3/internal/platform/stats"
 	"project/s3/internal/platform/wake"
 	"project/s3/internal/repo"
 	"project/s3/internal/service"
@@ -66,32 +64,7 @@ func run() error {
 	}
 	defer pool.Close()
 
-	// The recorder writes what is left after the servers and workers have stopped, before the pool closes.
-	recorder := stats.NewRecorder(pool, cfg.Stats, logger, service.RequestStats)
-	statsCtx, stopStats := context.WithCancel(context.Background())
-	statsDone := make(chan struct{})
-	go func() {
-		defer close(statsDone)
-		recorder.Run(statsCtx)
-	}()
-	defer func() {
-		stopStats()
-		<-statsDone
-	}()
-
 	catalog := repo.New(pool)
-	// Like the recorder, the access counter writes what is left after the servers have stopped.
-	access := service.NewAccess(catalog, cfg.Stats.FlushInterval, logger)
-	accessCtx, stopAccess := context.WithCancel(context.Background())
-	accessDone := make(chan struct{})
-	go func() {
-		defer close(accessDone)
-		access.Run(accessCtx)
-	}()
-	defer func() {
-		stopAccess()
-		<-accessDone
-	}()
 	blobs := blobstore.New(cfg.BlobstoreURL, cfg.UpstreamTimeout, cfg.IdleTimeout)
 	rdb, err := events.Open(cfg.RedisURL)
 	if err != nil {
@@ -99,7 +72,7 @@ func run() error {
 	}
 	defer rdb.Close()
 	outboxWorker := outbox.New(catalog, blobs, wake.New(rdb, "s3:wake:outbox", logger), cfg.OutboxBatch)
-	svc := service.New(catalog, blobs, outboxWorker, access, service.Options{
+	svc := service.New(catalog, blobs, outboxWorker, service.Options{
 		Region:           cfg.Region,
 		MaxObjectBytes:   cfg.MaxObjectBytes,
 		IntentTTL:        cfg.IntentTTL,
@@ -111,13 +84,10 @@ func run() error {
 
 	blobConsumer := events.NewConsumer(rdb, blobEvents, consumerName, consumerName, svc.ApplyBlobEvent, svc.ReconcileBlobStates, logger)
 
-	statistics := service.NewStats(catalog, recorder, access)
-	snapshots := snapshot.NewWorker(pool, cfg.Stats, logger, service.SnapshotMetrics, statistics.Sample)
-
 	// The workers stop with the server and are awaited before the pool closes.
 	workerCtx, stopWorkers := context.WithCancel(ctx)
 	var workers sync.WaitGroup
-	workers.Add(5)
+	workers.Add(4)
 	go func() {
 		defer workers.Done()
 		outboxWorker.Run(workerCtx)
@@ -134,20 +104,15 @@ func run() error {
 		defer workers.Done()
 		blobConsumer.Run(workerCtx)
 	}()
-	go func() {
-		defer workers.Done()
-		snapshots.Run(workerCtx)
-	}()
 
 	handler := httpx.Chain(api.New(svc, cfg.BaseDomain),
 		httpx.RequestID,
 		httpx.Logging(logger),
 		httpx.Recover(logger),
-		api.RecordRequests(recorder, service.RequestStats),
 	)
 	srv := httpx.NewServer(cfg.ListenAddr, handler, cfg.ReadHeaderTimeout)
 
-	ctlHandler := httpx.Chain(api.NewCtl(statistics),
+	ctlHandler := httpx.Chain(api.NewCtl(service.NewCatalog(catalog)),
 		httpx.RequestID,
 		httpx.Logging(logger),
 		httpx.Recover(logger),

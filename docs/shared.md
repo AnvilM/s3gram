@@ -77,27 +77,21 @@ Services do not verify tokens or signatures. The `gateway` authenticates the cal
 - While Redis is down background work is delayed and nothing else: requests are served, and the work committed meanwhile is done after Redis returns, without a restart.
 - A worker whose work only becomes due by age sleeps until that time and needs no signal.
 
-## Statistics
-- Every service except `gateway` counts its own traffic and serves it itself (BD-0017).
-- A count only adds to a bounded map in memory; the database of the service is written in the background, and Redis is not used.
-- The map is written every `<SERVICE>_STATS_FLUSH_INTERVAL` and at shutdown, in one transaction.
-- A count goes into the `minute`, `hour` and `day` rows at once; old rows are pruned after `<SERVICE>_STATS_RETENTION_*`.
-- A failed write keeps the counts for the next one; a process that is killed loses the counts not yet written.
-- A count that would grow the map above its bound is dropped; the current state answers the number as `dropped_records`.
-- `GET <prefix>/stats/series` answers the history of one metric, grouped by the dimensions of the metric.
-- An unknown metric, step or dimension, or too many points or series, is `422 validation_failed`.
-- `tgpool`, `blobstore` and `s3` also sample gauges of their current state once per hour into their own database (`internal/platform/snapshot`).
-- A sample is idempotent for its hour; the latest sample of a day is kept as the `day` row too; both follow the retention of their resolution.
-- A sampled metric has the `step` `hour` or `day` and the one dimension `dimension`; without `group_by` the dimensions are summed up.
-- A sample that fails or misses a metric is taken again a minute later within its hour; an hour without a sample has no point.
+## Management routes
+- Services store no statistics; management reads are computed from working data (BD-0022).
+- One response holds one list, one entity, or the figures of one thing; never unrelated groups or two lists.
+- The first segment after `/ctl/v1` is the service: `pool`, `storage`, `s3`, `iam`.
+- Collections are plural nouns; filters are query parameters.
+- A list is `{"items": [...]}`; a paginated list adds `next_cursor`.
+- An entity or figures are a bare object.
+- An answer built from the 30 s cache of `s3` adds `generated_at`.
+- Every management route requires `master`.
 
 ## Copied code
 
 Services are independent, so some code is copied, not shared. A change to a copied file is applied to every copy.
 
 - `internal/platform/{envcfg,httpx,health}` is present in services with an HTTP server of their own. Copies may differ by service-specific files.
-- `internal/platform/stats` is present in `tgpool`, `blobstore`, `s3` and `iam`; the copies are identical.
-- `internal/platform/snapshot` is present in `tgpool`, `blobstore` and `s3`; the copies differ only in the module path.
 - `internal/platform/events` and `internal/platform/wake` are present in `tgpool`, `blobstore` and `s3`.
 - `internal/clients/<service>` is copied into each caller of that service.
 - `internal/clients/tgpool` is present in `blobstore`.

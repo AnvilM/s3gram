@@ -36,8 +36,6 @@ type Namespace struct {
 	// Bucket is null for the default namespace.
 	Bucket *string `json:"bucket"`
 	Members
-	// Warnings say why the namespace does not do all of its work.
-	Warnings  []string  `json:"warnings"`
 	CreatedAt time.Time `json:"created_at"`
 	UpdatedAt time.Time `json:"updated_at"`
 }
@@ -70,6 +68,20 @@ func (h *PoolHealth) Namespace(bucket string) (Namespace, error) {
 		return Namespace{}, httpx.NotFound("namespace not found")
 	}
 	return p.describe(n), nil
+}
+
+// Warnings says why the namespace of a bucket, or the default one for an empty bucket, does not do all of its
+// work. The result is never nil.
+func (h *PoolHealth) Warnings(bucket string) ([]string, error) {
+	p, ok := h.current()
+	if !ok {
+		return nil, errPlacementUnknown()
+	}
+	n, ok := p.byBucket[bucket]
+	if !ok {
+		return nil, httpx.NotFound("namespace not found")
+	}
+	return p.warnings(n), nil
 }
 
 // PutNamespace replaces the members of the namespace of a bucket, or of the default one for an empty bucket, and
@@ -182,7 +194,6 @@ func (p *placement) describe(n *namespace) Namespace {
 			CopyBotIDs:     append([]int64{}, n.copyBots...),
 			StorageChatIDs: append([]int64{}, n.storageChats...),
 		},
-		Warnings:  p.warnings(n),
 		CreatedAt: n.createdAt,
 		UpdatedAt: n.updatedAt,
 	}

@@ -12,7 +12,6 @@ import (
 
 	"project/tgpool/internal/keys"
 	"project/tgpool/internal/platform/envcfg"
-	"project/tgpool/internal/platform/stats"
 )
 
 // hardMaxFileBytes is the largest allowed stored file: a bot downloads files below 20 MB only.
@@ -43,9 +42,6 @@ type Config struct {
 	// RecheckMinInterval is the first delay of the check of a broken link, RecheckMaxInterval the longest one.
 	RecheckMinInterval time.Duration
 	RecheckMaxInterval time.Duration
-
-	// Stats configures the flushing and the retention of the counters.
-	Stats stats.Options
 }
 
 // Telegram is the configuration of the Bot API access.
@@ -83,7 +79,6 @@ func Load() (Config, error) {
 		DataDir:           r.StringOr("TGPOOL_DATA_DIR", "/data"),
 		MaxFileBytes:      r.Int64Or("TGPOOL_MAX_FILE_BYTES", 19990000),
 		CacheMaxBytes:     r.Int64Or("TGPOOL_CACHE_MAX_BYTES", 536870912),
-		Stats:             stats.LoadOptions(r, "TGPOOL"),
 
 		RecheckMinInterval: r.DurationOr("TGPOOL_RECHECK_MIN_INTERVAL", time.Minute),
 		RecheckMaxInterval: r.DurationOr("TGPOOL_RECHECK_MAX_INTERVAL", 6*time.Hour),
@@ -110,10 +105,6 @@ func Load() (Config, error) {
 	}
 	if c.RecheckMaxInterval < c.RecheckMinInterval {
 		errs = append(errs, errors.New("TGPOOL_RECHECK_MAX_INTERVAL must not be below TGPOOL_RECHECK_MIN_INTERVAL"))
-	}
-
-	if err := c.Stats.Validate("TGPOOL"); err != nil {
-		errs = append(errs, err)
 	}
 
 	// A secret must not be left as the CHANGE_ME placeholder of an env example.

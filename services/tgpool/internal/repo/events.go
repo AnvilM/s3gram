@@ -94,3 +94,11 @@ func (o outbox) Remove(ctx context.Context, ids []int64) error {
 	return nil
 }
 
+// EventOutboxSize returns the number of unsent events and the age of the oldest one, nil when there is none.
+func (r *Repo) EventOutboxSize(ctx context.Context) (rows int64, oldestSeconds *float64, err error) {
+	if err := r.db.QueryRow(ctx, `SELECT count(*), EXTRACT(EPOCH FROM now() - min(created_at))::float8 FROM event_outbox`).
+		Scan(&rows, &oldestSeconds); err != nil {
+		return 0, nil, fmt.Errorf("select the size of the event outbox: %w", err)
+	}
+	return rows, oldestSeconds, nil
+}

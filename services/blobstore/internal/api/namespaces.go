@@ -10,10 +10,6 @@ import (
 // maxNamespaceBody bounds the body of a namespace write.
 const maxNamespaceBody = 64 << 10
 
-type namespacesResponse struct {
-	Namespaces []service.Namespace `json:"namespaces"`
-}
-
 func (a *handler) listNamespaces(w http.ResponseWriter, r *http.Request) error {
 	if err := requireMaster(r); err != nil {
 		return err
@@ -22,7 +18,7 @@ func (a *handler) listNamespaces(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	httpx.WriteJSON(w, http.StatusOK, namespacesResponse{Namespaces: list})
+	httpx.WriteJSON(w, http.StatusOK, listResponse[service.Namespace]{Items: list})
 	return nil
 }
 
@@ -51,6 +47,19 @@ func (a *handler) getNamespace(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	httpx.WriteJSON(w, http.StatusOK, ns)
+	return nil
+}
+
+func (a *handler) namespaceWarnings(w http.ResponseWriter, r *http.Request) error {
+	bucket, err := namespaceBucket(r)
+	if err != nil {
+		return err
+	}
+	warnings, err := a.namespaces.Warnings(bucket)
+	if err != nil {
+		return err
+	}
+	httpx.WriteJSON(w, http.StatusOK, listResponse[string]{Items: warnings})
 	return nil
 }
 

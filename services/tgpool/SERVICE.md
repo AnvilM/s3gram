@@ -13,7 +13,6 @@ The only service that knows Telegram exists. Everything else sees "put a file, r
 It keeps the registry that the owner manages at runtime: bots, chats of the type `inbox` or `storage`, and a link for every (bot, chat) pair.
 It chooses the pair a send goes through among the bots and chats that the caller names, and learns from Telegram answers and link checks which bots, chats and links are dead.
 It copies a stored file into other chats by forwarding it; bytes are never uploaded twice (BD-0010).
-It answers statistics about the pool, the queues, the send limits, the cache and its own traffic.
 Files are stored only in Telegram, through the cloud Bot API; there is no other storage mode, in dev or anywhere else (BD-0006).
 
 ## Boundaries
@@ -23,15 +22,12 @@ Files are stored only in Telegram, through the cloud Bot API; there is no other 
 - Does not know: namespaces, copies, blobs, chunks, encryption, buckets, what a file contains, which blob a file belongs to, or who the caller is.
 - Does not decide what to delete or when; it deletes the file it is told to, after it accepted the request.
 - State lives in Postgres (the registry, the queue of accepted deletions and the outbox of pool events), in memory (send limits) and in the data directory (cache, temporary files).
-- Owns the statistics of its own data, computed and served here; no other service reads them (BD-0017).
 
 ## Interfaces
-- Published through the gateway: the management routes under `/ctl/v1/pool`, in `internal/api/ctl.go`, for the `master` caller kind only.
+- Published through the gateway: the management routes under `/ctl/v1/pool`, in `internal/api/ctl.go`, for the `master` caller kind only; one list or one set of figures each ([route rules](../../docs/shared.md#management-routes)).
 - `POST /ctl/v1/pool/check` checks links at once, all or those of the named bots and chats.
-- The current state is `GET /ctl/v1/pool/stats`; `GET /ctl/v1/pool/stats/deletes` lists the rows of the deletion queue of one state, page by page.
-- `GET /ctl/v1/pool/stats/series` answers the history of the Bot API attempts and of what `tgpool` does without asking Telegram, see [counting](docs/telegram-driver.md#counting).
-- The same route answers the hourly [samples](../../docs/shared.md#statistics) `delete_queue` (dimension: state) and `cache_bytes`.
-- Reading statistics changes nothing: it creates no send-limit state and does not ask Telegram.
+- The deletion queue is listed by state, page by page; its counts, top errors and age have their own routes.
+- Management reads change nothing: they create no send-limit state and do not ask Telegram.
 - Internal (`/internal/v1/*`), routes in `internal/api/api.go`: data files (put, forward-copy, read a range, accept a delete), the pool health (bots, chats and links with their health) and the upload capacity, called by `blobstore`.
 - Publishes the stream `pool.events` through an outbox: every change of the registry or of health is announced to `blobstore`.
 - `GET /healthz`: healthy while the database answers; Telegram and Redis are not asked.
@@ -58,7 +54,6 @@ Files are stored only in Telegram, through the cloud Bot API; there is no other 
 - TGP-14: a read or copy that cannot proceed because an entity is not registered or is dead answers `503 upstream_unavailable`, never `404`.
 - TGP-15: a send never waits for a slot; a limit answers `429` with nothing stored (BD-0015).
 - TGP-16: a delete answers `204` only after its row is committed.
-- TGP-18: statistics never fail or delay a request ([../../docs/shared.md](../../docs/shared.md#statistics)).
 - TGP-19: a send goes only through a healthy bot and chat of the lists the caller named; uploads only into `inbox`, forwards only into `storage`; a forward needs a healthy link to its source.
 - TGP-20: a permanent Telegram answer marks health at once, a transient one never does; the owner cannot set health or any state (BD-0018).
 - TGP-21: the link rows are exactly all (bot, chat) pairs and change in the same transaction as the registry.
@@ -73,7 +68,7 @@ Files are stored only in Telegram, through the cloud Bot API; there is no other 
 - Unknown or expired file on read -> `404 not_found`.
 - A permanent answer (refused token, forbidden, chat not found) -> the bot or link is marked dead inside the failing call, the send chooses another target at once and the answer does not use up an attempt; see [docs/health.md](docs/health.md).
 - A `403` or a missing chat on a forward -> the bot is asked about the source chat first; the link to the source chat is marked dead when that fails for good or the bot is not an administrator there, otherwise the link to the target chat; another bot is chosen at once.
-- Every candidate of a send is dead -> `503 no_target`; the overview lists dead bots and chats as warnings.
+- Every candidate of a send is dead -> `503 no_target`; the pool warnings list dead bots and chats.
 - No send slot is free for an upload or a forward -> `429 rate_limited` with `Retry-After` before the body is read; nothing is stored.
 - Telegram answers `429` to a send, forward, `getFile` or download -> the bot is blocked for `retry_after` and the call answers `429 rate_limited` at once.
 - A location whose bot or chat is not registered or is dead -> `503 upstream_unavailable` on a read.
@@ -89,7 +84,7 @@ Files are stored only in Telegram, through the cloud Bot API; there is no other 
 - The registry view cannot be rebuilt after a write -> pool events are held until a rebuild succeeds.
 - Telegram or the bot is unavailable during a deletion -> the row stays `pending` and is tried again with a backoff of 5 seconds doubling to 1 hour; a `429` postpones it by the full `retry_after`.
 - A deletion whose chat is unreadable or has no bot that may delete -> the row is `parked` and becomes `pending` after the next rebuild of the registry view that gives the chat such a bot; the rows of a chat that is not registered stay parked until it is registered again.
-- A deletion that Telegram refuses for good -> the row is `failed` with its last error, stays in the table and is counted as `failed_deletes` in the overview, with a warning.
+- A deletion that Telegram refuses for good -> the row is `failed` with its last error and stays in the table.
 - Restart -> a claimed row is tried again when its lease of ten minutes ends.
 - Failure while streaming a read after its first byte -> the connection is aborted.
 - Cache directory full or a cache download fails -> the file is read directly or the read fails; no partial file stays.
@@ -97,8 +92,8 @@ Files are stored only in Telegram, through the cloud Bot API; there is no other 
 - Database unreachable at start, a failed migration, or a sealed token that the master key cannot open -> the service does not start; while it runs, `/healthz` answers `503` when the database fails.
 - `CHANGE_ME` in the database URL or the master key, or a master key that is not 32 bytes of base64 -> the service does not start.
 - A file limit above 19,999,999 bytes -> the service does not start.
-- The send limits in the statistics are those held in memory: only bots and pairs with such state are listed, and a restart empties the lists.
-- The database fails or the cache directory cannot be listed while statistics are read -> `500 internal`.
+- The listed send limits are those held in memory: only bots and pairs with such state are listed, and a restart empties the lists.
+- The database fails or the cache directory cannot be listed while a management route is read -> `500 internal`.
 
 ## Code map
 - `cmd/tgpool/main.go`: wiring, migrations, emptying `tmp/` at start, the deletion worker, the event relay, the `healthcheck` argument.
@@ -110,7 +105,7 @@ Files are stored only in Telegram, through the cloud Bot API; there is no other 
 - `internal/repo/db.go`: connection pool and migrations.
 - `internal/repo/repo.go`: repository, transactions.
 - `internal/repo/registry.go`: queries of bots, chats and links; registration and removal with their links.
-- `internal/repo/deletes.go`: the queue of accepted deletions: insert, claim with a lease, postpone, park, count of failed rows.
+- `internal/repo/deletes.go`: the queue of accepted deletions: insert, claim with a lease, postpone, park, listing and figures.
 - `internal/repo/events.go`: the outbox of pool events.
 - `internal/platform/events`: copied outbox relay and stream consumer.
 - `internal/platform/wake`: copied wake-up signals of the background workers.
@@ -119,22 +114,20 @@ Files are stored only in Telegram, through the cloud Bot API; there is no other 
 - `internal/service/writer.go`: serialized registry writes and view rebuild shared by the management rules and the health sink.
 - `internal/service/health.go`: the health sink: marks of bots and links, chat health derivation, outcome of a check.
 - `internal/service/service.go`: spooling, size limit, location validation, error mapping, acceptance of a delete.
-- `internal/service/traffic.go`: the counters of attempts and events and their metrics.
-- `internal/service/snapshots.go`: the gauges that are sampled every hour.
 - `internal/service/deleter.go`: the deletion worker, one Telegram attempt per claimed row, the release of parked rows after a view rebuild.
 - `internal/api/api.go`: internal routes, JSON decoding, streaming of reads.
 - `internal/api/ctl.go`: management routes and the master check.
-- `internal/api/stats.go`, `internal/service/stats.go`, `internal/repo/stats.go`: the statistics of the pool and the list of the deletion queue.
+- `internal/api/deletes.go`, `internal/service/deletes.go`: the list and figures of the deletion queue.
+- `internal/api/limits.go`, `internal/service/limits.go`, `internal/api/outbox.go`, `internal/service/outbox.go`, `internal/api/cache.go`: send limits, event outbox and cache use.
 - `internal/driver/driver.go`: the storage interface, `Location`, storage errors.
 - `internal/driver/util.go`: sleep with a context, exact-length reader.
 - `internal/driver/telegram/telegram.go`: the Telegram implementation of the storage interface, forwarding and the blame for its failures, retries, health marks.
-- `internal/driver/telegram/observer.go`: what the driver reports about its attempts and events.
 - `internal/driver/telegram/errors.go`: classification of Bot API answers.
 - `internal/linkcheck/linkcheck.go`: the check of a saved link and its bot.
 - `internal/linkcheck/recheck.go`: the timer of broken links, their delays, batching of checks.
 - `internal/driver/telegram/botapi.go`: Bot API requests, token handling, redaction.
 - `internal/pool/pool.go`: send limits in memory, including the forward share of a bot, and their read-only snapshot.
-- `internal/cache/cache.go`: download cache, shared downloads, eviction, its use for the statistics.
+- `internal/cache/cache.go`: download cache, shared downloads, eviction, its current use.
 - `internal/sweep/sweep.go`: emptying `tmp/` at start.
 - `internal/platform/*`: copied shared code, see [../../docs/shared.md](../../docs/shared.md#copied-code).
 

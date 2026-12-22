@@ -56,8 +56,6 @@ func (s *Service) waitLimit(ctx context.Context, waited *time.Duration, limit *t
 		return httpx.RateLimited(http.StatusServiceUnavailable, limit.RetryAfter)
 	}
 	*waited += d
-	started := time.Now()
-	defer func() { s.traffic.event(eventLimitWait, time.Since(started)) }()
 	t := time.NewTimer(d)
 	defer t.Stop()
 	select {

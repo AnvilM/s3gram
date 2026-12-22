@@ -1,17 +1,15 @@
 package api
 
 import (
-	"errors"
 	"net/http"
 	"strconv"
 
 	"project/tgpool/internal/platform/httpx"
-	"project/tgpool/internal/platform/stats"
 	"project/tgpool/internal/repo"
 	"project/tgpool/internal/service"
 )
 
-// Page sizes of the lists of the statistics.
+// Page sizes of the list of the deletion queue.
 const (
 	defaultListLimit = 100
 	maxListLimit     = 1000
@@ -23,16 +21,7 @@ type deletesResponse struct {
 	NextCursor string `json:"next_cursor"`
 }
 
-func (a *handler) poolStats(w http.ResponseWriter, r *http.Request) error {
-	out, err := a.stats.Pool(r.Context())
-	if err != nil {
-		return err
-	}
-	httpx.WriteJSON(w, http.StatusOK, out)
-	return nil
-}
-
-func (a *handler) statsDeletes(w http.ResponseWriter, r *http.Request) error {
+func (a *handler) listDeletes(w http.ResponseWriter, r *http.Request) error {
 	q := r.URL.Query()
 	var problems httpx.Problems
 	state := q.Get("state")
@@ -60,7 +49,7 @@ func (a *handler) statsDeletes(w http.ResponseWriter, r *http.Request) error {
 	if err := problems.Err(); err != nil {
 		return err
 	}
-	items, next, err := a.stats.Deletes(r.Context(), state, after, limit)
+	items, next, err := a.ctl.Deletes(r.Context(), state, after, limit)
 	if err != nil {
 		return err
 	}
@@ -72,24 +61,29 @@ func (a *handler) statsDeletes(w http.ResponseWriter, r *http.Request) error {
 	return nil
 }
 
-func (a *handler) statsSeries(w http.ResponseWriter, r *http.Request) error {
-	query, err := stats.ParseQuery(r.URL.Query())
+func (a *handler) deleteCounts(w http.ResponseWriter, r *http.Request) error {
+	items, err := a.ctl.DeleteCounts(r.Context())
 	if err != nil {
-		return seriesError(err)
+		return err
 	}
-	out, err := a.stats.Series(r.Context(), query)
-	if err != nil {
-		return seriesError(err)
-	}
-	httpx.WriteJSON(w, http.StatusOK, out)
+	writeList(w, items)
 	return nil
 }
 
-// seriesError turns a parameter that a series cannot answer into a validation failure.
-func seriesError(err error) error {
-	var invalid *stats.QueryError
-	if errors.As(err, &invalid) {
-		return httpx.ValidationFailed(httpx.Problem{Field: invalid.Field, Problem: invalid.Problem})
+func (a *handler) deleteErrors(w http.ResponseWriter, r *http.Request) error {
+	items, err := a.ctl.DeleteErrors(r.Context())
+	if err != nil {
+		return err
 	}
-	return err
+	writeList(w, items)
+	return nil
+}
+
+func (a *handler) deleteQueue(w http.ResponseWriter, r *http.Request) error {
+	out, err := a.ctl.DeleteQueue(r.Context())
+	if err != nil {
+		return err
+	}
+	httpx.WriteJSON(w, http.StatusOK, out)
+	return nil
 }

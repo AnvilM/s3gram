@@ -38,7 +38,7 @@ It has two servers: the main one (management routes, JSON errors) and the S3 end
 ## Invariants
 - GWY-1: every proxied location overwrites the trusted header `X-Owner-Id` through one `hdr_*.conf`; a client value never reaches a service.
 - GWY-3: deny by default: `/internal/*` and every path without a `location` are `404`.
-- GWY-4: every management prefix (`/ctl/v1/access-keys`, `/ctl/v1/pool`, `/ctl/v1/storage`, `/ctl/v1/s3`, `/ctl/v1/auth`) passes only after `iam` verified the master token; the caller kinds are never accepted for each other, and `X-Owner-Id` comes only from the location's kind, never from the client.
+- GWY-4: every management prefix (`/ctl/v1/iam`, `/ctl/v1/pool`, `/ctl/v1/storage`, `/ctl/v1/s3`) passes only after `iam` verified the master token; the caller kinds are never accepted for each other, and `X-Owner-Id` comes only from the location's kind, never from the client.
 - GWY-5: the S3 server answers nginx-made errors in S3 XML only (BD-0004).
 - GWY-6: the S3 location passes only after `auth_request` to `iam` succeeded; an upstream failure of `iam` is `500`, never a pass.
 

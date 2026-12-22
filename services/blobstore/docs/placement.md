@@ -1,5 +1,5 @@
 ---
-covers: [services/blobstore/internal/service/replicate.go, services/blobstore/internal/service/poolhealth.go, services/blobstore/internal/service/placement.go, services/blobstore/internal/service/namespaces.go, services/blobstore/internal/service/usage.go, services/blobstore/internal/repo/namespaces.go, services/blobstore/internal/repo/repair.go, services/blobstore/internal/repo/usage.go]
+covers: [services/blobstore/internal/service/replicate.go, services/blobstore/internal/service/poolhealth.go, services/blobstore/internal/service/placement.go, services/blobstore/internal/service/namespaces.go, services/blobstore/internal/repo/namespaces.go, services/blobstore/internal/repo/repair.go]
 ---
 # Placement and repair of copies
 

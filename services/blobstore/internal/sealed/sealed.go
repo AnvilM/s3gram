@@ -35,9 +35,6 @@ const (
 // a short read or a length mismatch.
 var ErrCorrupt = errors.New("sealed: corrupt chunk")
 
-// ErrTag reports a frame whose tag does not verify. An error that wraps it wraps ErrCorrupt too.
-var ErrTag = errors.New("failed authentication")
-
 // FrameCount returns the number of frames of a chunk that holds plaintextSize bytes.
 func FrameCount(plaintextSize int64) int64 {
 	return (plaintextSize + FrameSize - 1) / FrameSize
@@ -233,7 +230,7 @@ func (f *FrameReader) fill() error {
 	// INV BLB-5: a frame is verified before any of its plaintext is handed out.
 	pt, err := f.aead.Open(f.plainBuf[:0], f.nonce[:], f.cipherBuf[:n], f.ad)
 	if err != nil {
-		return fmt.Errorf("%w: frame %d %w", ErrCorrupt, f.frame, ErrTag)
+		return fmt.Errorf("%w: frame %d failed authentication", ErrCorrupt, f.frame)
 	}
 	f.frame++
 	if f.skip > 0 {

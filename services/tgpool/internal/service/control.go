@@ -60,20 +60,6 @@ type CheckResult struct {
 	Links []registry.Link `json:"links"`
 }
 
-// Overview is the answer of the overview of the pool.
-type Overview struct {
-	// Bots are the registered bots.
-	Bots []registry.Bot `json:"bots"`
-	// Chats are the registered chats.
-	Chats []registry.Chat `json:"chats"`
-	// Links are the links between bots and chats.
-	Links []registry.Link `json:"links"`
-	// Warnings list what the owner should fix.
-	Warnings []string `json:"warnings"`
-	// FailedDeletes is the number of accepted deletions that Telegram refused for good; read from the database.
-	FailedDeletes int64 `json:"failed_deletes"`
-}
-
 // CreateBotInput is the body that registers a bot.
 type CreateBotInput struct {
 	// Token is the bot token; it is validated with Telegram and stored sealed. It is never returned or logged.
@@ -106,24 +92,30 @@ type PatchChatInput struct {
 	Label *string `json:"label"`
 }
 
-// Overview returns the registry with its warnings.
-func (ctl *Control) Overview(ctx context.Context) (Overview, error) {
-	failed, err := ctl.repo.CountFailedDeletes(ctx)
-	if err != nil {
-		return Overview{}, err
+// Bots returns the registered bots.
+func (ctl *Control) Bots() []registry.Bot {
+	return append([]registry.Bot{}, ctl.reg.Load().Bots()...)
+}
+
+// Chats returns the registered chats.
+func (ctl *Control) Chats() []registry.Chat {
+	return append([]registry.Chat{}, ctl.reg.Load().Chats()...)
+}
+
+// Links returns the links of the bot and of the chat; a zero id does not filter.
+func (ctl *Control) Links(botID, chatID int64) []registry.Link {
+	out := []registry.Link{}
+	for _, l := range ctl.reg.Load().Links() {
+		if (botID == 0 || l.BotID == botID) && (chatID == 0 || l.ChatID == chatID) {
+			out = append(out, l)
+		}
 	}
-	view := ctl.reg.Load()
-	out := Overview{
-		Bots:          append([]registry.Bot{}, view.Bots()...),
-		Chats:         append([]registry.Chat{}, view.Chats()...),
-		Links:         append([]registry.Link{}, view.Links()...),
-		Warnings:      append([]string{}, view.Warnings()...),
-		FailedDeletes: failed,
-	}
-	if failed > 0 {
-		out.Warnings = append(out.Warnings, fmt.Sprintf("%d accepted deletions were refused by Telegram and will not be retried", failed))
-	}
-	return out, nil
+	return out
+}
+
+// Warnings lists what the owner should fix.
+func (ctl *Control) Warnings() []string {
+	return append([]string{}, ctl.reg.Load().Warnings()...)
 }
 
 // PoolHealth returns the registered bots, chats and links with their health.

@@ -57,7 +57,7 @@ Health changes from real requests, owner actions and checks of broken links (BD-
 - `chat not found` makes the link dead with reason `chat_not_found`; `403` makes it dead with reason `forbidden`.
 - A successful check makes a dead bot and link `ok` and derives chat health again.
 - A transient failure leaves a new link `pending`, which is unusable, and leaves an existing link with its health; a forced check answers `"checked": false`.
-- The overview lists every `pending` link with the advice to check it.
+- The pool warnings list every `pending` link with the advice to check it.
 
 ## Forced check
 - Without a filter it checks every link; bot ids and chat ids limit it, and both together select their pairs.
@@ -78,7 +78,7 @@ Health changes from real requests, owner actions and checks of broken links (BD-
 - Selection requires health `ok`, so a new link is usable only after a successful check.
 - A read of a location whose bot or chat is not registered or is dead answers `503 upstream_unavailable` (TGP-14).
 - A deletion uses the bot of the location while it is usable. Otherwise it uses the usable bot with the lowest id that has a healthy link to the chat with the right to delete. When the chat is unreadable or no such bot exists, the deletion waits parked until a rebuild of the view gives the chat such a bot (see [telegram-driver.md](telegram-driver.md#deletion-queue)).
-- The overview lists every dead bot and chat and every pending link as a warning, and the number of failed deletions with a warning when it is above zero.
+- The pool warnings list every dead bot and chat and every pending link.
 
 ## Consequences
 - A damaged file is found only when it is read or copied.

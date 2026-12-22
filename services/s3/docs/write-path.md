@@ -22,7 +22,6 @@ covers: [services/s3/internal/service/**, services/s3/internal/repo/**, services
 - The bucket row is locked `FOR SHARE`, so a concurrent `DeleteBucket` waits or fails the put.
 - An existing object row of the key is locked `FOR UPDATE`.
 - The object row is inserted or replaced; the manifest of the replaced object is dropped and the new one inserted.
-- The download counts of a replaced object are deleted.
 - The intents of the new blobs are locked and a blob recorded as `erased` fails the commit with `ServiceUnavailable`, see [erasure](#erasure).
 - The reference count of the new blob is incremented.
 - The count of each blob of the dropped manifest is decremented; a blob that reaches zero loses its `blob_refs` row and gets a `blob.delete` outbox row in the same transaction.

@@ -19,8 +19,6 @@ import (
 	"project/tgpool/internal/platform/events"
 	"project/tgpool/internal/platform/health"
 	"project/tgpool/internal/platform/httpx"
-	"project/tgpool/internal/platform/snapshot"
-	"project/tgpool/internal/platform/stats"
 	"project/tgpool/internal/platform/wake"
 	"project/tgpool/internal/pool"
 	"project/tgpool/internal/registry"
@@ -70,18 +68,6 @@ func run() error {
 	}
 	defer dbPool.Close()
 
-	// The recorder writes what is left after the servers and workers have stopped, before the pool closes.
-	recorder := stats.NewRecorder(dbPool, cfg.Stats, logger, service.TGStats, service.LocalStats)
-	statsCtx, stopStats := context.WithCancel(context.Background())
-	statsDone := make(chan struct{})
-	go func() {
-		defer close(statsDone)
-		recorder.Run(statsCtx)
-	}()
-	defer func() {
-		stopStats()
-		<-statsDone
-	}()
 	store := repo.New(dbPool)
 
 	t := cfg.Telegram
@@ -95,7 +81,7 @@ func run() error {
 	}))
 	writer := service.NewWriter(store, reg, sealer)
 	health := service.NewHealth(writer, logger)
-	drv, err := newDriver(cfg, reg, health, service.NewTraffic(recorder), logger)
+	drv, err := newDriver(cfg, reg, health, logger)
 	if err != nil {
 		return fmt.Errorf("telegram driver: %w", err)
 	}
@@ -118,9 +104,7 @@ func run() error {
 
 	svc := service.New(drv, store, deleter, cfg.TmpDir(), cfg.MaxFileBytes, logger)
 
-	statistics := service.NewStats(store, reg, drv, recorder)
-	snapshots := snapshot.NewWorker(dbPool, cfg.Stats, logger, service.SnapshotMetrics, statistics.Sample)
-	handler := httpx.Chain(api.New(svc, ctl, statistics),
+	handler := httpx.Chain(api.New(svc, ctl, drv),
 		httpx.RequestID,
 		httpx.Logging(logger),
 		httpx.Recover(logger),
@@ -142,11 +126,6 @@ func run() error {
 		defer close(relayDone)
 		relay.Run(workerCtx)
 	}()
-	snapshotsDone := make(chan struct{})
-	go func() {
-		defer close(snapshotsDone)
-		snapshots.Run(workerCtx)
-	}()
 	recheckDone := make(chan struct{})
 	go func() {
 		defer close(recheckDone)
@@ -156,12 +135,11 @@ func run() error {
 	stopWorker()
 	<-workerDone
 	<-relayDone
-	<-snapshotsDone
 	<-recheckDone
 	return err
 }
 
-func newDriver(cfg config.Config, reg *registry.Registry, health telegram.HealthSink, observer telegram.Observer, logger *slog.Logger) (*telegram.Driver, error) {
+func newDriver(cfg config.Config, reg *registry.Registry, health telegram.HealthSink, logger *slog.Logger) (*telegram.Driver, error) {
 	t := cfg.Telegram
 	return telegram.New(telegram.Config{
 		APIBase:         t.APIBase,
@@ -172,6 +150,5 @@ func newDriver(cfg config.Config, reg *registry.Registry, health telegram.Health
 		CacheMaxBytes:   cfg.CacheMaxBytes,
 		CacheDir:        cfg.CacheDir(),
 		TmpDir:          cfg.TmpDir(),
-		Observer:        observer,
 	}, reg, health, logger)
 }

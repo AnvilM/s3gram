@@ -70,11 +70,10 @@ docker compose --env-file frontend/.env.prod -f frontend/docker-compose.prod.yml
 - `POSTGRES_SERVICES` in `postgres.env` lists the services that get a role and a database; `tgpool` is one of them. The Postgres initialization script runs only when the `pg_data` volume is empty. When changing the set of databases, recreate the volume (`docker compose --env-file env/dev/compose.env -f docker-compose.dev.yml down -v`) or create the role and database manually.
 
 Management API entry points on the main gateway port, all with the master token:
-- `/ctl/v1/pool`: bots, chats and links of `tgpool`, and statistics of the pool.
-- `/ctl/v1/storage`: namespaces, usage of the stored files and statistics of the storage in `blobstore`.
-- `/ctl/v1/s3`: statistics of the buckets, objects, downloads and requests in `s3`.
-- `/ctl/v1/access-keys`: S3 access keys.
-- `/ctl/v1/auth`: statistics of the access keys and auth decisions in `iam`.
+- `/ctl/v1/pool`: bots, chats, links, warnings, the deletion queue, send limits and the cache of `tgpool`.
+- `/ctl/v1/storage`: namespaces, stored files, replication, repair and blob history of `blobstore`.
+- `/ctl/v1/s3`: buckets, objects and queues of `s3`.
+- `/ctl/v1/iam`: S3 access keys.
 
 ## Checks
 

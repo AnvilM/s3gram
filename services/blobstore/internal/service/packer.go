@@ -142,7 +142,6 @@ func (p *packer) fill(batch []*packItem, size int64) []*packItem {
 // the way the pack waits and takes in what was queued meanwhile.
 func (p *packer) flush(ctx context.Context, batch []*packItem) {
 	var waited time.Duration
-	started := time.Now()
 	for len(batch) > 0 {
 		pack, chunks := assemble(batch)
 		refused, err := p.record(ctx, batch[0].bucket, pack, chunks)
@@ -153,11 +152,6 @@ func (p *packer) flush(ctx context.Context, batch []*packItem) {
 				continue
 			}
 		}
-		var stored int64
-		if err == nil {
-			stored = int64(len(pack))
-		}
-		p.svc.traffic.operation(ctx, opPack, started, stored, err)
 		for _, it := range batch {
 			switch {
 			case errors.Is(err, repo.ErrNotWriting), err == nil && refused[it.chunk.BlobID]:

@@ -155,18 +155,11 @@ type Replica struct {
 	OK bool
 	// FileID is the id of the row of the copy.
 	FileID int64
-	// First marks the first copy that the group got besides the file it was created with; Lag is then the time
-	// since the creation of the group.
-	First bool
-	Lag   time.Duration
 }
 
 // AddReplica records a new file of a group in the state ok. It records nothing when no live blob refers to the
 // group any more, because its blobs may have been deleted meanwhile.
 func (r *Repo) AddReplica(ctx context.Context, groupID int64, l Location) (Replica, error) {
-	// now() is the time of the transaction, so first_copy_at equals it only when this statement set it.
-	var first bool
-	var lagSeconds float64
 	var fileID int64
 	err := r.pool.QueryRow(ctx, `
 WITH added AS (
@@ -175,10 +168,10 @@ WITH added AS (
     WHERE EXISTS (SELECT 1 FROM file_groups g WHERE g.id = $1 AND `+liveGroup+`)
     RETURNING id, group_id
 )
-UPDATE file_groups g SET availability_dirty = true, first_copy_at = COALESCE(g.first_copy_at, now())
+UPDATE file_groups g SET availability_dirty = true
 WHERE g.id IN (SELECT group_id FROM added)
-RETURNING g.first_copy_at = now(), EXTRACT(EPOCH FROM now() - g.created_at)::float8, (SELECT id FROM added)`,
-		groupID, l.BotID, l.ChatID, l.MessageID, l.FileID, l.FileUniqueID).Scan(&first, &lagSeconds, &fileID)
+RETURNING (SELECT id FROM added)`,
+		groupID, l.BotID, l.ChatID, l.MessageID, l.FileID, l.FileUniqueID).Scan(&fileID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		r.dirty()
 		return Replica{}, nil
@@ -187,7 +180,7 @@ RETURNING g.first_copy_at = now(), EXTRACT(EPOCH FROM now() - g.created_at)::flo
 		return Replica{}, fmt.Errorf("insert replica: %w", err)
 	}
 	r.dirty()
-	return Replica{OK: true, FileID: fileID, First: first, Lag: time.Duration(lagSeconds * float64(time.Second))}, nil
+	return Replica{OK: true, FileID: fileID}, nil
 }
 
 // DeleteStoredFile removes the row of one stored file.

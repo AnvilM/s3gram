@@ -3,12 +3,8 @@ package repo
 import (
 	"context"
 	"fmt"
-	"time"
 
 	"github.com/jackc/pgx/v5"
-
-	"project/blobstore/internal/platform/snapshot"
-	"project/blobstore/internal/platform/stats"
 )
 
 // BlobCount counts the blobs of one state and availability.
@@ -104,14 +100,22 @@ SELECT state, availability, count(*), COALESCE(sum(plaintext_size), 0)::bigint
 FROM blobs GROUP BY state, availability ORDER BY state, availability`)
 }
 
-// FileCounts counts the stored files by bot, chat and state.
-func (r *Repo) FileCounts(ctx context.Context) ([]FileCount, error) {
+// FileFilter narrows a count of stored files; a nil id and an empty state match everything.
+type FileFilter struct {
+	BotID  *int64
+	ChatID *int64
+	State  string
+}
+
+// FileCounts counts the stored files that match the filter by bot, chat and state.
+func (r *Repo) FileCounts(ctx context.Context, f FileFilter) ([]FileCount, error) {
 	return collect(ctx, r, "file counts", func(rows pgx.Rows, c *FileCount) error {
 		return rows.Scan(&c.BotID, &c.ChatID, &c.State, &c.Count, &c.Bytes)
 	}, `
 SELECT s.bot_id, s.chat_id, s.state, count(*), COALESCE(sum(g.size), 0)::bigint
 FROM stored_files s JOIN file_groups g ON g.id = s.group_id
-GROUP BY s.bot_id, s.chat_id, s.state ORDER BY s.bot_id, s.chat_id, s.state`)
+WHERE ($1::bigint IS NULL OR s.bot_id = $1) AND ($2::bigint IS NULL OR s.chat_id = $2) AND ($3::text = '' OR s.state = $3)
+GROUP BY s.bot_id, s.chat_id, s.state ORDER BY s.bot_id, s.chat_id, s.state`, f.BotID, f.ChatID, f.State)
 }
 
 // CopyCounts counts the groups that a chunk refers to by their number of ok files.
@@ -207,61 +211,70 @@ SELECT (SELECT COALESCE(sum(plaintext_size), 0)::bigint FROM chunks),
 	return t, nil
 }
 
-// EventOutboxStats reads the number of unsent events and the age of the oldest one.
-func (r *Repo) EventOutboxStats(ctx context.Context) (QueueAge, error) {
+// EventOutbox reads the number of unsent events and the age of the oldest one.
+func (r *Repo) EventOutbox(ctx context.Context) (QueueAge, error) {
 	var out QueueAge
 	if err := r.pool.QueryRow(ctx, `SELECT count(*), EXTRACT(EPOCH FROM now() - min(created_at))::float8 FROM event_outbox`).
 		Scan(&out.Rows, &out.OldestSeconds); err != nil {
-		return QueueAge{}, fmt.Errorf("select event outbox statistics: %w", err)
+		return QueueAge{}, fmt.Errorf("select event outbox: %w", err)
 	}
 	return out, nil
 }
 
-// HistoryBucket is what happened to the blobs with a plaintext size in one bucket of time.
-type HistoryBucket struct {
-	Start        time.Time
-	WrittenBlobs int64
-	WrittenBytes int64
-	DeletedBlobs int64
-	DeletedBytes int64
+// PendingGroups counts, for the ok stored files of one bot and chat, the groups that miss a requirement.
+type PendingGroups struct {
+	BotID         int64
+	ChatID        int64
+	PendingGroups int64
 }
 
-// BlobHistory returns the buckets of [from, to) in which a blob was created or deleted. unit is hour or day; from
-// is the start of a bucket.
-func (r *Repo) BlobHistory(ctx context.Context, unit string, from, to time.Time) ([]HistoryBucket, error) {
-	return collect(ctx, r, "blob history", func(rows pgx.Rows, b *HistoryBucket) error {
-		return rows.Scan(&b.Start, &b.WrittenBlobs, &b.WrittenBytes, &b.DeletedBlobs, &b.DeletedBytes)
+// PendingGroups counts per bot and chat with an ok file the groups of these files that miss a requirement of need.
+func (r *Repo) PendingGroups(ctx context.Context, need Requirements) ([]PendingGroups, error) {
+	return collect(ctx, r, "pending groups", func(rows pgx.Rows, p *PendingGroups) error {
+		return rows.Scan(&p.BotID, &p.ChatID, &p.PendingGroups)
 	}, `
-WITH changes AS (
-    SELECT date_trunc($1, created_at, 'UTC') AS start, 1 AS written, plaintext_size AS written_bytes,
-           0 AS deleted, 0::bigint AS deleted_bytes
-    FROM blobs WHERE plaintext_size IS NOT NULL AND created_at >= $2 AND created_at < $3
-    UNION ALL
-    SELECT date_trunc($1, deleted_at, 'UTC'), 0, 0::bigint, 1, plaintext_size
-    FROM blobs WHERE plaintext_size IS NOT NULL AND deleted_at >= $2 AND deleted_at < $3
+WITH missing AS (
+    SELECT g.id
+    FROM file_groups g
+    WHERE `+liveGroup+`
+      AND `+missingRequirement+`
 )
-SELECT start, sum(written)::bigint, sum(written_bytes)::bigint, sum(deleted)::bigint, sum(deleted_bytes)::bigint
-FROM changes GROUP BY start ORDER BY start`, unit, from, to)
+SELECT s.bot_id, s.chat_id, count(DISTINCT m.id)
+FROM stored_files s
+LEFT JOIN missing m ON m.id = s.group_id
+WHERE s.state = 'ok'
+GROUP BY s.bot_id, s.chat_id
+ORDER BY s.bot_id, s.chat_id`, need.args()...)
 }
 
-// LiveBytesAt returns the plaintext bytes of the blobs that existed just before at.
-func (r *Repo) LiveBytesAt(ctx context.Context, at time.Time) (int64, error) {
-	var n int64
-	err := r.pool.QueryRow(ctx, `
-SELECT COALESCE(sum(plaintext_size), 0)::bigint
-FROM blobs WHERE plaintext_size IS NOT NULL AND created_at < $1 AND (deleted_at IS NULL OR deleted_at >= $1)`, at).Scan(&n)
-	if err != nil {
-		return 0, fmt.Errorf("sum up live bytes: %w", err)
-	}
-	return n, nil
+// NamespaceReplication counts the file groups of live blobs that one namespace applies to.
+type NamespaceReplication struct {
+	// Bucket is empty for the default namespace.
+	Bucket string
+	Groups int64
+	// MissingCopy counts the groups that miss a requirement.
+	MissingCopy int64
+	// Hidden counts the groups without an ok file in a chat of the namespace.
+	Hidden int64
 }
 
-// Series reads the history of a counter of traffic.
-func (r *Repo) Series(ctx context.Context, metrics map[string]stats.Metric, q stats.Query) (stats.Answer, error) {
-	return stats.Read(ctx, r.pool, metrics, q)
-}
-
-// Snapshots reads the history of one gauge of the samples.
-func (r *Repo) Snapshots(ctx context.Context, q stats.Query) (stats.Answer, error) {
-	return snapshot.Read(ctx, r.pool, q)
+// NamespaceReplication counts the groups of every namespace, the default one first, judged by need.
+func (r *Repo) NamespaceReplication(ctx context.Context, need Requirements) ([]NamespaceReplication, error) {
+	return collect(ctx, r, "namespace replication", func(rows pgx.Rows, u *NamespaceReplication) error {
+		return rows.Scan(&u.Bucket, &u.Groups, &u.MissingCopy, &u.Hidden)
+	}, `
+WITH live AS (
+    SELECT g.id, `+namespaceOfGroup+` AS namespace_id, `+missingRequirement+` AS missing
+    FROM file_groups g
+    WHERE `+liveGroup+`
+), judged AS (
+    SELECT l.id, l.namespace_id, l.missing, NOT EXISTS (
+        SELECT 1 FROM stored_files s JOIN namespace_chats nc ON nc.chat_id = s.chat_id
+        WHERE s.group_id = l.id AND s.state = 'ok' AND nc.namespace_id = l.namespace_id) AS hidden
+    FROM live l
+)
+SELECT COALESCE(n.bucket, ''), count(j.id), count(*) FILTER (WHERE j.missing), count(*) FILTER (WHERE j.hidden)
+FROM namespaces n LEFT JOIN judged j ON j.namespace_id = n.id
+GROUP BY n.id
+ORDER BY n.bucket NULLS FIRST`, need.args()...)
 }
