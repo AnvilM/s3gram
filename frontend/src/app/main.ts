@@ -6,10 +6,8 @@ import './styles/components.css'
 import './styles/app.css'
 import { VueQueryPlugin } from '@tanstack/vue-query'
 import { createApp } from 'vue'
+import { i18n } from '@/shared/i18n'
 import App from './App.vue'
-import { i18n } from './shared/i18n'
 import { router } from './router'
 
-createApp(App).use(router).use(i18n).use(VueQueryPlugin, {
-  queryClientConfig: { defaultOptions: { queries: { retry: false } } },
-}).mount('#app')
+createApp(App).use(router).use(i18n).use(VueQueryPlugin).mount('#app')

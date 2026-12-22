@@ -1,6 +1,6 @@
 ---
 title: "Clearway Design System"
-version: 1.1.0
+version: 1.2.0
 status: authoritative
 language: en (identifiers and code — en)
 audience: [LLM coding agents, frontend engineers, designers]
@@ -10,7 +10,7 @@ themes: [light, dark]
 compliance: "WCAG 2.2 AA"
 ---
 
-# Clearway Design System — v1.1
+# Clearway Design System — v1.2
 
 > **In one line.** A precise, mostly neutral interface in the spirit of Vercel with a few deliberate spots of color, spacious, large and softly rounded: there are few elements on screen, and each one is easy to see and press.
 
@@ -508,16 +508,23 @@ main (.container)
 ---
 
 ## 11. Architecture
+The frontend follows [Feature-Sliced Design](https://feature-sliced.design). A layer imports only from the layers below it.
 ```
 src/
-  styles/  tokens.css  base.css  components.css
-  shared/ui/      Button, TextField, Dialog …
-  shared/icons/   Lucide re-exports
-  shared/i18n/
-  features/       application blocks
-  pages/
+  app/            entry point, router, global providers
+    styles/       tokens.css  base.css  components.css  app.css
+  pages/<slice>/  one screen: ui/ model/ api/, public API in index.ts
+  widgets/        large blocks reused by several pages
+  features/       user actions reused by several pages
+  entities/       business entities reused by several pages
+  shared/         no business logic
+    ui/<name>/    Button, TextField, Dialog …, public API in index.ts
+    icons/        Lucide re-exports
+    api/  auth/  i18n/
 ```
-- Import order: tokens → base → components.
+- Code used by one page stays in that page. It moves to `widgets`, `features` or `entities` when a second page needs it; these layers are not created empty.
+- A slice or a `shared` segment is imported only through its `index.ts`.
+- Import order: tokens → base → components → app.
 - Fonts are self-hosted: `npm i @fontsource-variable/geist @fontsource-variable/geist-mono`; import both packages in the entry point.
 - Component props repeat the variant names from §6.
 - With Tailwind: map tokens via `@theme inline`; do not use `text-xs`, `text-sm` or arbitrary values.
@@ -878,5 +885,6 @@ textarea.input { min-block-size:8rem; resize:vertical; }
 4. Update the version (semver).
 
 ### 15.4 Changelog
+- **1.2.0** — §11 follows Feature-Sliced Design. Tokens and classes are unchanged.
 - **1.1.0** — decorative color layer: hues violet, pink, teal; chart tokens; `IconTile`; tinted `Card`; colored avatar fallback; color budget. Existing tokens and classes are unchanged.
 - **1.0.0** — first version.

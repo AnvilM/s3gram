@@ -1,53 +1,18 @@
 {
-  "pool": "Pool",
-  "namespaces": "Namespaces",
-  "bots": "Bots",
-  "chats": "Chats",
-  "noBots": "No bots yet. Add the first one.",
-  "noChats": "No chats yet. Add the first one.",
-  "add": {
-    "bots": "Add bot",
-    "chats": "Add chat"
-  },
-  "checkLinks": "Check links",
-  "botToken": "Bot token",
-  "chatId": "Chat ID",
-  "chatType": "Chat type",
-  "type": {
-    "inbox": "Inbox",
-    "storage": "Storage"
-  },
-  "label": "Label",
-  "close": "Close",
-  "enterToken": "Enter the bot token.",
-  "enterChatId": "Enter a numeric chat ID.",
-  "health": {
-    "ok": "Working",
-    "pending": "Pending",
-    "dead": "Unavailable"
-  },
-  "loadError": "Couldn’t load",
-  "saveError": "Couldn’t save. Try again.",
-  "checkConnection": "Check your connection and try again.",
-  "retry": "Retry",
-  "namespaceHint": "Bots and chats of the default namespace. Uploads need an upload bot and an inbox chat.",
-  "members": {
-    "upload_bot_ids": "Upload bots",
-    "inbox_chat_ids": "Inbox chats",
-    "copy_bot_ids": "Copy bots",
-    "storage_chat_ids": "Storage chats"
-  },
-  "nothingToSelect": "Add them in the pool first.",
-  "save": "Save",
-  "saved": "Saved",
-  "signIn": "Sign in",
-  "enter": "Sign in",
-  "signOut": "Sign out",
-  "masterToken": "Master token",
-  "badToken": "The token was rejected. Check it and try again.",
   "skip": "Skip to content",
-  "theme": "Theme",
-  "system": "System",
-  "light": "Light",
-  "dark": "Dark"
+  "login": {
+    "title": "Sign in",
+    "token": "Master token",
+    "placeholder": "Paste the token",
+    "hint": "The administrator token from the service configuration.",
+    "show": "Show token",
+    "hide": "Hide token",
+    "submit": "Sign in",
+    "submitting": "Signing in",
+    "emptyToken": "Paste the token to sign in.",
+    "badToken": "The token was rejected. Check it and paste it again.",
+    "serverDown": "The server is not responding. Check that the service is running.",
+    "retry": "Retry",
+    "success": "You are signed in."
+  }
 }

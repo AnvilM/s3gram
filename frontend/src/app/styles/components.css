@@ -73,6 +73,20 @@ textarea.input { min-block-size:8rem; resize:vertical; }
   border:1px solid var(--border-subtle); border-radius:var(--radius-xl); }
 .panel { padding:var(--space-4); background:var(--bg-subtle); border-radius:var(--radius-lg); }
 .card-link { color:inherit; text-decoration:none; }
+
+.hue-violet { --hue-fg:var(--violet-fg); --hue-bg:var(--violet-bg); }
+.hue-pink { --hue-fg:var(--pink-fg); --hue-bg:var(--pink-bg); }
+.hue-teal { --hue-fg:var(--teal-fg); --hue-bg:var(--teal-bg); }
+.tile,.avatar { display:inline-grid; place-items:center; flex:none;
+  inline-size:var(--control-sm); block-size:var(--control-sm);
+  background:var(--hue-bg,var(--bg-subtle)); color:var(--hue-fg,var(--text-primary)); }
+.tile { border-radius:var(--radius-md); }
+.tile-lg { inline-size:4rem; block-size:4rem; border-radius:var(--radius-lg); }
+.avatar { border-radius:50%; font-size:var(--text-meta); font-weight:600; object-fit:cover; }
+.avatar-lg { inline-size:4rem; block-size:4rem; font-size:var(--text-body); }
+.card.is-tinted { background:var(--hue-bg,var(--bg-subtle)); border-color:transparent; }
+.card.is-tinted .t-meta { color:var(--text-secondary); }
+.card.is-tinted .tile { background:var(--bg-surface); }
 @media (hover:hover) { .card-link:hover { border-color:var(--border-control); } }
 @media (min-width:640px) { .card { padding:var(--space-6); } }
 

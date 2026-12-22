@@ -3,12 +3,12 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>s3gram</title>
+<title>Вход — s3gram</title>
 <script>
   let t; try { t = localStorage.getItem('theme'); } catch {}
   if (t !== 'light' && t !== 'dark') t = matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
   document.documentElement.dataset.theme = t;
 </script>
 </head>
-<body><div id="app"></div><script type="module" src="/src/main.ts"></script></body>
+<body><div id="app"></div><script type="module" src="/src/app/main.ts"></script></body>
 </html>
