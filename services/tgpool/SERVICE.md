@@ -27,6 +27,7 @@ Files are stored only in Telegram, through the cloud Bot API; there is no other 
 
 ## Interfaces
 - Published through the gateway: the management routes under `/ctl/v1/pool`, in `internal/api/ctl.go`, for the `master` caller kind only.
+- `POST /ctl/v1/pool/check` checks links at once, all or those of the named bots and chats.
 - The current state is `GET /ctl/v1/pool/stats`; `GET /ctl/v1/pool/stats/deletes` lists the rows of the deletion queue of one state, page by page.
 - `GET /ctl/v1/pool/stats/series` answers the history of the Bot API attempts and of what `tgpool` does without asking Telegram, see [counting](docs/telegram-driver.md#counting).
 - The same route answers the hourly [samples](../../docs/shared.md#statistics) `delete_queue` (dimension: state) and `cache_bytes`.
@@ -62,6 +63,7 @@ Files are stored only in Telegram, through the cloud Bot API; there is no other 
 - TGP-20: a permanent Telegram answer marks health at once, a transient one never does; the owner cannot set health or any state (BD-0018).
 - TGP-21: the link rows are exactly all (bot, chat) pairs and change in the same transaction as the registry.
 - TGP-22: deleting an entity removes its row and links; every registration gets a new `registration` value (BD-0019).
+- TGP-23: only broken pairs are checked on a timer, with a delay that doubles up to the maximum (BD-0014).
 
 ## Failure behavior
 - Telegram unreachable or failing after all attempts -> `503 upstream_unavailable`; nothing is stored.
@@ -79,7 +81,7 @@ Files are stored only in Telegram, through the cloud Bot API; there is no other 
 - Forwarding impossible (no usable named bot has healthy links to a target and to the source chat, or the forwarded message is not the source file) -> `409 conflict`; the forwarded message is deleted best effort.
 - No target chat of a forward is usable -> `503 no_target`.
 - Source message of a forward gone -> `404 not_found`.
-- A link check that fails for a transient reason -> no health change, a new link stays `pending`; a check on demand answers `"checked": false`.
+- A link check that fails for a transient reason -> no health change, a new link stays `pending` and is checked again later; a forced check answers `"checked": false`.
 - Offset at or after the end of the file -> `422 validation_failed`.
 - A retried upload that failed after Telegram stored it leaves an unreferenced duplicate message; it is accepted and not cleaned.
 - Delete while the database fails -> `503`; the caller keeps its own row and asks again.
@@ -113,7 +115,7 @@ Files are stored only in Telegram, through the cloud Bot API; there is no other 
 - `internal/platform/events`: copied outbox relay and stream consumer.
 - `internal/platform/wake`: copied wake-up signals of the background workers.
 - `internal/migrations/0001_init.sql`: the schema.
-- `internal/service/control.go`: the rules of registry changes, token validation, view rebuild, the check of new and stored links.
+- `internal/service/control.go`: the rules of registry changes, token validation, view rebuild, forced checks and checks on change.
 - `internal/service/writer.go`: serialized registry writes and view rebuild shared by the management rules and the health sink.
 - `internal/service/health.go`: the health sink: marks of bots and links, chat health derivation, outcome of a check.
 - `internal/service/service.go`: spooling, size limit, location validation, error mapping, acceptance of a delete.
@@ -129,6 +131,7 @@ Files are stored only in Telegram, through the cloud Bot API; there is no other 
 - `internal/driver/telegram/observer.go`: what the driver reports about its attempts and events.
 - `internal/driver/telegram/errors.go`: classification of Bot API answers.
 - `internal/linkcheck/linkcheck.go`: the check of a saved link and its bot.
+- `internal/linkcheck/recheck.go`: the timer of broken links, their delays, batching of checks.
 - `internal/driver/telegram/botapi.go`: Bot API requests, token handling, redaction.
 - `internal/pool/pool.go`: send limits in memory, including the forward share of a bot, and their read-only snapshot.
 - `internal/cache/cache.go`: download cache, shared downloads, eviction, its use for the statistics.

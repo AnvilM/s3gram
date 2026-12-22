@@ -101,7 +101,8 @@ func run() error {
 	}
 
 	checker := linkcheck.New(reg, drv, health, logger)
-	ctl := service.NewControl(writer, drv, checker, logger)
+	scheduler := linkcheck.NewScheduler(reg, checker, cfg.RecheckMinInterval, cfg.RecheckMaxInterval, logger)
+	ctl := service.NewControl(writer, drv, scheduler, logger)
 	rdb, err := events.Open(cfg.RedisURL)
 	if err != nil {
 		return fmt.Errorf("redis: %w", err)
@@ -146,11 +147,17 @@ func run() error {
 		defer close(snapshotsDone)
 		snapshots.Run(workerCtx)
 	}()
+	recheckDone := make(chan struct{})
+	go func() {
+		defer close(recheckDone)
+		scheduler.Run(workerCtx)
+	}()
 	err = httpx.Run(ctx, logger, srv)
 	stopWorker()
 	<-workerDone
 	<-relayDone
 	<-snapshotsDone
+	<-recheckDone
 	return err
 }
 

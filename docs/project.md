@@ -177,7 +177,7 @@ Concepts only; columns are defined by migrations.
 ## One-time Telegram setup
 1. Create the bots with BotFather and private channels or groups: inbox chats and storage chats.
 2. Make every upload bot an administrator of its inbox chats, and every copy bot an administrator of its storage chats and of the inbox chats it forwards from; every bot needs the rights to post and to delete messages.
-3. Register the bots and chats through `/ctl/v1/pool` with the master token, as described in [pool registry](../services/tgpool/docs/pool-registry.md), and check the links.
+3. Register the bots and chats through `/ctl/v1/pool` with the master token, as described in [pool registry](../services/tgpool/docs/pool-registry.md), the links are checked on registration.
 4. Fill the default namespace through `/ctl/v1/storage/namespaces/default`, as described in [placement](../services/blobstore/docs/placement.md). It is empty at first, and uploads answer `503` until it names an upload bot and an inbox chat.
 - Nothing else: no server, no `api_id`, no `logOut`.
 

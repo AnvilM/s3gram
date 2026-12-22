@@ -33,7 +33,7 @@ func (a *handler) registerCtl(mux *http.ServeMux) {
 	route("GET "+ctlPrefix+"/chats/{id}", a.getChat)
 	route("PATCH "+ctlPrefix+"/chats/{id}", a.patchChat)
 	route("DELETE "+ctlPrefix+"/chats/{id}", a.deleteChat)
-	route("POST "+ctlPrefix+"/chats/{id}/bots/{bot_id}/check", a.checkLink)
+	route("POST "+ctlPrefix+"/check", a.checkLinks)
 }
 
 // requireMaster refuses a request whose trusted identity header is not "master".
@@ -175,16 +175,12 @@ func (a *handler) deleteChat(w http.ResponseWriter, r *http.Request) error {
 	return nil
 }
 
-func (a *handler) checkLink(w http.ResponseWriter, r *http.Request) error {
-	chatID, err := pathID(r, "id")
-	if err != nil {
+func (a *handler) checkLinks(w http.ResponseWriter, r *http.Request) error {
+	var in service.CheckInput
+	if err := httpx.DecodeJSON(w, r, &in, maxJSONBody); err != nil {
 		return err
 	}
-	botID, err := pathID(r, "bot_id")
-	if err != nil {
-		return err
-	}
-	out, err := a.ctl.CheckLink(r.Context(), chatID, botID)
+	out, err := a.ctl.Check(r.Context(), in)
 	if err != nil {
 		return err
 	}

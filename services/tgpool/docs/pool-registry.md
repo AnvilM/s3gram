@@ -54,7 +54,9 @@ The bots, chats and links that `tgpool` sends through, and how it chooses among 
 ## Changes by the owner
 - A new bot is validated with `getMe` before it is stored; a replaced token must belong to the same bot id.
 - A label can be changed; the type of a chat cannot.
-- The links of a new registration are checked at once, after the commit and outside the writer lock; a check that cannot be done leaves them `pending`.
+- A registration and a change of a bot or chat check its links at once, after the commit and outside the writer lock; a check that cannot be done leaves their health.
+- The answer of the change shows the state after the check.
+- A removal starts no check.
 
 ## Removal
 - Deleting a bot or a chat has no precondition. It removes the row and its links in one transaction (TGP-22).
