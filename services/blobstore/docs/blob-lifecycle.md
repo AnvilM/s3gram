@@ -6,7 +6,7 @@ covers: [services/blobstore/internal/repo/availability.go, services/blobstore/in
 How a blob and its stored files are created, read and removed. Copies and repair are in [placement](placement.md).
 
 ## States
-- A blob row is `writing`, `stored` or `deleted`, and belongs to one bucket.
+- A blob row is `writing`, `stored` or `deleted`.
 - `writing` lasts from the claim of the id until the last chunk is recorded; a blob in this state is never readable.
 - `stored` is set together with the size, the MD5 and the SHA-256; only a `stored` blob is readable.
 - `deleted` records the time and drops the wrapped key in the same transaction (BLB-4); the row stays as a tombstone.
@@ -15,8 +15,8 @@ How a blob and its stored files are created, read and removed. Copies and repair
 - Chunks recorded for a blob that was deleted are removed by the purge like those of any deleted blob.
 
 ## Write
-- A write is refused before anything is stored when the namespace of the bucket has no upload bot or no inbox chat.
-- Every upload, a repeated one included, names the upload bots and inbox chats that the namespace holds at that time.
+- A write is refused before anything is stored when the placement has no upload bot or no inbox chat.
+- Every upload, a repeated one included, names the upload bots and inbox chats that the placement holds at that time.
 - The data key is random; its wrapped form is stored with the blob row before the first byte is uploaded.
 - Large blobs are cut into chunks; each chunk is sealed and uploaded once, as a stored file of its own, then recorded (BLB-13).
 - Recording a chunk is one transaction: the file group, its first stored file and the chunk row; it requires the blob to be `writing`, else the write fails `409`.
@@ -33,7 +33,7 @@ How a blob and its stored files are created, read and removed. Copies and repair
 - Required copies and repair are described in [placement](placement.md).
 
 ## Read
-- The candidates of a chunk are the readable files of its group for the namespace of the bucket ([placement](placement.md#requirements)).
+- The candidates of a chunk are the readable files of its group ([placement](placement.md#requirements)).
 - Files in inbox chats are tried first, then files in storage chats; inside each by chat id, then file row.
 - A file that is missing, has the wrong length or fails verification is marked `bad`, its group becomes due for repair, and the next file is tried.
 - A failed call to `tgpool` moves to the next file and marks nothing: it says nothing about the file.
@@ -41,7 +41,7 @@ How a blob and its stored files are created, read and removed. Copies and repair
 - The first frame of a chunk is verified before the answer starts, so a bad file is replaced before a byte is delivered.
 - After the first byte of a chunk was delivered another copy cannot take over: the file is marked `bad` and the connection aborts.
 - Every readable copy of a chunk missing or failing verification is `502 data_corrupted`.
-- No readable copy, because the namespace, the registry or health leaves none, is `503 upstream_unavailable`; that never marks a file (BLB-21).
+- No readable copy, because the placement, the registry or health leaves none, is `503 upstream_unavailable`; that never marks a file (BLB-21).
 - A `bad` file is not read again; the replicator deletes it after the group is complete.
 
 ## Purge
@@ -55,14 +55,13 @@ How a blob and its stored files are created, read and removed. Copies and repair
 - A round cut short is finished by the next one, which finds every group without chunks.
 
 ## Availability
-Every stored blob has an availability, derived from the files of its chunks, the namespace of its bucket and the pool health (BLB-22).
+Every stored blob has an availability, derived from the files of its chunks, the placement and the pool health (BLB-22).
 
 - Presence and readability of a file are defined in [placement](placement.md#requirements).
 - A chunk is `ok` with a readable file, `unavailable` with present files none of which is readable, and `hidden` without a present file.
 - A blob takes the worst state of its chunks: `hidden`, then `unavailable`, then `ok`; `hidden` is reversible.
-- `erased` is set only by the deletion of a namespace and is final until acknowledged.
-- One worker derives it: for every stored blob after a change of the placement, for the blobs of a dirty group after a change of its files or the completion of a write.
-- The worker is signalled when a group is marked dirty and when a placement is published; it has no due time of its own.
+- One worker derives it: for every stored blob after a change of the placement or the health, for the blobs of a dirty group after a change of its files or the completion of a write.
+- The worker is signalled when a group is marked dirty and when a new snapshot is published; it has no due time of its own.
 - Nothing is computed before the first read of the pool health.
 - Only differences are saved: the revision counter advances, the blobs take the revision and one `blob.events` entry per blob is written, in one transaction.
-- The internal blob states route lists the stored blobs that are not `ok` and the deleted blobs still `erased`, page by page, with the revision of the first page as watermark.
+- The internal blob states route lists the stored blobs that are not `ok`, page by page, with the revision of the first page as watermark.

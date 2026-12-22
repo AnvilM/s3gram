@@ -22,17 +22,7 @@ func (s *Service) ApplyBlobEvent(ctx context.Context, m events.Message) error {
 		slog.ErrorContext(ctx, "malformed blob event skipped", "entry", m.ID)
 		return nil
 	}
-	return s.applyBlobState(ctx, repo.BlobState{BlobID: id, State: state, Revision: rev})
-}
-
-// applyBlobState records one state and delivers the outbox rows that an erasure queued.
-func (s *Service) applyBlobState(ctx context.Context, st repo.BlobState) error {
-	outboxIDs, err := s.repo.ApplyBlobState(ctx, st)
-	if err != nil {
-		return err
-	}
-	s.deliverAsync(ctx, outboxIDs)
-	return nil
+	return s.repo.ApplyBlobState(ctx, repo.BlobState{BlobID: id, State: state, Revision: rev})
 }
 
 // ReconcileBlobStates reads every blob that blobstore lists as not ok, applies each page and then sets the other
@@ -55,7 +45,7 @@ func (s *Service) ReconcileBlobStates(ctx context.Context) error {
 			if !knownBlobState(item.State) {
 				return fmt.Errorf("blobstore lists an unknown state %q", item.State)
 			}
-			if err := s.applyBlobState(ctx, repo.BlobState{BlobID: item.ID, State: item.State, Revision: item.Revision}); err != nil {
+			if err := s.repo.ApplyBlobState(ctx, repo.BlobState{BlobID: item.ID, State: item.State, Revision: item.Revision}); err != nil {
 				return err
 			}
 			listed = append(listed, item.ID)
@@ -69,5 +59,5 @@ func (s *Service) ReconcileBlobStates(ctx context.Context) error {
 }
 
 func knownBlobState(state string) bool {
-	return state == repo.BlobOK || state == repo.BlobUnavailable || state == repo.BlobHidden || state == repo.BlobErased
+	return state == repo.BlobOK || state == repo.BlobUnavailable || state == repo.BlobHidden
 }

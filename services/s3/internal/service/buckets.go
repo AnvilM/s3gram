@@ -27,7 +27,7 @@ func (s *Service) CreateBucket(ctx context.Context, name string) error {
 	return nil
 }
 
-// DeleteBucket removes a bucket that holds no unfinished upload and no object but hidden ones, which it erases.
+// DeleteBucket removes a bucket that holds no unfinished upload and no object but hidden ones, which it removes.
 func (s *Service) DeleteBucket(ctx context.Context, name string) error {
 	var outboxIDs []int64
 	err := s.repo.InTx(ctx, func(tx *repo.Tx) error {
@@ -35,7 +35,7 @@ func (s *Service) DeleteBucket(ctx context.Context, name string) error {
 		if err != nil {
 			return err
 		}
-		// The hidden objects are taken once: exactly these are erased, any other object blocks.
+		// The hidden objects are taken once: exactly these are removed, any other object blocks.
 		hidden, err := tx.HiddenObjects(ctx, b.ID)
 		if err != nil {
 			return err

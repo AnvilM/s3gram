@@ -64,7 +64,7 @@ func (s *Service) openBlob(ctx context.Context, id uuid.UUID, offset, length int
 	if err != nil {
 		return nil, s.readFailure(ctx, id, fmt.Errorf("%w: %v", sealed.ErrCorrupt, err))
 	}
-	br := &blobReader{svc: s, ctx: ctx, id: id, bucket: blob.Bucket, key: dataKey, plans: plans, length: length}
+	br := &blobReader{svc: s, ctx: ctx, id: id, key: dataKey, plans: plans, length: length}
 	if err := br.openNext(); err != nil {
 		br.closeCurrent()
 		return nil, s.readFailure(ctx, id, err)
@@ -138,25 +138,24 @@ func (s *Service) readFailure(ctx context.Context, id uuid.UUID, err error) erro
 // unreadableRetryAfter is the wait that a read without a readable copy asks for.
 const unreadableRetryAfter = 30 * time.Second
 
-// errNoReadableFile means that the namespace of the bucket has no readable ok file of a chunk. It says nothing
-// about the files themselves.
+// errNoReadableFile means that no ok file of a chunk is readable in the placement. It says nothing about the files
+// themselves.
 var errNoReadableFile = errors.New("no ok file of the chunk is readable")
 
-// readableFiles keeps the files that are readable for the bucket, in source order.
-func (s *Service) readableFiles(bucket string, files []repo.File) []repo.File {
+// readableFiles keeps the readable files, in source order.
+func (s *Service) readableFiles(files []repo.File) []repo.File {
 	p, ok := s.health.current()
 	if !ok {
 		return nil
 	}
-	n := p.namespaceOf(bucket)
 	var out []repo.File
 	for _, f := range files {
-		if p.readable(n, f.Location) {
+		if p.readable(f.Location) {
 			out = append(out, f)
 		}
 	}
 	slices.SortFunc(out, func(a, b repo.File) int {
-		return n.compareSources(a.Location.ChatID, a.ID, b.Location.ChatID, b.ID)
+		return p.set.compareSources(a.Location.ChatID, a.ID, b.Location.ChatID, b.ID)
 	})
 	return out
 }
@@ -170,8 +169,8 @@ func (s *Service) readableFiles(bucket string, files []repo.File) []repo.File {
 // are all that stands in the way the answer is the LimitError with the shortest
 // wait. When no file is readable the answer is a failure of the backend, not of
 // the data.
-func (s *Service) openChunk(ctx context.Context, bucket string, id uuid.UUID, dataKey []byte, p chunkPlan) (*sealed.FrameReader, io.Closer, repo.File, error) {
-	files := s.readableFiles(bucket, p.ref.Files)
+func (s *Service) openChunk(ctx context.Context, id uuid.UUID, dataKey []byte, p chunkPlan) (*sealed.FrameReader, io.Closer, repo.File, error) {
+	files := s.readableFiles(p.ref.Files)
 	if len(files) == 0 {
 		s.scheduleRepair(context.WithoutCancel(ctx), p.ref.Files[0].ID)
 		return nil, nil, repo.File{}, errNoReadableFile
@@ -300,7 +299,6 @@ type blobReader struct {
 	svc     *Service
 	ctx     context.Context
 	id      uuid.UUID
-	bucket  string
 	key     []byte
 	plans   []chunkPlan
 	next    int
@@ -313,7 +311,7 @@ type blobReader struct {
 
 // openNext opens the next chunk; its first frame is verified.
 func (b *blobReader) openNext() error {
-	fr, body, file, err := b.svc.openChunk(b.ctx, b.bucket, b.id, b.key, b.plans[b.next])
+	fr, body, file, err := b.svc.openChunk(b.ctx, b.id, b.key, b.plans[b.next])
 	if err != nil {
 		return err
 	}

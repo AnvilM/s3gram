@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"slices"
 	"sync"
 	"time"
 
@@ -17,14 +18,13 @@ var errPackerStopped = errors.New("packer stopped")
 
 // packItem is one sealed chunk file of a small blob that waits to be packed.
 type packItem struct {
-	ctx    context.Context
-	bucket string
-	file   []byte
+	ctx   context.Context
+	file  []byte
 	chunk repo.NewChunk
 	done  chan error
 }
 
-// packer concatenates the sealed chunk files of small blobs of one bucket into
+// packer concatenates the sealed chunk files of small blobs into
 // one stored file. It is one goroutine with a queue: while no upload is in flight a queued
 // file is uploaded at once, and while one is in flight new files accumulate, so
 // the next upload carries as many of them as fit under the stored file limit.
@@ -45,8 +45,8 @@ func newPacker(svc *Service, maxBytes int64) *packer {
 
 // submit queues a chunk file and waits until the pack that holds it is
 // uploaded and recorded, or has failed.
-func (p *packer) submit(ctx context.Context, bucket string, file []byte, chunk repo.NewChunk) error {
-	it := &packItem{ctx: ctx, bucket: bucket, file: file, chunk: chunk, done: make(chan error, 1)}
+func (p *packer) submit(ctx context.Context, file []byte, chunk repo.NewChunk) error {
+	it := &packItem{ctx: ctx, file: file, chunk: chunk, done: make(chan error, 1)}
 	p.mu.Lock()
 	if p.closed {
 		p.mu.Unlock()
@@ -110,31 +110,25 @@ func (p *packer) refill(batch []*packItem) []*packItem {
 	return p.fill(kept, size)
 }
 
-// fill moves files from the queue to a pack of size bytes: the oldest ones of the bucket of the pack that fit
-// under the stored file limit, the first one of an empty pack always, which also sets its bucket. Files of other
-// buckets keep their place. A file whose write was cancelled is dropped. p.mu is held.
+// fill moves files from the queue to a pack of size bytes: the oldest ones that fit under the stored file limit, the
+// first one of an empty pack always. A file whose write was cancelled is dropped. p.mu is held.
 func (p *packer) fill(batch []*packItem, size int64) []*packItem {
-	rest := p.queue[:0]
-	for i, it := range p.queue {
+	taken := 0
+	for _, it := range p.queue {
 		if err := it.ctx.Err(); err != nil {
 			it.done <- err
-			continue
-		}
-		// INV BLB-25: a stored file holds chunks of one bucket only.
-		if len(batch) > 0 && it.bucket != batch[0].bucket {
-			rest = append(rest, it)
+			taken++
 			continue
 		}
 		// INV BLB-1: a pack never exceeds the stored file limit; the first file alone is a chunk file below it.
 		if len(batch) > 0 && size+int64(len(it.file)) > p.maxBytes {
-			rest = append(rest, p.queue[i:]...)
 			break
 		}
 		batch = append(batch, it)
 		size += int64(len(it.file))
+		taken++
 	}
-	clear(p.queue[len(rest):])
-	p.queue = rest
+	p.queue = slices.Delete(p.queue, 0, taken)
 	return batch
 }
 
@@ -144,7 +138,7 @@ func (p *packer) flush(ctx context.Context, batch []*packItem) {
 	var waited time.Duration
 	for len(batch) > 0 {
 		pack, chunks := assemble(batch)
-		refused, err := p.record(ctx, batch[0].bucket, pack, chunks)
+		refused, err := p.record(ctx, pack, chunks)
 		var limit *tgpool.LimitError
 		if errors.As(err, &limit) {
 			if err = p.svc.waitLimit(ctx, &waited, limit); err == nil {
@@ -191,12 +185,12 @@ func assemble(batch []*packItem) ([]byte, []repo.NewChunk) {
 
 // record uploads the pack once and inserts its group; a file that was uploaded but not recorded is deleted.
 // refused are the blobs of the pack that are not being written any more.
-func (p *packer) record(ctx context.Context, bucket string, pack []byte, chunks []repo.NewChunk) (map[uuid.UUID]bool, error) {
-	loc, err := p.svc.sendFile(ctx, bucket, pack)
+func (p *packer) record(ctx context.Context, pack []byte, chunks []repo.NewChunk) (map[uuid.UUID]bool, error) {
+	loc, err := p.svc.sendFile(ctx, pack)
 	if err != nil {
 		return nil, err
 	}
-	group := p.svc.newGroup(bucket, int64(len(pack)), loc, chunks)
+	group := p.svc.newGroup(int64(len(pack)), loc, chunks)
 	group.Packed = true
 	refused, err := p.svc.repo.InsertGroup(ctx, group)
 	if err != nil {

@@ -43,15 +43,6 @@ type MissingCopies struct {
 	GroupsMissingCopy *int64 `json:"groups_missing_copy"`
 }
 
-// NamespaceReplication counts the file groups of live blobs that one namespace applies to.
-type NamespaceReplication struct {
-	// Bucket is null for the default namespace.
-	Bucket            *string `json:"bucket"`
-	Groups            int64   `json:"groups"`
-	GroupsMissingCopy int64   `json:"groups_missing_copy"`
-	HiddenGroups      int64   `json:"hidden_groups"`
-}
-
 // Repair describes the repair schedule.
 type Repair struct {
 	DueNow    int64 `json:"due_now"`
@@ -153,25 +144,6 @@ func (s *Service) MissingCopies(ctx context.Context) (MissingCopies, error) {
 		return MissingCopies{}, err
 	}
 	return MissingCopies{GroupsMissingCopy: &missing}, nil
-}
-
-// NamespaceReplication counts the groups of every namespace, the default one first. Before the pool health was
-// read no group misses a copy.
-func (s *Service) NamespaceReplication(ctx context.Context) ([]NamespaceReplication, error) {
-	need, _ := s.health.Requirements()
-	rows, err := s.repo.NamespaceReplication(ctx, need)
-	if err != nil {
-		return nil, err
-	}
-	out := make([]NamespaceReplication, 0, len(rows))
-	for _, n := range rows {
-		item := NamespaceReplication{Groups: n.Groups, GroupsMissingCopy: n.MissingCopy, HiddenGroups: n.Hidden}
-		if n.Bucket != "" {
-			item.Bucket = &n.Bucket
-		}
-		out = append(out, item)
-	}
-	return out, nil
 }
 
 // Repair describes the repair schedule.

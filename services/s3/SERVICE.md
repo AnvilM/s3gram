@@ -16,9 +16,9 @@ Any S3 client or SDK talks to it.
 - Owns: buckets, objects with their headers and user metadata, manifests, blob reference counts, upload intents, multipart uploads and their parts, the outbox of blob deletions, the availability of referenced blobs as `blobstore` published it.
 - Owns the S3 wire format: addressing, XML bodies, error codes, `Range`, conditional requests, `aws-chunked` decoding, integrity checks.
 - Does not evaluate permissions and does not verify signatures: the caller is already authenticated by `gateway` and `iam`.
-- Does not know chunks, encryption or Telegram: bytes go to and come from `blobstore` as blobs under ids chosen here, each written with the name of its bucket.
+- Does not know chunks, encryption or Telegram: bytes go to and come from `blobstore` as blobs under ids chosen here.
 - Does not delete a blob itself: it queues the deletion and `blobstore` marks the blob deleted.
-- A copy inside a bucket and a completed multipart upload move no data: manifests reference blobs that already exist. A copy between buckets writes new blobs; a blob belongs to one bucket only (BD-0021).
+- A copy and a completed multipart upload move no data: manifests reference blobs that already exist, and a blob may be referenced from several buckets.
 - Operations outside the supported set answer `NotImplemented`, including `UploadPartCopy` and every sub-resource such as `?acl`, `?policy`, `?versioning` and `?tagging`.
 
 ## Interfaces
@@ -37,7 +37,7 @@ Any S3 client or SDK talks to it.
 - Shared conventions: [../../docs/shared.md](../../docs/shared.md).
 
 ## Dependencies
-- Calls: `blobstore`, to write a blob labelled with its bucket, read a blob range, delete a blob, ask for write capacity of a bucket and list the blobs that are not `ok`.
+- Calls: `blobstore`, to write a blob, read a blob range, delete a blob, ask for write capacity and list the blobs that are not `ok`.
 - Called by: `gateway`, which forwards the S3 requests of authenticated clients and the management requests; no other service.
 - `S3_BLOBSTORE_URL` is the only outbound HTTP address.
 - Redis carries `blob.events` and the wake-up signal of the outbox worker; the service starts and serves uploads and downloads without it.
@@ -58,9 +58,8 @@ Any S3 client or SDK talks to it.
 - OBJ-14: a worker stops only when its context is cancelled; an error ends a round, never the loop.
 - OBJ-15: an outbox row or an intent is removed only after `blobstore` confirmed the deletion of its blob.
 - OBJ-17: management routes are served only by the server of `S3_CTL_LISTEN_ADDR` and require `X-Owner-Id: master`, because every path of the S3 server can name an object.
-- OBJ-19: completing an upload or copying inside a bucket copies no data and never lets a reference count touch zero for a referenced blob; a copy between buckets writes new blobs (BD-0021).
+- OBJ-19: completing an upload or copying an object copies no data and never lets a reference count touch zero for a referenced blob.
 - OBJ-20: a hidden object is not listed; an unavailable one is never hidden, so a client does not overwrite data that may return.
-- OBJ-21: an erased blob removes every object and part that references it, and no commit references an erased blob.
 
 ## Failure behavior
 - `blobstore` unavailable during a put -> `ServiceUnavailable` (503); the intent stays and the cleaner deletes the blob after `S3_INTENT_TTL`.
@@ -72,7 +71,6 @@ Any S3 client or SDK talks to it.
 - A transfer with `blobstore` that makes no progress for `S3_IDLE_TIMEOUT` is cancelled and treated as `blobstore` unavailable.
 - A referenced blob that `blobstore` cannot serve (missing, corrupted, wrong length) -> `InternalError` before the first byte, an aborted connection after it; the cause is logged with the blob id.
 - An object with a hidden blob is hidden: get and head answer `NoSuchKey` (404), listings leave it and its common prefix out, and a copy from it is `NoSuchKey`; it is visible again when `blobstore` reports the blob `ok` or `unavailable`.
-- A blob that `blobstore` reports `erased` removes every object and every multipart part that references it; the outbox deletion of the blob acknowledges it.
 - An object with an unavailable blob is listed, can be copied and answers head; a get is `ServiceUnavailable` with `Retry-After: 30` and `blobstore` is not called.
 - A put or a delete of a hidden key removes it and releases its blobs; deleting a bucket that holds only hidden objects removes them. An unfinished multipart upload still blocks it.
 - A put or a delete of a key that releases the last reference of a blob still being downloaded interrupts that download: the connection is aborted.
@@ -86,8 +84,7 @@ Any S3 client or SDK talks to it.
 - A part or a complete that fails midway leaves the upload intact and retryable; a part intent that did not commit is cleaned like any intent.
 - An upload older than `S3_MULTIPART_TTL` is aborted by the expirer; its part blobs are queued for deletion.
 - A round of the intent cleaner or the multipart expirer fails, or cannot remove a row -> it is run again with a backoff from 5 s to 1 h.
-- A copy between buckets whose source changed while the data moved, whose source blob vanished, or whose new blob was erased -> `SlowDown` or `ServiceUnavailable` with `Retry-After`; the new blobs are deleted and the client repeats the copy.
-- A write whose blob `blobstore` no longer accepts, or whose blob was erased before the commit -> `ServiceUnavailable` with `Retry-After`; the intent stays for the cleaner.
+- A write whose blob `blobstore` no longer accepts -> `ServiceUnavailable` with `Retry-After`; the intent stays for the cleaner.
 - A copy whose source is missing -> `NoSuchKey`; a copy onto itself without `REPLACE` -> `InvalidRequest`; a failed copy-source condition -> `PreconditionFailed`.
 - `DeleteObjects` reports each key as `Deleted` or `Error`; one failed key never stops the others.
 - `blobstore` unavailable when a deletion is due -> the outbox row stays and is retried with a backoff from 5 s to 1 h.

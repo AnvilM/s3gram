@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
-	"maps"
 	"slices"
 	"time"
 
@@ -14,8 +13,8 @@ import (
 	"project/blobstore/internal/repo"
 )
 
-// Availability derives the availability of stored blobs from the stored files, the namespaces and the pool health. Its Run is the only
-// code that writes it.
+// Availability derives the availability of stored blobs from the stored files, the placement and the pool health.
+// Its Run is the only code that writes it.
 type Availability struct {
 	repo      *repo.Repo
 	health    *PoolHealth
@@ -77,12 +76,10 @@ func (a *Availability) recompute(ctx context.Context, p *placement) error {
 func (p *placement) sameAvailability(o *placement) bool {
 	a, b := p.requirements(), o.requirements()
 	return slices.Equal(a.LiveBots, b.LiveBots) && slices.Equal(a.LiveChats, b.LiveChats) &&
-		maps.EqualFunc(p.byBucket, o.byBucket, func(x, y *namespace) bool {
-			return slices.Equal(x.inboxChats, y.inboxChats) && slices.Equal(x.storageChats, y.storageChats)
-		})
+		slices.Equal(p.set.inboxChats, o.set.inboxChats) && slices.Equal(p.set.storageChats, o.set.storageChats)
 }
 
-// BlobStatesPage is one page of the blobs that are not ok or whose erasure is not acknowledged.
+// BlobStatesPage is one page of the blobs that are not ok.
 type BlobStatesPage struct {
 	Items []repo.BlobState
 	// Next is the id to continue after; uuid.Nil on the last page.

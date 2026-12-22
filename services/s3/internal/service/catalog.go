@@ -68,6 +68,8 @@ type BucketSummary struct {
 	// LastModified is null when the bucket holds no object.
 	LastModified      *time.Time `json:"last_modified"`
 	UnfinishedUploads int64      `json:"unfinished_uploads"`
+	// DamagedObjects counts the objects of the bucket that hold a blob that is not ok.
+	DamagedObjects int64 `json:"damaged_objects"`
 }
 
 // SizeClass counts the objects whose size is above the previous bound and at most UpToBytes.
@@ -130,7 +132,9 @@ type Outbox struct {
 type Availability struct {
 	UnavailableBlobs int64 `json:"unavailable_blobs"`
 	HiddenBlobs      int64 `json:"hidden_blobs"`
-	AffectedObjects  int64 `json:"affected_objects"`
+	// UnavailableObjects and HiddenObjects split the objects as DamagedObject.State does.
+	UnavailableObjects int64 `json:"unavailable_objects"`
+	HiddenObjects      int64 `json:"hidden_objects"`
 }
 
 // DamagedObject is an object with a blob that is not ok.
@@ -150,6 +154,7 @@ func bucketSummaryOf(b repo.BucketSummary) BucketSummary {
 		Bytes:             b.Bytes,
 		LastModified:      b.LastModified,
 		UnfinishedUploads: b.Uploads,
+		DamagedObjects:    b.DamagedObjects,
 	}
 }
 
@@ -273,9 +278,10 @@ func (c *Catalog) Availability(ctx context.Context) (Availability, error) {
 		return Availability{}, err
 	}
 	return Availability{
-		UnavailableBlobs: a.UnavailableBlobs,
-		HiddenBlobs:      a.HiddenBlobs,
-		AffectedObjects:  a.AffectedObjects,
+		UnavailableBlobs:   a.UnavailableBlobs,
+		HiddenBlobs:        a.HiddenBlobs,
+		UnavailableObjects: a.UnavailableObjects,
+		HiddenObjects:      a.HiddenObjects,
 	}, nil
 }
 

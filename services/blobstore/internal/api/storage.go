@@ -47,7 +47,6 @@ func (a *handler) storageRoutes(mux *http.ServeMux) {
 	route("/blobs/counts", serveList(a.svc.BlobCounts))
 	route("/replication/copies", serveList(a.svc.CopyCounts))
 	route("/replication/missing", serveObject(a.svc.MissingCopies))
-	route("/replication/namespaces", serveList(a.svc.NamespaceReplication))
 	route("/repair", serveObject(a.svc.Repair))
 	route("/purge", serveObject(a.svc.Purge))
 	route("/packing", serveObject(a.svc.Packing))

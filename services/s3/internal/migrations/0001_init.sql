@@ -38,10 +38,9 @@ CREATE TABLE blob_refs (
 );
 
 -- The availability of a blob as blobstore published it, at its revision. A blob without a row is ok.
--- An erased blob has no row once nothing references it; a row stays while only an upload intent does.
 CREATE TABLE blob_states (
     blob_id  uuid PRIMARY KEY,
-    state    text NOT NULL CHECK (state IN ('ok', 'unavailable', 'hidden', 'erased')),
+    state    text NOT NULL CHECK (state IN ('ok', 'unavailable', 'hidden')),
     revision bigint NOT NULL
 );
 CREATE INDEX blob_states_not_ok_idx ON blob_states (blob_id) WHERE state <> 'ok';

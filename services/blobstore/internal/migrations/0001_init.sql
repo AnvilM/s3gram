@@ -1,42 +1,28 @@
 -- +goose Up
--- A namespace is a placement configuration: the default one and at most one per bucket.
-CREATE TABLE namespaces (
-    id         bigserial PRIMARY KEY,
-    bucket     text UNIQUE,              -- NULL is the default namespace
-    created_at timestamptz NOT NULL DEFAULT now(),
-    updated_at timestamptz NOT NULL DEFAULT now()
-);
-CREATE UNIQUE INDEX namespaces_default_idx ON namespaces ((true)) WHERE bucket IS NULL;
-INSERT INTO namespaces (bucket) VALUES (NULL);
-
+-- The one placement: the bots and chats that serve every blob.
 -- registration is the value of the bot in the registry of tgpool when it was added.
-CREATE TABLE namespace_bots (
-    namespace_id bigint NOT NULL REFERENCES namespaces (id) ON DELETE CASCADE,
+CREATE TABLE placement_bots (
     role         text NOT NULL CHECK (role IN ('upload','copy')),
     bot_id       bigint NOT NULL,
     registration bigint NOT NULL,
-    PRIMARY KEY (namespace_id, role, bot_id)
+    PRIMARY KEY (role, bot_id)
 );
 
--- The role of a chat of a namespace is its type in the registry of tgpool.
-CREATE TABLE namespace_chats (
-    namespace_id bigint NOT NULL REFERENCES namespaces (id) ON DELETE CASCADE,
-    chat_id      bigint NOT NULL,
-    registration bigint NOT NULL,
-    PRIMARY KEY (namespace_id, chat_id)
+-- The role of a chat of the placement is its type in the registry of tgpool.
+CREATE TABLE placement_chats (
+    chat_id      bigint PRIMARY KEY,
+    registration bigint NOT NULL
 );
 
 CREATE TABLE blobs (
     id             uuid PRIMARY KEY,
     state          text NOT NULL CHECK (state IN ('writing', 'stored', 'deleted')),
-    bucket         text NOT NULL,
     plaintext_size bigint,
     md5            bytea,
     sha256         bytea,
     wrapped_key    bytea,
-    -- availability is derived from the files of the chunks, the namespace of the bucket and the pool health for
-    -- stored blobs; erased marks a blob deleted with its namespace until the deletion is acknowledged.
-    availability          text NOT NULL DEFAULT 'ok' CHECK (availability IN ('ok', 'unavailable', 'hidden', 'erased')),
+    -- availability is derived from the files of the chunks, the placement and the pool health for stored blobs.
+    availability          text NOT NULL DEFAULT 'ok' CHECK (availability IN ('ok', 'unavailable', 'hidden')),
     availability_revision bigint NOT NULL DEFAULT 0,
     created_at     timestamptz NOT NULL DEFAULT now(),
     deleted_at     timestamptz
@@ -44,14 +30,11 @@ CREATE TABLE blobs (
 CREATE INDEX blobs_state_deleted_at_idx ON blobs (state, deleted_at);
 CREATE INDEX blobs_created_at_idx ON blobs (created_at);
 CREATE INDEX blobs_deleted_at_idx ON blobs (deleted_at) WHERE deleted_at IS NOT NULL;
-CREATE INDEX blobs_not_ok_idx ON blobs (id)
-    WHERE (state = 'stored' AND availability <> 'ok') OR (state = 'deleted' AND availability = 'erased');
-CREATE INDEX blobs_bucket_idx ON blobs (bucket);
+CREATE INDEX blobs_not_ok_idx ON blobs (id) WHERE state = 'stored' AND availability <> 'ok';
 
 -- A group is one stored file and its replicas: identical bytes.
 CREATE TABLE file_groups (
     id            bigserial PRIMARY KEY,
-    bucket        text NOT NULL,
     size          bigint NOT NULL,
     -- A pack is a stored file that the packer built of the chunks of small blobs.
     packed        boolean NOT NULL DEFAULT false,
@@ -65,7 +48,6 @@ CREATE TABLE file_groups (
 );
 CREATE INDEX file_groups_repair_due_idx ON file_groups (repair_due_at) WHERE repair_due_at IS NOT NULL;
 CREATE INDEX file_groups_dirty_idx ON file_groups (id) WHERE availability_dirty;
-CREATE INDEX file_groups_bucket_idx ON file_groups (bucket);
 
 CREATE TABLE stored_files (
     id             bigserial PRIMARY KEY,
@@ -116,6 +98,5 @@ DROP TABLE chunks;
 DROP TABLE stored_files;
 DROP TABLE file_groups;
 DROP TABLE blobs;
-DROP TABLE namespace_chats;
-DROP TABLE namespace_bots;
-DROP TABLE namespaces;
+DROP TABLE placement_chats;
+DROP TABLE placement_bots;

@@ -11,9 +11,8 @@ import (
 
 // Group is a row of file_groups.
 type Group struct {
-	ID     int64
-	Bucket string
-	Size   int64
+	ID   int64
+	Size int64
 }
 
 // ScheduleRepairOfFile makes the group of a stored file due for repair at the given time, unless it is due earlier already.
@@ -51,7 +50,7 @@ WITH picked AS (
 UPDATE file_groups g SET repair_due_at = now() + make_interval(secs => $2)
 FROM picked
 WHERE g.id = picked.id
-RETURNING g.id, g.bucket, g.size, g.repair_due_at`, limit, lease.Seconds())
+RETURNING g.id, g.size, g.repair_due_at`, limit, lease.Seconds())
 	if err != nil {
 		return nil, fmt.Errorf("claim groups for repair: %w", err)
 	}
@@ -59,7 +58,7 @@ RETURNING g.id, g.bucket, g.size, g.repair_due_at`, limit, lease.Seconds())
 	var out []ClaimedGroup
 	for rows.Next() {
 		var c ClaimedGroup
-		if err := rows.Scan(&c.ID, &c.Bucket, &c.Size, &c.Lease); err != nil {
+		if err := rows.Scan(&c.ID, &c.Size, &c.Lease); err != nil {
 			return nil, fmt.Errorf("scan claimed group: %w", err)
 		}
 		out = append(out, c)
@@ -90,11 +89,11 @@ UPDATE file_groups SET repair_due_at = $3 WHERE id = $1 AND repair_due_at = $2`,
 	return nil
 }
 
-// Requirements is what the pool health says about the registry; together with the namespaces it decides which
-// copies a file group needs. A group needs a readable file in every storage chat of the namespace of its bucket.
+// Requirements is what the pool health says about the registry; together with the placement it decides which
+// copies a file group needs. A group needs a readable file in every storage chat of the placement.
 // Every slice is non-nil.
 type Requirements struct {
-	// StorageChats are the registered chats of the type storage.
+	// StorageChats are the storage chats of the placement.
 	StorageChats []int64
 	// LiveBots and LiveChats are the registered bots and chats that are not dead.
 	LiveBots  []int64
@@ -105,21 +104,16 @@ func (q Requirements) args() []any {
 	return []any{q.StorageChats, q.LiveBots, q.LiveChats}
 }
 
-// namespaceOfGroup is the id of the namespace of a group g: that of its bucket, else the default one.
-const namespaceOfGroup = `COALESCE((SELECT n.id FROM namespaces n WHERE n.bucket = g.bucket),
-             (SELECT n.id FROM namespaces n WHERE n.bucket IS NULL))`
-
 // liveGroup is true for a group g that a chunk of a blob that is not deleted refers to.
 const liveGroup = `EXISTS (SELECT 1 FROM chunks c JOIN blobs b ON b.id = c.blob_id
                      WHERE c.group_id = g.id AND b.state <> 'deleted')`
 
 // missingRequirement is true for a group g that misses a requirement; its parameters are Requirements.args.
 const missingRequirement = `EXISTS (
-    SELECT 1 FROM namespace_chats nc
-    WHERE nc.namespace_id = ` + namespaceOfGroup + `
-      AND nc.chat_id = ANY($1::bigint[])
+    SELECT 1 FROM placement_chats pc
+    WHERE pc.chat_id = ANY($1::bigint[])
       AND NOT EXISTS (
-          SELECT 1 FROM stored_files s WHERE s.group_id = g.id AND s.state = 'ok' AND s.chat_id = nc.chat_id
+          SELECT 1 FROM stored_files s WHERE s.group_id = g.id AND s.state = 'ok' AND s.chat_id = pc.chat_id
             AND s.bot_id = ANY($2::bigint[]) AND s.chat_id = ANY($3::bigint[])))`
 
 // UnparkGroups makes due every group that is not scheduled, that a live blob refers to and that misses a

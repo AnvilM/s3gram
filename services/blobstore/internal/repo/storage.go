@@ -246,35 +246,3 @@ WHERE s.state = 'ok'
 GROUP BY s.bot_id, s.chat_id
 ORDER BY s.bot_id, s.chat_id`, need.args()...)
 }
-
-// NamespaceReplication counts the file groups of live blobs that one namespace applies to.
-type NamespaceReplication struct {
-	// Bucket is empty for the default namespace.
-	Bucket string
-	Groups int64
-	// MissingCopy counts the groups that miss a requirement.
-	MissingCopy int64
-	// Hidden counts the groups without an ok file in a chat of the namespace.
-	Hidden int64
-}
-
-// NamespaceReplication counts the groups of every namespace, the default one first, judged by need.
-func (r *Repo) NamespaceReplication(ctx context.Context, need Requirements) ([]NamespaceReplication, error) {
-	return collect(ctx, r, "namespace replication", func(rows pgx.Rows, u *NamespaceReplication) error {
-		return rows.Scan(&u.Bucket, &u.Groups, &u.MissingCopy, &u.Hidden)
-	}, `
-WITH live AS (
-    SELECT g.id, `+namespaceOfGroup+` AS namespace_id, `+missingRequirement+` AS missing
-    FROM file_groups g
-    WHERE `+liveGroup+`
-), judged AS (
-    SELECT l.id, l.namespace_id, l.missing, NOT EXISTS (
-        SELECT 1 FROM stored_files s JOIN namespace_chats nc ON nc.chat_id = s.chat_id
-        WHERE s.group_id = l.id AND s.state = 'ok' AND nc.namespace_id = l.namespace_id) AS hidden
-    FROM live l
-)
-SELECT COALESCE(n.bucket, ''), count(j.id), count(*) FILTER (WHERE j.missing), count(*) FILTER (WHERE j.hidden)
-FROM namespaces n LEFT JOIN judged j ON j.namespace_id = n.id
-GROUP BY n.id
-ORDER BY n.bucket NULLS FIRST`, need.args()...)
-}

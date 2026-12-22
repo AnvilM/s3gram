@@ -1,6 +1,6 @@
 ---
 title: "Clearway Design System"
-version: 1.4.0
+version: 1.5.0
 status: authoritative
 language: en (identifiers and code — en)
 audience: [LLM coding agents, frontend engineers, designers]
@@ -10,7 +10,7 @@ themes: [light, dark]
 compliance: "WCAG 2.2 AA"
 ---
 
-# Clearway Design System — v1.4
+# Clearway Design System — v1.5
 
 > **In one line.** A precise, mostly neutral interface in the spirit of Vercel with a few deliberate spots of color, spacious, large and softly rounded: there are few elements on screen, and each one is easy to see and press.
 
@@ -115,7 +115,7 @@ The project domain is not specified, so the system is **universal**: web apps, d
 ### 1.4 Density budget (MUST)
 - One `primary` button per screen or dialog.
 - No more than **3** visible actions per group; the rest go into a "More" menu.
-- No more than **3** content blocks on the first screen.
+- No more than **3** content blocks on the first screen. A status dashboard is the exception: it MAY show the status hero, the notification list, the metric row and two rows of two cards.
 - Navigation: no more than **5** items on desktop and **4** on mobile.
 - List row: a title, one line of description, at most **1** badge and **1** action.
 - Table: no more than **5** columns; the rest goes on the detail page.
@@ -391,15 +391,17 @@ A native 24 px input inside `<label class="choice">`; the whole row is clickable
 A filter: `<button aria-pressed>`, height 44; selected — checkmark + inverted fill. No more than 5 in a row.
 
 ### 6.10 Badge — `.badge`
-A status, not a button. Height **32**, text 15/500. Variants `.is-success|warning|error|info`. Always contains a word: "Error", not just a red dot. Badges do not take decorative hues, so a colored badge always means a state.
+A status, not a button. Height **32**, text 15/500, an optional 20 status icon before the word. Variants `.is-success|warning|error|info`. Always contains a word: "Error", not just a red dot. Badges do not take decorative hues, so a colored badge always means a state.
 
 ### 6.11 Card — `.card`
 Radius 24, padding 24/32, `--border-subtle` border, no shadow. A clickable card is `<a class="card card-link">` with no nested buttons. A card inside a card is forbidden; only a `.panel` is allowed inside.
 
 `.card.is-tinted.hue-*` is a highlighted card: tinted background, no border. At most one per screen, for the block that should be noticed first (a landing benefit, onboarding, a featured item). Not for forms, errors or warnings.
 
+**Status hero** — the card of a status dashboard that states the most important condition. It is tinted by severity (`--error-bg`, `--warning-bg`, `--info-bg` or `--success-bg`), at most one per screen. Anatomy: a 64 px `IconTile` on `--bg-surface` with the severity icon in the severity `-fg` · h2 title and one short text (≤ 60ch) · one `primary` button when there is something to do.
+
 ### 6.12 ListRow — `.row`
-Height ≥ 72: [24 icon, 44 `IconTile` or 44 avatar] · title 17/500 + description 15 · on the right a badge **or** a value **or** an action. Rows are combined into a `.list` with dividers.
+Height ≥ 76: [24 icon, 44 `IconTile` or 44 avatar] · title 17/500 + description 15 · on the right a badge **or** a value **or** an action. Rows are combined into a `.list` inside a card, with a divider above every row but the first. Below 640 a row wraps.
 
 ### 6.13 Tabs
 2–5 sections, height 52, 3 px indicator. `role="tablist"`, arrow keys switch tabs. No counters on every tab.
@@ -414,7 +416,7 @@ Native `<details>/<summary>`, summary ≥ 52 px with a 24 chevron.
 Items 48 px, 20 icon optional, ≤ 7 items. The destructive action goes last, `--error-fg`. WAI-ARIA Menu Button pattern.
 
 ### 6.17 Toast and Banner
-- **Toast** `.toast`: a brief result, 5 s, pauses on hover and focus, no more than 1 at a time. `role="status"`. With an "Undo" action — 8 s; the action is also available another way.
+- **Toast** `.toast`: a brief result, 5 s, pauses on hover and focus, no more than 1 at a time. Centered above the bottom edge (`--space-9`); the error toast is tinted `--error-bg`. `role="status"`. With an "Undo" action — 8 s; the action is also available another way.
 - **Banner** `.banner`: a persistent message in the page flow; icon + text + ≤ 1 action.
 - Do not show errors that require action in a toast.
 
@@ -425,19 +427,19 @@ Supplementary explanation only, 15 px text. Important information in a tooltip i
 `.skeleton` matches the height of the real content. `.spinner` 24 px — only inside buttons and small areas. `<progress>` 12 px high with a label.
 
 ### 6.20 EmptyState and ErrorState — `.state`
-32 icon → h3 title → one sentence → one button. Empty says what to do; Error says what happened and offers "Retry".
+32 icon → h3 title → one sentence → one button, centered in a card. Empty says what to do; Error says what happened and offers "Retry"; loading shows skeletons in place of the button.
 
 ### 6.21 App chrome
 - **Header** 72 px: logo, ≤ 5 links, one action, profile menu.
-- **Sidebar** (apps only, ≥ 1024): 264 px, 48 px items with a 24 icon, ≤ 7, no nested levels.
-- **BottomNav** (< 640): ≤ 4 items, 24 icon + 15 label.
+- **Sidebar** (apps only, ≥ 640): 264 px expanded, 84 px collapsed (icons only, each item keeps its name as `title`); 48 px items with a 24 icon, ≤ 7, no nested levels. It is collapsed by default from 640 to 1023. The foot holds the theme control and "Sign out".
+- **BottomNav** (< 640): the first 4 items of the Sidebar, 24 icon + 15 label.
 - Use only one: Sidebar **or** links in the Header.
 
 ### 6.22 Table — `.table`
 ≤ 5 columns, rows ≥ 60, text 16, headers 15/500 without ALL CAPS. Numbers are right-aligned. Below 640 it turns into a `.list`.
 
 ### 6.23 Metric
-15 label → h1 value with `tabular-nums` → change in words ("+12% this week"). Charts: ≤ 3 series, labels ≥ 15 px. A single series uses `--chart-1`; further series use `--chart-2` and `--chart-3`, each with a text label or a distinct line style. Metric values stay neutral.
+15 label → h1 value with `tabular-nums` → a note in words ("+12% this week"). Bar charts: bars ≤ 44 px wide, `--radius-sm` corners at the top and 4 px at the base. Charts: ≤ 3 series, labels ≥ 15 px. A single series uses `--chart-1`; further series use `--chart-2` and `--chart-3`, each with a text label or a distinct line style. Metric values stay neutral.
 
 ### 6.24 Avatar and Divider
 Avatar 44 or 64 px, round; without a photo, initials on a decorative tint (`.avatar.hue-*`), neutral if no hue is assigned. Divider 1 px `--border-subtle`, only inside lists and menus.
@@ -448,13 +450,25 @@ Avatar 44 or 64 px, round; without a photo, initials on a decorative tint (`.ava
 ```html
 <span class="tile hue-violet" aria-hidden="true"><svg class="icon icon-md">…</svg></span>
 ```
-The category MUST also be readable as text nearby. Without `.hue-*` the tile is neutral.
+The category MUST also be readable as text nearby. Without `.hue-*` the tile is neutral. Bots use `.hue-violet`, chats use `.hue-teal`.
 
 ```ts
 type Hue = 'violet' | 'pink' | 'teal';
 // One map per project; categories not listed stay neutral.
 const categoryHue: Partial<Record<Category, Hue>> = { shop: 'violet', blog: 'pink', api: 'teal' };
 ```
+
+### 6.26 ThemeControl
+**Purpose:** switch the theme fast, or choose "Light", "Dark" or "Device". It stands in the Sidebar foot.
+**Anatomy:** one row of two buttons — the main one (`sun-moon` + "Change theme") and a 44 px arrow (`chevron-down`, `chevron-up` when open) — and a list of three options under the row.
+
+- The main button switches light ↔ dark relative to the theme on screen. It never opens the list.
+- The arrow toggles the list and never changes the theme: `aria-expanded`, `aria-controls`, its own `aria-label`.
+- The list opens under the row in the normal flow, so the bottom-anchored foot grows upwards. No floating popup.
+- Options: "Light" (`sun`), "Dark" (`moon`), "Device" (`monitor`). The selected one has `aria-pressed="true"`, a filled background and a `check` icon.
+- The list closes on a choice, `Esc` (focus returns to the arrow), a click outside or a second press of the arrow.
+- In the collapsed Sidebar the main button shows only its icon, the arrow stands below it at full width, and the options are icons with `aria-label` and `title`; the selected one has a fill and a border.
+- The height animation takes `--dur-base` and is off with reduced motion.
 
 ---
 
@@ -478,8 +492,9 @@ main (.container)
 | `PATTERN-auth` | narrow | one card: h1, ≤ 2 fields, primary block, one link |
 | `PATTERN-list` | content | h1 + "Create" → search + ≤ 5 chips → `.list` (tiles by category) → "Show more" |
 | `PATTERN-detail` | content | back → h1 + badge → primary → 1–3 cards → `Disclosure` for technical data |
-| `PATTERN-dashboard` | wide | h1 → ≤ 4 `Metric` → one main chart or list → "All events" |
+| `PATTERN-dashboard` | wide | h1 → ≤ 4 `Metric` → one main chart or list → "All events". A status dashboard: h1 → status hero → notification list → ≤ 4 `Metric` → two rows of two cards |
 | `PATTERN-settings` | narrow | a card per topic; `Switch` saves immediately, forms save with a button in the card |
+| `PATTERN-route` | wide | h1 + one sentence → one section per route (h2, one sentence, a badge only on problems) → two cards joined by an arrow → a card of unused entities |
 | `PATTERN-wizard` | narrow | "Step 2 of 3" + progress → ≤ 5 fields → "Back" / "Next" |
 | `PATTERN-error-page` | narrow | `.state` + "Go to home page" |
 
@@ -490,6 +505,7 @@ main (.container)
 - To avoid a flash, the script from §12.3 goes in `<head>` before the styles.
 - Components do not check the theme; they only use tokens.
 - In the dark theme, the main button is white with black text; surfaces are lighter than the background.
+- The choice is made with `ThemeControl` (§6.26).
 
 ---
 
@@ -729,7 +745,7 @@ textarea.input { min-block-size:8rem; resize:vertical; }
 .chip[aria-pressed="true"] { background:var(--action-bg); color:var(--action-fg);
   border-color:var(--action-bg); }
 
-.badge { display:inline-flex; align-items:center; gap:var(--space-2); min-block-size:2rem;
+.badge { display:inline-flex; align-items:center; gap:.375rem; min-block-size:2rem;
   padding-inline:var(--space-3); border-radius:var(--radius-full); background:var(--bg-subtle);
   font-size:var(--text-meta); font-weight:500; white-space:nowrap; }
 .is-success { background:var(--success-bg); color:var(--success-fg); }
@@ -758,12 +774,12 @@ textarea.input { min-block-size:8rem; resize:vertical; }
 @media (hover:hover) { .card-link:hover { border-color:var(--border-control); } }
 @media (min-width:640px) { .card { padding:var(--space-6); } }
 
-.list { list-style:none; margin:0; padding:0; background:var(--bg-surface);
-  border:1px solid var(--border-subtle); border-radius:var(--radius-xl); }
-.row { display:flex; align-items:center; gap:var(--space-4); min-block-size:4.5rem;
-  padding:var(--space-4) var(--space-5); }
+.list { list-style:none; margin:0; padding:0; }
+.row { display:flex; align-items:center; gap:var(--space-4); min-block-size:4.75rem;
+  padding-block:var(--space-2); }
 .row + .row { border-block-start:1px solid var(--border-subtle); }
-.row-main { flex:1; min-inline-size:0; overflow-wrap:anywhere; }
+.row-main { flex:1; min-inline-size:0; line-height:1.4; overflow-wrap:anywhere; }
+@media (max-width:639px) { .row { flex-wrap:wrap; } }
 
 .table { inline-size:100%; border-collapse:collapse; font-size:var(--text-label); }
 .table th,.table td { block-size:3.75rem; padding-inline:var(--space-4); text-align:start;
@@ -784,18 +800,18 @@ textarea.input { min-block-size:8rem; resize:vertical; }
 }
 
 .toast { position:fixed; z-index:var(--z-toast); inset-inline:var(--space-4);
-  inset-block-end:calc(var(--space-5) + env(safe-area-inset-bottom));
-  max-inline-size:440px; margin-inline:auto; display:flex; align-items:center; gap:var(--space-3);
-  padding:var(--space-3) var(--space-4); background:var(--bg-surface);
-  border:1px solid var(--border-subtle); border-radius:var(--radius-lg);
+  inset-block-end:var(--space-9); inline-size:fit-content; max-inline-size:90vw; margin-inline:auto;
+  display:flex; align-items:center; gap:var(--space-2); padding:var(--space-4) var(--space-5);
+  background:var(--bg-surface); border-radius:var(--radius-lg);
   box-shadow:var(--shadow-float); animation:toast var(--dur-base) var(--ease-out); }
+.toast.is-error { background:var(--error-bg); color:var(--error-fg); }
 .banner { display:grid; grid-template-columns:auto 1fr; align-items:start; gap:var(--space-3);
   padding:var(--space-4); border-radius:var(--radius-lg); }
 
 .state { display:flex; flex-direction:column; align-items:center; gap:var(--space-4);
-  padding:var(--space-8) var(--space-5); text-align:center; }
-.skeleton { position:relative; overflow:hidden; min-block-size:1.5rem;
-  background:var(--bg-subtle); border-radius:var(--radius-md); }
+  text-align:center; }
+.skeleton { position:relative; overflow:hidden; inline-size:100%; block-size:6rem;
+  background:var(--bg-subtle); border-radius:var(--radius-lg); }
 .skeleton::after { content:""; position:absolute; inset:0; transform:translateX(-100%);
   background:linear-gradient(90deg,transparent,var(--bg-hover),transparent);
   animation:shimmer 1.4s infinite; }
@@ -815,7 +831,7 @@ textarea.input { min-block-size:8rem; resize:vertical; }
 <main class="container stack">
   <h1>Projects</h1>
   <div><button type="button" class="btn btn-primary">Create project</button></div>
-  <ul class="list">
+  <ul class="list card">
     <li class="row">
       <span class="tile hue-violet" aria-hidden="true"><svg class="icon icon-md"><!-- Lucide shopping-bag --></svg></span>
       <div class="row-main">
@@ -910,6 +926,7 @@ textarea.input { min-block-size:8rem; resize:vertical; }
 4. Update the version (semver).
 
 ### 15.4 Changelog
+- **1.5.0** — status dashboard: status hero, rows inside cards, centered toast, `ThemeControl`; the Sidebar starts at 640 px and collapses.
 - **1.4.0** — component styles live in the component itself (§11.1); only tokens and base styles are global. `components.css` and `app.css` are gone.
 - **1.3.0** — any property may be animated; focus is defined per element (§3.7); fields color their own border on focus with a 70 ms transition (`MO-field-focus`, `--dur-focus`); the error border no longer shifts the content; a button inside a field has an inward focus ring.
 - **1.2.0** — §11 follows Feature-Sliced Design. Tokens and classes are unchanged.

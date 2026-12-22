@@ -1,5 +1,11 @@
 # Frontend: agent guide
 
+## Scope
+The frontend is the management UI for the whole application, not an S3 client.
+- It MUST NOT offer anything the S3 protocol does: listing or browsing objects, upload, download, delete, copy, presigned links, creating or deleting buckets.
+- It does not call the S3 endpoint. It MAY read management data about S3 from the control routes (`/ctl/v1/s3`), such as per-bucket totals, availability and queues.
+- Object keys and contents are not shown.
+
 ## Design
 [design-system.en.md](design-system.en.md) is the single authority for all design and UI work. The whole design MUST follow it completely.
 - Read it before any UI change; when code and the document disagree, the document wins.

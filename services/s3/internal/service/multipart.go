@@ -96,11 +96,11 @@ func (s *Service) UploadPart(ctx context.Context, p UploadPartParams) (string, e
 	if _, err := s.repo.Upload(ctx, p.Bucket, p.Key, p.UploadID); err != nil {
 		return "", mapUploadError(err)
 	}
-	if err := s.admit(ctx, p.Bucket); err != nil {
+	if err := s.admit(ctx); err != nil {
 		return "", err
 	}
 
-	blobID, d, err := s.upload(ctx, p.Bucket, p.Body)
+	blobID, d, err := s.upload(ctx, p.Body)
 	if err != nil {
 		return "", err
 	}
@@ -121,10 +121,6 @@ func (s *Service) UploadPart(ctx context.Context, p UploadPartParams) (string, e
 			return err
 		}
 		if _, err := tx.LockUpload(ctx, b.ID, p.Key, p.UploadID, false); err != nil {
-			return err
-		}
-		// INV OBJ-21: a blob that blobstore erased before the commit is never referenced.
-		if err := checkNotErased(ctx, tx, blobID); err != nil {
 			return err
 		}
 		// INV OBJ-3: the part row, the reference counts, the outbox rows and the intent removal are one transaction.

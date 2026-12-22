@@ -68,7 +68,6 @@ type Location struct {
 // Blob is a row of blobs. Size is zero and WrappedKey is empty when the column is null.
 type Blob struct {
 	State      string
-	Bucket     string
 	Size       int64
 	WrappedKey []byte
 }
@@ -86,9 +85,7 @@ type NewChunk struct {
 // NewGroup is one stored file, as uploaded to every location in Files, with
 // the chunks it holds. A group with chunks is due for the replicator at once.
 type NewGroup struct {
-	// Bucket is the bucket of the blobs of every chunk; empty for a group without chunks.
-	Bucket string
-	Size   int64
+	Size int64
 	// Packed says that the packer built the file of the chunks of small blobs.
 	Packed bool
 	Files  []Location
@@ -115,10 +112,10 @@ type ChunkRef struct {
 }
 
 // CreateBlob inserts a blob in state writing. It returns ErrExists when the id is taken.
-func (r *Repo) CreateBlob(ctx context.Context, id uuid.UUID, bucket string, wrappedKey []byte) error {
+func (r *Repo) CreateBlob(ctx context.Context, id uuid.UUID, wrappedKey []byte) error {
 	tag, err := r.pool.Exec(ctx,
-		`INSERT INTO blobs (id, state, bucket, wrapped_key) VALUES ($1, $2, $3, $4) ON CONFLICT (id) DO NOTHING`,
-		id, StateWriting, bucket, wrappedKey)
+		`INSERT INTO blobs (id, state, wrapped_key) VALUES ($1, $2, $3) ON CONFLICT (id) DO NOTHING`,
+		id, StateWriting, wrappedKey)
 	if err != nil {
 		return fmt.Errorf("insert blob: %w", err)
 	}
@@ -148,9 +145,9 @@ func (r *Repo) InsertGroup(ctx context.Context, g NewGroup) (refused map[uuid.UU
 
 	var groupID int64
 	if err := tx.QueryRow(ctx,
-		`INSERT INTO file_groups (bucket, size, repair_due_at, availability_dirty, packed)
-		 VALUES ($1, $2, CASE WHEN $3 THEN now() END, true, $4) RETURNING id`,
-		g.Bucket, g.Size, len(chunks) > 0, g.Packed).Scan(&groupID); err != nil {
+		`INSERT INTO file_groups (size, repair_due_at, availability_dirty, packed)
+		 VALUES ($1, CASE WHEN $2 THEN now() END, true, $3) RETURNING id`,
+		g.Size, len(chunks) > 0, g.Packed).Scan(&groupID); err != nil {
 		return nil, fmt.Errorf("insert file group: %w", err)
 	}
 	for _, l := range g.Files {
@@ -248,27 +245,14 @@ SELECT count(*) FROM completed`, id, StateStored, size, md5, sha256, StateWritin
 	return stored == 1, nil
 }
 
-// MarkDeleted sets a blob deleted, drops its wrapped key in the same statement and acknowledges its erasure.
-// It is idempotent and succeeds for an unknown id.
+// MarkDeleted sets a blob deleted and drops its wrapped key in the same statement. It is idempotent and succeeds
+// for an unknown id.
 func (r *Repo) MarkDeleted(ctx context.Context, id uuid.UUID) error {
-	// INV BLB-4: the state change and the loss of the wrapped key are one transaction.
-	if _, err := r.pool.Exec(ctx, `
-UPDATE blobs SET state = $2, deleted_at = COALESCE(deleted_at, now()), wrapped_key = NULL,
-    availability = CASE WHEN availability = 'erased' THEN 'ok' ELSE availability END
-WHERE id = $1 AND (state <> $2 OR availability = 'erased')`, id, StateDeleted); err != nil {
-		return fmt.Errorf("mark blob deleted: %w", err)
-	}
-	r.purgeable()
-	return nil
-}
-
-// AbandonBlob is MarkDeleted for a write that failed: it acknowledges no erasure, which is the caller's to do.
-func (r *Repo) AbandonBlob(ctx context.Context, id uuid.UUID) error {
 	// INV BLB-4: the state change and the loss of the wrapped key are one transaction.
 	if _, err := r.pool.Exec(ctx,
 		`UPDATE blobs SET state = $2, deleted_at = now(), wrapped_key = NULL WHERE id = $1 AND state <> $2`,
 		id, StateDeleted); err != nil {
-		return fmt.Errorf("abandon blob: %w", err)
+		return fmt.Errorf("mark blob deleted: %w", err)
 	}
 	r.purgeable()
 	return nil
@@ -278,8 +262,8 @@ func (r *Repo) AbandonBlob(ctx context.Context, id uuid.UUID) error {
 func (r *Repo) Blob(ctx context.Context, id uuid.UUID) (Blob, error) {
 	var b Blob
 	err := r.pool.QueryRow(ctx,
-		`SELECT state, bucket, COALESCE(plaintext_size, 0), COALESCE(wrapped_key, ''::bytea) FROM blobs WHERE id = $1`,
-		id).Scan(&b.State, &b.Bucket, &b.Size, &b.WrappedKey)
+		`SELECT state, COALESCE(plaintext_size, 0), COALESCE(wrapped_key, ''::bytea) FROM blobs WHERE id = $1`,
+		id).Scan(&b.State, &b.Size, &b.WrappedKey)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Blob{}, ErrNotFound
 	}

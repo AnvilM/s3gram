@@ -1,18 +1,31 @@
 <script setup lang="ts">
-import { useColorMode, useTitle } from '@vueuse/core'
-import { computed, watchEffect } from 'vue'
+import { useTitle } from '@vueuse/core'
+import { computed, nextTick, watch, watchEffect } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { useRoute } from 'vue-router'
+import { START_LOCATION, useRoute, useRouter } from 'vue-router'
+import { token } from '@/shared/auth'
+import { useTheme } from '@/shared/theme'
 import { SkipLink } from '@/shared/ui/skip-link'
 
 const { t, locale } = useI18n()
 const route = useRoute()
+const router = useRouter()
 
-// Keeps data-theme in step with localStorage.theme and, in "System" mode, with the OS.
-useColorMode({ attribute: 'data-theme', storageKey: 'theme' })
-useTitle(computed(() => (route.path === '/login' ? `${t('login.title')} — s3gram` : 's3gram')))
+useTheme()
+useTitle(computed(() => (route.meta.titleKey ? `${t(route.meta.titleKey)} — s3gram` : 's3gram')))
 watchEffect(() => {
   document.documentElement.lang = locale.value
+})
+
+// The token is emptied when the gateway rejects it.
+watch(token, (value) => {
+  if (!value) router.replace('/login')
+})
+
+router.afterEach(async (to, from) => {
+  if (from === START_LOCATION || to.path === from.path) return
+  await nextTick()
+  document.querySelector<HTMLElement>('h1')?.focus()
 })
 </script>
 

@@ -22,8 +22,6 @@ var (
 	ErrBucketExists = errors.New("bucket already exists")
 	// ErrBucketNotEmpty reports that a bucket still holds objects.
 	ErrBucketNotEmpty = errors.New("bucket is not empty")
-	// ErrBlobErased reports that blobstore erased a blob before the catalog committed it.
-	ErrBlobErased = errors.New("blob was erased")
 )
 
 // Repo is the PostgreSQL access layer.
