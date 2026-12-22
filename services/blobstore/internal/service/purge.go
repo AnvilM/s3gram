@@ -15,15 +15,14 @@ import (
 type Purger struct {
 	repo    *repo.Repo
 	tg      *tgpool.Client
-	traffic Traffic
 	batch   int
 	log     *slog.Logger
 	wake    *wake.Signal
 }
 
 // NewPurger creates a Purger that handles up to batch blobs per round.
-func NewPurger(r *repo.Repo, tg *tgpool.Client, batch int, signal *wake.Signal, traffic Traffic, log *slog.Logger) *Purger {
-	return &Purger{repo: r, tg: tg, traffic: traffic, batch: batch, wake: signal, log: log}
+func NewPurger(r *repo.Repo, tg *tgpool.Client, batch int, signal *wake.Signal, log *slog.Logger) *Purger {
+	return &Purger{repo: r, tg: tg, batch: batch, wake: signal, log: log}
 }
 
 // Run purges until ctx ends: when there is work and when a postponed group is due.
@@ -71,15 +70,7 @@ func (p *Purger) purgeGroups(ctx context.Context) (int, error) {
 			return done, nil
 		}
 		for _, g := range groups {
-			started := time.Now()
-			files, err := p.purgeGroup(ctx, g.ID)
-			// The bytes are those of the stored files that were removed.
-			var removed int64
-			if err == nil {
-				removed = g.Size * int64(files)
-			}
-			p.traffic.operation(ctx, opPurge, started, removed, err)
-			if err != nil {
+			if err := p.purgeGroup(ctx, g.ID); err != nil {
 				if ctx.Err() != nil {
 					return done, ctx.Err()
 				}
@@ -96,19 +87,19 @@ func (p *Purger) purgeGroups(ctx context.Context) (int, error) {
 }
 
 // purgeGroup asks tgpool to delete every file of the group and removes the rows only after tgpool accepted
-// every deletion. It returns the number of files of the group.
-func (p *Purger) purgeGroup(ctx context.Context, groupID int64) (int, error) {
+// every deletion.
+func (p *Purger) purgeGroup(ctx context.Context, groupID int64) error {
 	files, err := p.repo.GroupFiles(ctx, groupID)
 	if err != nil {
-		return 0, err
+		return err
 	}
 	for _, f := range files {
 		// INV BLB-17: stored file rows are removed only after tgpool accepted the deletion.
 		if err := p.tg.Delete(ctx, toTG(f.Location)); err != nil {
-			return 0, fmt.Errorf("delete stored file %d: %w", f.ID, err)
+			return fmt.Errorf("delete stored file %d: %w", f.ID, err)
 		}
 	}
-	return len(files), p.repo.DeleteGroup(ctx, groupID)
+	return p.repo.DeleteGroup(ctx, groupID)
 }
 
 // purgeBackoff is the wait after the given number of failed purges: 5s, doubling up to 1h.

@@ -20,17 +20,6 @@ import (
 	"project/tgpool/internal/driver"
 )
 
-// Events that a cache reports.
-const (
-	// EventHit is a read served from a complete file, EventMiss one that starts a download and EventJoined one
-	// that shares a download that is already running.
-	EventHit    = "cache_hit"
-	EventMiss   = "cache_miss"
-	EventJoined = "cache_joined"
-	// EventEvicted is a file removed to keep the size limit; its bytes are reported.
-	EventEvicted = "cache_evicted"
-)
-
 // Fetch starts the download of the whole file.
 type Fetch func(ctx context.Context) (io.ReadCloser, error)
 
@@ -39,7 +28,6 @@ type Cache struct {
 	dir      string
 	tmpDir   string
 	maxBytes int64
-	observe  func(event string, bytes int64)
 	log      *slog.Logger
 
 	mu       sync.Mutex // guards inflight and the reference counts of downloads
@@ -49,8 +37,8 @@ type Cache struct {
 }
 
 // New creates the cache directory. Downloads are spooled in tmpDir, which must
-// be on the same filesystem as dir. observe is told about the use of the cache.
-func New(dir, tmpDir string, maxBytes int64, observe func(event string, bytes int64), log *slog.Logger) (*Cache, error) {
+// be on the same filesystem as dir.
+func New(dir, tmpDir string, maxBytes int64, log *slog.Logger) (*Cache, error) {
 	for _, p := range []string{dir, tmpDir} {
 		if err := os.MkdirAll(p, 0o750); err != nil {
 			return nil, fmt.Errorf("create directory %s: %w", p, err)
@@ -60,7 +48,6 @@ func New(dir, tmpDir string, maxBytes int64, observe func(event string, bytes in
 		dir:      dir,
 		tmpDir:   tmpDir,
 		maxBytes: maxBytes,
-		observe:  observe,
 		log:      log,
 		inflight: make(map[string]*download),
 	}, nil
@@ -69,23 +56,23 @@ func New(dir, tmpDir string, maxBytes int64, observe func(event string, bytes in
 // MaxBytes is the size limit of the cache; a larger file is never cached.
 func (c *Cache) MaxBytes() int64 { return c.maxBytes }
 
-// Stats is the current use of a cache.
-type Stats struct {
+// Usage is the current use of a cache.
+type Usage struct {
 	// UsedBytes and Files count the complete files of the cache.
-	UsedBytes         int64
-	MaxBytes          int64
-	Files             int
-	DownloadsInFlight int
+	UsedBytes         int64 `json:"used_bytes"`
+	MaxBytes          int64 `json:"max_bytes"`
+	Files             int   `json:"files"`
+	DownloadsInFlight int   `json:"downloads_in_flight"`
 }
 
-// Stats reads the current use of the cache.
-func (c *Cache) Stats() (Stats, error) {
+// Usage reads the current use of the cache.
+func (c *Cache) Usage() (Usage, error) {
 	c.mu.Lock()
-	out := Stats{MaxBytes: c.maxBytes, DownloadsInFlight: len(c.inflight)}
+	out := Usage{MaxBytes: c.maxBytes, DownloadsInFlight: len(c.inflight)}
 	c.mu.Unlock()
 	entries, err := os.ReadDir(c.dir)
 	if err != nil {
-		return Stats{}, fmt.Errorf("list cache directory: %w", err)
+		return Usage{}, fmt.Errorf("list cache directory: %w", err)
 	}
 	for _, e := range entries {
 		if e.IsDir() {
@@ -149,7 +136,6 @@ func (c *Cache) Cached(key string, offset, length int64) (s driver.Stream, found
 	}
 	now := time.Now()
 	_ = os.Chtimes(p, now, now)
-	c.observe(EventHit, 0)
 	return driver.Stream{Body: &fileBody{Reader: io.NewSectionReader(f, offset, n), f: f}, Length: n}, true, nil
 }
 
@@ -178,7 +164,6 @@ func (c *Cache) join(key string, size int64, fetch Fetch) (*download, error) {
 	defer c.mu.Unlock()
 	if d, ok := c.inflight[key]; ok {
 		d.refs++
-		c.observe(EventJoined, 0)
 		return d, nil
 	}
 	f, err := os.CreateTemp(c.tmpDir, "dl-*")
@@ -196,7 +181,6 @@ func (c *Cache) join(key string, size int64, fetch Fetch) (*download, error) {
 		notify:    make(chan struct{}),
 	}
 	c.inflight[key] = d
-	c.observe(EventMiss, 0)
 	go c.run(ctx, d, f, fetch)
 	return d, nil
 }
@@ -329,9 +313,6 @@ func (c *Cache) evict(keep string) {
 		}
 		if err := os.Remove(it.path); err == nil || errors.Is(err, os.ErrNotExist) {
 			total -= it.size
-			if err == nil {
-				c.observe(EventEvicted, it.size)
-			}
 		}
 	}
 }

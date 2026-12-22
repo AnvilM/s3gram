@@ -182,9 +182,8 @@ type Snapshot struct {
 	// Pairs are the pairs that have state, in (bot id, chat id) order.
 	Pairs []PairSnapshot
 	// Bots are the bots that have state, in id order.
-	Bots                []BotSnapshot
-	LimitPerMinute      int
-	ForwardSharePercent int
+	Bots           []BotSnapshot
+	LimitPerMinute int
 }
 
 // Snapshot reads the state of the limits at now. It creates no state for a bot, chat or pair.
@@ -192,10 +191,9 @@ func (p *Pool) Snapshot(now time.Time) Snapshot {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	out := Snapshot{
-		Pairs:               make([]PairSnapshot, 0, len(p.pairs)),
-		Bots:                make([]BotSnapshot, 0, len(p.bots)),
-		LimitPerMinute:      p.limits.PairPerMinute,
-		ForwardSharePercent: p.limits.ForwardBotSharePercent,
+		Pairs:          make([]PairSnapshot, 0, len(p.pairs)),
+		Bots:           make([]BotSnapshot, 0, len(p.bots)),
+		LimitPerMinute: p.limits.PairPerMinute,
 	}
 	for pair, pr := range p.pairs {
 		b, ok := p.bots[pair.BotID]

@@ -11,7 +11,7 @@ covers: [services/blobstore/**]
 Stores blobs: opaque byte streams under an id chosen by the caller.
 It cuts a stream into chunks, seals each chunk and keeps it as a file in `tgpool`; small blobs share a file.
 It stores the first file inside a write and forwards the other copies in the background, and it serves verified plaintext ranges back.
-It answers statistics about the blobs, files and queues it keeps and about its own operations.
+It answers what is computed from the blobs, files and queues it keeps.
 Namespaces say which bots upload and forward and which chats hold the data of a bucket.
 `s3` is the only caller; of S3 `blobstore` knows only the bucket name of a blob.
 
@@ -27,13 +27,11 @@ Namespaces say which bots upload and forward and which chats hold the data of a 
 - A stored file shared by packed blobs is removed only after the last of its chunks is purged (BLB-11).
 - After the purge a deleted blob stays as a tombstone row without chunks.
 - Never sees an object, only blobs; one object is a list of blobs held by `s3`.
-- Owns the statistics of its own data, computed and served here; no other service reads them (BD-0017).
 
 ## Interfaces
-- Published through the gateway for the `master` caller kind: the namespace routes under `/ctl/v1/storage/namespaces`, and `GET /ctl/v1/storage/usage`, which counts stored files per (bot, chat) and file groups per namespace.
-- Published through the gateway for the same caller kind: `GET /ctl/v1/storage/stats`, the current state, and `GET /ctl/v1/storage/stats/series`, the history of the blobs and of the [counters](docs/blob-lifecycle.md#counters).
-- The history of written, deleted and live blobs and bytes is computed from the blob rows, tombstones included; a blob without a plaintext size is left out.
-- The history route also answers the hourly [samples](../../docs/shared.md#statistics) `plaintext_bytes`, `physical_bytes`, `chat_files` and `chat_bytes` (dimension: chat id), `groups_missing_copy`, `repair_queue` and `blobs_not_ok` (dimension: availability).
+- Published through the gateway for the `master` caller kind: the namespace routes under `/ctl/v1/storage/namespaces`, where the four member lists are replaced together and warnings have their own route.
+- Published through the gateway for the same caller kind: the read-only routes of `internal/api/storage.go`, one list or one set of figures each ([route rules](../../docs/shared.md#management-routes)).
+- `GET /ctl/v1/storage/history` computes written, deleted and live blobs and bytes from the blob rows, tombstones included, per `hour` or `day`; a blob without a plaintext size is left out.
 - Internal (`/internal/v1/*`), routes in `internal/api/api.go`: write, read a range and delete a blob, and the capacity for a new write, called by `s3`.
 - Consumes the stream `pool.events` of `tgpool`.
 - Publishes the stream `blob.events` through an outbox; the internal blob states route lists the blobs that are not `ok` and the erasures that are not acknowledged.
@@ -65,7 +63,6 @@ Namespaces say which bots upload and forward and which chats hold the data of a 
 - BLB-12: a pack holds whole sealed chunk files one after another, so a chunk never spans two stored files and no two chunks overlap.
 - BLB-13: only the first file of a group is stored inside a write; every copy is made by the replicator (BD-0012).
 - BLB-17: stored file rows are removed only after `tgpool` accepted the deletion of every file concerned.
-- BLB-19: statistics never fail or delay a request ([../../docs/shared.md](../../docs/shared.md#statistics)).
 - BLB-20: only a readable file in a chat of the namespace counts as a copy; repair never deletes an `ok` file.
 - BLB-21: a change of pool, registry or namespace never changes the `state` of a stored file; only a verification failure marks a file `bad`.
 - BLB-22: availability is derived from stored files, namespaces and pool health and published as differences in the same transaction (BD-0016).
@@ -112,16 +109,16 @@ Namespaces say which bots upload and forward and which chats hold the data of a 
 - Database unavailable at start -> the service does not start; while it runs, `/healthz` answers `503` when the database fails.
 - A master key that is not 32 bytes of base64, a chunk size outside 1 MiB..19 MiB, `chunk size + header + tags` above the stored file limit, a pack limit above the chunk size or `BLOBSTORE_IDLE_TIMEOUT` not above `BLOBSTORE_MAX_LIMIT_WAIT` -> the service does not start.
 - `CHANGE_ME` in the master key or the database URL -> the service does not start.
-- Before the pool health was read, the statistics answer `null` for the groups that miss a copy and for the parked groups, and `groups_missing_copy` is not sampled.
-- A series of the blob history with a `group_by` or a `step` of `minute` -> `422 validation_failed`.
-- Database unavailable while statistics are read -> `500 internal`.
+- Before the pool health was read, the groups that miss a copy and the parked groups are answered as `null`.
+- A history with an unknown metric or step, an empty range or more than 1500 points -> `422 validation_failed`.
+- Database unavailable while a management route is read -> `500 internal`.
 
 ## Code map
 - `cmd/blobstore/main.go`: wiring, migrations at startup, the purge, packer, replicator and health watcher workers, the pool event consumer, the availability worker, the event relay, the `healthcheck` argument.
 - `internal/config/config.go`: configuration and start-up validation.
 - `internal/api/api.go`, `internal/api/namespaces.go`: routes, range parsing, streaming of reads, the namespace routes.
-- `internal/api/usage.go`, `internal/service/usage.go`: the management usage route, its report and the master check.
-- `internal/api/stats.go`, `internal/service/stats.go`, `internal/repo/stats.go`: the statistics of the storage and their history.
+- `internal/api/storage.go`, `internal/service/storage.go`, `internal/repo/storage.go`: the figures of the storage and the master check.
+- `internal/service/history.go`, `internal/repo/history.go`: the history of the blobs.
 - `internal/service/service.go`: options, the choice between the large and the small write path, chunk upload, deletion.
 - `internal/service/store.go`: upload of a new stored file, waiting for send limits, write capacity, locations of tgpool and of the catalog.
 - `internal/service/packer.go`: the packer, group commit of small blobs into packs.
@@ -133,11 +130,9 @@ Namespaces say which bots upload and forward and which chats hold the data of a 
 - `internal/service/poolhealth.go`: the pool health watcher, the pool event handler, publication of the placement.
 - `internal/service/placement.go`: the registry and namespaces as one snapshot, readability and source order.
 - `internal/service/namespaces.go`: reading, writing and erasing namespaces, their warnings.
-- `internal/service/traffic.go`: the counters of operations and events, their metrics and outcomes.
-- `internal/service/snapshots.go`: the gauges that are sampled every hour.
 - `internal/sealed/sealed.go`: the chunk file format, range planning, frame decryption; depends on the standard library only.
 - `internal/keys/keys.go`: derivation of the wrapping key, data key generation, wrapping.
-- `internal/repo/repo.go`, `internal/repo/namespaces.go`, `internal/repo/repair.go`, `internal/repo/availability.go`, `internal/repo/events.go`, `internal/repo/usage.go`, `internal/repo/db.go`: queries, namespaces, the repair schedule, availability, the outbox, the usage counts, pool, migrations.
+- `internal/repo/repo.go`, `internal/repo/namespaces.go`, `internal/repo/repair.go`, `internal/repo/availability.go`, `internal/repo/events.go`, `internal/repo/db.go`: queries, namespaces, the repair schedule, availability, the outbox, pool, migrations.
 - `internal/migrations/0001_init.sql`: the schema.
 - `internal/clients/tgpool/client.go`: client of `tgpool`, retries, error mapping; `idle.go` holds the idle timeout of transfers.
 - `internal/platform/events`, `internal/platform/wake`: copied outbox relay, stream consumer and wake-up signals of the background workers.

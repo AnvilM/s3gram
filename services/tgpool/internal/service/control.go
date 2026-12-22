@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -22,11 +23,11 @@ type BotChecker interface {
 	GetMe(ctx context.Context, token string) (driver.BotInfo, error)
 }
 
-// LinkChecker checks links on demand.
+// LinkChecker checks links at once.
 type LinkChecker interface {
-	// CheckLinks asks Telegram about the links of the pairs and their bots and stores what it learns. checked is
-	// false when a link got no answer for a transient reason.
-	CheckLinks(ctx context.Context, pairs []driver.Pair) (checked bool, err error)
+	// Check asks Telegram about the links of the pairs and their bots and stores what it learns. checked is
+	// false when a link got no answer.
+	Check(ctx context.Context, pairs []driver.Pair) (checked bool)
 }
 
 // Control changes the registry on behalf of the owner. Every change is written to
@@ -43,25 +44,20 @@ func NewControl(w *Writer, checker BotChecker, links LinkChecker, log *slog.Logg
 	return &Control{Writer: w, checker: checker, links: links, log: log}
 }
 
-// LinkResult is the answer to checking a link.
-type LinkResult struct {
-	registry.Link
-	// Checked is false when Telegram could not be asked about the link; its health is then unchanged.
-	Checked bool `json:"checked"`
+// CheckInput is the body of a forced check. An absent or empty list does not filter.
+type CheckInput struct {
+	// BotIDs limit the check to the links of these bots.
+	BotIDs []int64 `json:"bot_ids"`
+	// ChatIDs limit the check to the links of these chats.
+	ChatIDs []int64 `json:"chat_ids"`
 }
 
-// Overview is the answer of the overview of the pool.
-type Overview struct {
-	// Bots are the registered bots.
-	Bots []registry.Bot `json:"bots"`
-	// Chats are the registered chats.
-	Chats []registry.Chat `json:"chats"`
-	// Links are the links between bots and chats.
+// CheckResult is the answer of a forced check.
+type CheckResult struct {
+	// Checked is false when some link got no answer; its health is then unchanged.
+	Checked bool `json:"checked"`
+	// Links are the selected links after the check.
 	Links []registry.Link `json:"links"`
-	// Warnings list what the owner should fix.
-	Warnings []string `json:"warnings"`
-	// FailedDeletes is the number of accepted deletions that Telegram refused for good; read from the database.
-	FailedDeletes int64 `json:"failed_deletes"`
 }
 
 // CreateBotInput is the body that registers a bot.
@@ -96,24 +92,30 @@ type PatchChatInput struct {
 	Label *string `json:"label"`
 }
 
-// Overview returns the registry with its warnings.
-func (ctl *Control) Overview(ctx context.Context) (Overview, error) {
-	failed, err := ctl.repo.CountFailedDeletes(ctx)
-	if err != nil {
-		return Overview{}, err
+// Bots returns the registered bots.
+func (ctl *Control) Bots() []registry.Bot {
+	return append([]registry.Bot{}, ctl.reg.Load().Bots()...)
+}
+
+// Chats returns the registered chats.
+func (ctl *Control) Chats() []registry.Chat {
+	return append([]registry.Chat{}, ctl.reg.Load().Chats()...)
+}
+
+// Links returns the links of the bot and of the chat; a zero id does not filter.
+func (ctl *Control) Links(botID, chatID int64) []registry.Link {
+	out := []registry.Link{}
+	for _, l := range ctl.reg.Load().Links() {
+		if (botID == 0 || l.BotID == botID) && (chatID == 0 || l.ChatID == chatID) {
+			out = append(out, l)
+		}
 	}
-	view := ctl.reg.Load()
-	out := Overview{
-		Bots:          append([]registry.Bot{}, view.Bots()...),
-		Chats:         append([]registry.Chat{}, view.Chats()...),
-		Links:         append([]registry.Link{}, view.Links()...),
-		Warnings:      append([]string{}, view.Warnings()...),
-		FailedDeletes: failed,
-	}
-	if failed > 0 {
-		out.Warnings = append(out.Warnings, fmt.Sprintf("%d accepted deletions were refused by Telegram and will not be retried", failed))
-	}
-	return out, nil
+	return out
+}
+
+// Warnings lists what the owner should fix.
+func (ctl *Control) Warnings() []string {
+	return append([]string{}, ctl.reg.Load().Warnings()...)
 }
 
 // PoolHealth returns the registered bots, chats and links with their health.
@@ -179,7 +181,7 @@ func (ctl *Control) CreateBot(ctx context.Context, in CreateBotInput) (registry.
 		return registry.Bot{}, err
 	}
 	ctl.log.Info("bot registered", "bot_id", id, "username", info.Username)
-	ctl.checkNewLinks(ctx, func(l registry.Link) bool { return l.BotID == id })
+	ctl.checkLinks(ctx, func(l registry.Link) bool { return l.BotID == id })
 	return ctl.Bot(id)
 }
 
@@ -200,7 +202,7 @@ func (ctl *Control) insertBot(ctx context.Context, bot registry.Bot) error {
 	return ctl.reload(ctx)
 }
 
-// UpdateBot changes the label or token of a bot.
+// UpdateBot changes the label or token of a bot and checks its links.
 func (ctl *Control) UpdateBot(ctx context.Context, id int64, in PatchBotInput) (registry.Bot, error) {
 	var p httpx.Problems
 	if in.Label == nil && in.Token == nil {
@@ -231,37 +233,39 @@ func (ctl *Control) UpdateBot(ctx context.Context, id int64, in PatchBotInput) (
 		}
 	}
 
+	if err := ctl.writeBot(ctx, id, in.Label, sealed, username); err != nil {
+		return registry.Bot{}, err
+	}
+	ctl.log.Info("bot updated", "bot_id", id, "token_replaced", sealed != nil)
+	ctl.checkLinks(ctx, func(l registry.Link) bool { return l.BotID == id })
+	return ctl.Bot(id)
+}
+
+// writeBot is the part of UpdateBot that holds the writer lock. A nil label or sealed token stays as it is.
+func (ctl *Control) writeBot(ctx context.Context, id int64, label *string, sealed []byte, username string) error {
 	ctl.mu.Lock()
 	defer ctl.mu.Unlock()
 	bot, err := ctl.repo.GetBot(ctx, id)
 	if err != nil {
-		return registry.Bot{}, notFound("bot", err)
+		return notFound("bot", err)
 	}
-	if in.Label != nil {
-		bot.Label = *in.Label
+	if label != nil {
+		bot.Label = *label
 	}
 	if sealed != nil {
 		bot.TokenSealed = sealed
 		bot.Username = username
 	}
-	out, err := ctl.repo.UpdateBot(ctx, bot)
-	if err != nil {
-		return registry.Bot{}, notFound("bot", err)
+	if _, err := ctl.repo.UpdateBot(ctx, bot); err != nil {
+		return notFound("bot", err)
 	}
 	if sealed != nil {
 		// Telegram accepted the new token a moment ago, which is what a check of the bot would find.
 		if _, err := ctl.repo.SetBotHealth(ctx, id, registry.HealthOK, ""); err != nil {
-			return registry.Bot{}, err
+			return err
 		}
 	}
-	if err := ctl.reload(ctx); err != nil {
-		return registry.Bot{}, err
-	}
-	if sealed != nil {
-		out, _ = ctl.reg.Load().Bot(id)
-	}
-	ctl.log.Info("bot updated", "bot_id", id, "token_replaced", sealed != nil)
-	return out, nil
+	return ctl.reload(ctx)
 }
 
 // DeleteBot removes a bot and its links.
@@ -303,7 +307,7 @@ func (ctl *Control) CreateChat(ctx context.Context, in CreateChatInput) (registr
 		return registry.Chat{}, err
 	}
 	ctl.log.Info("chat registered", "chat_id", in.ID, "type", in.Type)
-	ctl.checkNewLinks(ctx, func(l registry.Link) bool { return l.ChatID == in.ID })
+	ctl.checkLinks(ctx, func(l registry.Link) bool { return l.ChatID == in.ID })
 	return ctl.Chat(in.ID)
 }
 
@@ -321,7 +325,7 @@ func (ctl *Control) insertChat(ctx context.Context, chat registry.Chat) error {
 	return ctl.reload(ctx)
 }
 
-// UpdateChat changes the label of a chat.
+// UpdateChat changes the label of a chat and checks its links.
 func (ctl *Control) UpdateChat(ctx context.Context, id int64, in PatchChatInput) (registry.Chat, error) {
 	var p httpx.Problems
 	if in.Label == nil {
@@ -334,22 +338,27 @@ func (ctl *Control) UpdateChat(ctx context.Context, id int64, in PatchChatInput)
 		return registry.Chat{}, err
 	}
 
+	if err := ctl.writeChat(ctx, id, *in.Label); err != nil {
+		return registry.Chat{}, err
+	}
+	ctl.log.Info("chat updated", "chat_id", id)
+	ctl.checkLinks(ctx, func(l registry.Link) bool { return l.ChatID == id })
+	return ctl.Chat(id)
+}
+
+// writeChat is the part of UpdateChat that holds the writer lock.
+func (ctl *Control) writeChat(ctx context.Context, id int64, label string) error {
 	ctl.mu.Lock()
 	defer ctl.mu.Unlock()
 	chat, err := ctl.repo.GetChat(ctx, id)
 	if err != nil {
-		return registry.Chat{}, notFound("chat", err)
+		return notFound("chat", err)
 	}
-	chat.Label = *in.Label
-	out, err := ctl.repo.UpdateChat(ctx, chat)
-	if err != nil {
-		return registry.Chat{}, notFound("chat", err)
+	chat.Label = label
+	if _, err := ctl.repo.UpdateChat(ctx, chat); err != nil {
+		return notFound("chat", err)
 	}
-	if err := ctl.reload(ctx); err != nil {
-		return registry.Chat{}, err
-	}
-	ctl.log.Info("chat updated", "chat_id", id)
-	return out, nil
+	return ctl.reload(ctx)
 }
 
 // DeleteChat removes a chat and its links.
@@ -381,39 +390,53 @@ func (ctl *Control) deriveChats(ctx context.Context) error {
 	return nil
 }
 
-// checkNewLinks checks the links of a new registration, outside the writer lock. A link that cannot be checked
-// stays pending; the registration stands either way.
-func (ctl *Control) checkNewLinks(ctx context.Context, isNew func(l registry.Link) bool) {
-	var pairs []driver.Pair
-	for _, l := range ctl.reg.Load().Links() {
-		if isNew(l) {
-			pairs = append(pairs, driver.Pair{BotID: l.BotID, ChatID: l.ChatID})
-		}
-	}
-	if len(pairs) == 0 {
-		return
-	}
-	if _, err := ctl.links.CheckLinks(ctx, pairs); err != nil {
-		ctl.log.Warn("check of new links failed", "links", len(pairs), "err", err)
+// checkLinks checks the links that match, outside the writer lock, after a registration or a change. A link that
+// cannot be checked keeps its health; the change stands either way.
+func (ctl *Control) checkLinks(ctx context.Context, match func(l registry.Link) bool) {
+	if pairs := ctl.pairs(match); len(pairs) > 0 {
+		ctl.links.Check(ctx, pairs)
 	}
 }
 
-// CheckLink checks the link of the pair (bot, chat) at once. It answers 404 when the pair has no
-// link. A check that cannot be done leaves the link with its health.
-func (ctl *Control) CheckLink(ctx context.Context, chatID, botID int64) (LinkResult, error) {
-	link, ok := ctl.reg.Load().Link(botID, chatID)
-	if !ok {
-		return LinkResult{}, httpx.NotFound("link not found")
+// pairs returns the pairs of the links that match.
+func (ctl *Control) pairs(match func(l registry.Link) bool) []driver.Pair {
+	var out []driver.Pair
+	for _, l := range ctl.reg.Load().Links() {
+		if match(l) {
+			out = append(out, driver.Pair{BotID: l.BotID, ChatID: l.ChatID})
+		}
 	}
-	checked, err := ctl.links.CheckLinks(ctx, []driver.Pair{{BotID: botID, ChatID: chatID}})
-	if err != nil {
-		ctl.log.Warn("check of a link failed", "bot_id", botID, "chat_id", chatID, "err", err)
-		return LinkResult{Link: link}, nil
+	return out
+}
+
+// Check checks the selected links at once. An id that is not registered is refused and nothing is checked.
+func (ctl *Control) Check(ctx context.Context, in CheckInput) (CheckResult, error) {
+	view := ctl.reg.Load()
+	var p httpx.Problems
+	for _, id := range in.BotIDs {
+		if _, ok := view.Bot(id); !ok {
+			p.Addf("bot_ids", "bot %d is not registered", id)
+		}
 	}
-	if fresh, ok := ctl.reg.Load().Link(botID, chatID); ok {
-		link = fresh
+	for _, id := range in.ChatIDs {
+		if _, ok := view.Chat(id); !ok {
+			p.Addf("chat_ids", "chat %d is not registered", id)
+		}
 	}
-	return LinkResult{Link: link, Checked: checked}, nil
+	if err := p.Err(); err != nil {
+		return CheckResult{}, err
+	}
+	match := func(l registry.Link) bool {
+		return (len(in.BotIDs) == 0 || slices.Contains(in.BotIDs, l.BotID)) &&
+			(len(in.ChatIDs) == 0 || slices.Contains(in.ChatIDs, l.ChatID))
+	}
+	out := CheckResult{Checked: ctl.links.Check(ctx, ctl.pairs(match)), Links: []registry.Link{}}
+	for _, l := range ctl.reg.Load().Links() {
+		if match(l) {
+			out.Links = append(out.Links, l)
+		}
+	}
+	return out, nil
 }
 
 // checkToken asks Telegram who owns token and requires that it is the bot with the given id.

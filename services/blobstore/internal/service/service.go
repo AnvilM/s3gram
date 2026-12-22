@@ -47,7 +47,6 @@ type Service struct {
 	keys      *keys.Wrapper
 	tg        *tgpool.Client
 	health    *PoolHealth
-	traffic   Traffic
 	chunkSize int
 	packMax   int
 	packer    *packer
@@ -58,13 +57,12 @@ type Service struct {
 }
 
 // New creates a Service.
-func New(r *repo.Repo, k *keys.Wrapper, tg *tgpool.Client, health *PoolHealth, traffic Traffic, opts Options, log *slog.Logger) *Service {
+func New(r *repo.Repo, k *keys.Wrapper, tg *tgpool.Client, health *PoolHealth, opts Options, log *slog.Logger) *Service {
 	s := &Service{
 		repo:         r,
 		keys:         k,
 		tg:           tg,
 		health:       health,
-		traffic:      traffic,
 		chunkSize:    opts.ChunkSize,
 		packMax:      opts.PackMaxBlobBytes,
 		writes:       make(chan struct{}, opts.MaxConcurrentWrites),
@@ -89,10 +87,7 @@ type Written struct {
 }
 
 // Write stores the stream under id. The stream may be of unknown length.
-func (s *Service) Write(ctx context.Context, bucket string, id uuid.UUID, body io.Reader) (res Written, err error) {
-	started := time.Now()
-	// A failed write has an empty result, so it counts no bytes.
-	defer func() { s.traffic.operation(ctx, opWrite, started, res.Size, err) }()
+func (s *Service) Write(ctx context.Context, bucket string, id uuid.UUID, body io.Reader) (Written, error) {
 	// A write that nothing can take is refused before anything is stored.
 	if _, err := s.uploadTargets(bucket); err != nil {
 		return Written{}, err
@@ -113,7 +108,7 @@ func (s *Service) Write(ctx context.Context, bucket string, id uuid.UUID, body i
 		}
 		return Written{}, err
 	}
-	res, err = s.writeBlob(ctx, bucket, id, dataKey, body, release)
+	res, err := s.writeBlob(ctx, bucket, id, dataKey, body, release)
 	if err != nil {
 		s.abandon(id)
 		return Written{}, err

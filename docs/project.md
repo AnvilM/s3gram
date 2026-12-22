@@ -1,4 +1,4 @@
-# Project: S3 over Telegram
+# Project: s3gram
 
 Product-level design of the system built in this repository.
 Read it before adding or reshaping a service.
@@ -98,8 +98,6 @@ Concepts only; columns are defined by migrations.
 - upload intent: blob id, creation time.
 - multipart upload: id, bucket, key, metadata; part: number, blob id, size, MD5.
 - blob reference: blob id, reference count.
-- object access: downloads, bytes sent and last access of an object.
-- statistics: traffic counters and hourly samples, kept by each service in its own database.
 - blob: id, bucket name, plaintext size, MD5, SHA-256, wrapped data key, state (`writing`, `stored`, `deleted`), availability (`ok`, `unavailable`, `hidden`, `erased`), deletion time.
 - chunk: blob id, index, plaintext size, stored size, file group, offset inside the group.
 - file group: a stored file and its copies, which are identical bytes; it holds the chunks of one bucket only; the stored file holds one chunk, or several chunks of small blobs packed together; the group has a repair schedule (the time it is next brought to the required copies, empty when none is pending).
@@ -108,11 +106,6 @@ Concepts only; columns are defined by migrations.
 - chat: Telegram chat id, type (`inbox` or `storage`), label, health.
 - link: a bot and a chat, with health and rights; there is one for every pair.
 - namespace: the default one or one of a bucket, with its upload bots, inbox chats, copy bots and storage chats.
-
-## Statistics
-- Every Go service serves statistics of its own data and traffic to the owner under its `/ctl/v1` prefix (BD-0017).
-- There is no statistics service, alerting or external monitoring; the health of bots, chats and links has no history.
-- Conventions: [statistics](shared.md#statistics).
 
 ## Data flows
 
@@ -177,7 +170,7 @@ Concepts only; columns are defined by migrations.
 ## One-time Telegram setup
 1. Create the bots with BotFather and private channels or groups: inbox chats and storage chats.
 2. Make every upload bot an administrator of its inbox chats, and every copy bot an administrator of its storage chats and of the inbox chats it forwards from; every bot needs the rights to post and to delete messages.
-3. Register the bots and chats through `/ctl/v1/pool` with the master token, as described in [pool registry](../services/tgpool/docs/pool-registry.md), and check the links.
+3. Register the bots and chats through `/ctl/v1/pool` with the master token, as described in [pool registry](../services/tgpool/docs/pool-registry.md), the links are checked on registration.
 4. Fill the default namespace through `/ctl/v1/storage/namespaces/default`, as described in [placement](../services/blobstore/docs/placement.md). It is empty at first, and uploads answer `503` until it names an upload bot and an inbox chat.
 - Nothing else: no server, no `api_id`, no `logOut`.
 

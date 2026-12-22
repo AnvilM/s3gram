@@ -162,10 +162,6 @@ func (t *Tx) UpsertObject(ctx context.Context, o NewObject) (int64, error) {
 	if err != nil {
 		return 0, fmt.Errorf("upsert object: %w", err)
 	}
-	// The downloads are those of the replaced version.
-	if _, err := t.tx.Exec(ctx, `DELETE FROM object_access WHERE object_id = $1`, id); err != nil {
-		return 0, fmt.Errorf("reset object access: %w", err)
-	}
 	return id, nil
 }
 

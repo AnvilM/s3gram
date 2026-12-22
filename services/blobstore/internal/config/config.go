@@ -11,7 +11,6 @@ import (
 
 	"project/blobstore/internal/keys"
 	"project/blobstore/internal/platform/envcfg"
-	"project/blobstore/internal/platform/stats"
 	"project/blobstore/internal/sealed"
 )
 
@@ -54,8 +53,6 @@ type Config struct {
 	// PurgeBatch is the number of blobs one purge round clears.
 	PurgeBatch              int
 
-	// Stats configures the flushing and the retention of the counters.
-	Stats stats.Options
 }
 
 // Load reads BLOBSTORE_* and common variables and validates them. Its errors never quote the master key.
@@ -79,7 +76,6 @@ func Load() (Config, error) {
 		PackMaxBlobBytes:        r.IntOr("BLOBSTORE_PACK_MAX_BLOB_BYTES", 262144),
 		ReplicateConcurrency:    r.IntOr("BLOBSTORE_REPLICATE_CONCURRENCY", 2),
 		PurgeBatch:              r.IntOr("BLOBSTORE_PURGE_BATCH", 100),
-		Stats:                   stats.LoadOptions(r, "BLOBSTORE"),
 	}
 	masterKey := r.String("BLOBSTORE_MASTER_KEY")
 	if err := r.Err(); err != nil {
@@ -129,9 +125,6 @@ func Load() (Config, error) {
 		errs = append(errs, errors.New("BLOBSTORE_CHUNK_SIZE plus the header and tags exceeds BLOBSTORE_MAX_STORED_FILE_BYTES"))
 	}
 
-	if err := c.Stats.Validate("BLOBSTORE"); err != nil {
-		errs = append(errs, err)
-	}
 
 	// A secret must not be left as the CHANGE_ME placeholder of an env example.
 	if strings.Contains(c.DatabaseURL, "CHANGE_ME") {

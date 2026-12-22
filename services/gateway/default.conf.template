@@ -80,7 +80,7 @@ server {
 
     # ---- access keys (iam management routes) ----
     # INV GWY-4
-    location ^~ /ctl/v1/access-keys {
+    location ^~ /ctl/v1/iam {
         auth_request /_auth_master;
         include snippets/proxy_common.conf;
         include snippets/hdr_master.conf;
@@ -112,15 +112,6 @@ server {
         include snippets/proxy_common.conf;
         include snippets/hdr_master.conf;
         proxy_pass http://s3:8086;
-    }
-
-    # ---- authentication (iam management routes) ----
-    # INV GWY-4
-    location ^~ /ctl/v1/auth {
-        auth_request /_auth_master;
-        include snippets/proxy_common.conf;
-        include snippets/hdr_master.conf;
-        proxy_pass http://iam:8085;
     }
 
     # ---- everything else ----

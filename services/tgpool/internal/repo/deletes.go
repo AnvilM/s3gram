@@ -138,11 +138,104 @@ WHERE state = 'parked' AND bot_id = $1 AND chat_id = $2`, p.BotID, p.ChatID); er
 	return nil
 }
 
-// CountFailedDeletes returns the number of failed rows.
-func (r *Repo) CountFailedDeletes(ctx context.Context) (int64, error) {
-	var n int64
-	if err := r.db.QueryRow(ctx, `SELECT count(*) FROM pending_deletes WHERE state = 'failed'`).Scan(&n); err != nil {
-		return 0, fmt.Errorf("count failed deletes: %w", err)
+// DeleteRow is a row of pending_deletes.
+type DeleteRow struct {
+	ID            int64
+	BotID         int64
+	ChatID        int64
+	MessageID     int64
+	State         string
+	Attempts      int
+	NextAttemptAt time.Time
+	LastError     string
+	CreatedAt     time.Time
+}
+
+// ErrorCount is how many rows of the deletion queue carry one last error.
+type ErrorCount struct {
+	Error string
+	Count int64
+}
+
+// topErrorsLimit bounds the list of TopDeleteErrors.
+const topErrorsLimit = 20
+
+// CountDeletes returns the number of rows of every state that has rows.
+func (r *Repo) CountDeletes(ctx context.Context) (map[string]int64, error) {
+	rows, err := r.db.Query(ctx, `SELECT state, count(*) FROM pending_deletes GROUP BY state`)
+	if err != nil {
+		return nil, fmt.Errorf("count pending deletes: %w", err)
 	}
-	return n, nil
+	defer rows.Close()
+	out := map[string]int64{}
+	for rows.Next() {
+		var state string
+		var count int64
+		if err := rows.Scan(&state, &count); err != nil {
+			return nil, fmt.Errorf("scan count of pending deletes: %w", err)
+		}
+		out[state] = count
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read counts of pending deletes: %w", err)
+	}
+	return out, nil
+}
+
+// TopDeleteErrors returns the most frequent last errors, the most frequent first.
+func (r *Repo) TopDeleteErrors(ctx context.Context) ([]ErrorCount, error) {
+	rows, err := r.db.Query(ctx, `
+SELECT last_error, count(*) FROM pending_deletes WHERE last_error <> ''
+GROUP BY last_error ORDER BY count(*) DESC, last_error LIMIT $1`, topErrorsLimit)
+	if err != nil {
+		return nil, fmt.Errorf("count last errors of pending deletes: %w", err)
+	}
+	defer rows.Close()
+	var out []ErrorCount
+	for rows.Next() {
+		var e ErrorCount
+		if err := rows.Scan(&e.Error, &e.Count); err != nil {
+			return nil, fmt.Errorf("scan last error of pending deletes: %w", err)
+		}
+		out = append(out, e)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read last errors of pending deletes: %w", err)
+	}
+	return out, nil
+}
+
+// DeleteQueue returns the age of the oldest row of the deletion queue, nil when the queue is empty, and the
+// attempts of all its rows.
+func (r *Repo) DeleteQueue(ctx context.Context) (oldestSeconds *float64, attempts int64, err error) {
+	if err := r.db.QueryRow(ctx, `
+SELECT EXTRACT(EPOCH FROM now() - min(created_at))::float8, coalesce(sum(attempts), 0)::bigint FROM pending_deletes`).
+		Scan(&oldestSeconds, &attempts); err != nil {
+		return nil, 0, fmt.Errorf("select the deletion queue: %w", err)
+	}
+	return oldestSeconds, attempts, nil
+}
+
+// ListDeletes returns up to limit rows of one state whose id is above after, in id order.
+func (r *Repo) ListDeletes(ctx context.Context, state string, after int64, limit int) ([]DeleteRow, error) {
+	rows, err := r.db.Query(ctx, `
+SELECT id, bot_id, chat_id, message_id, state, attempts, next_attempt_at, last_error, created_at
+FROM pending_deletes WHERE state = $1 AND id > $2 ORDER BY id LIMIT $3`, state, after, limit)
+	if err != nil {
+		return nil, fmt.Errorf("select pending deletes: %w", err)
+	}
+	defer rows.Close()
+	var out []DeleteRow
+	for rows.Next() {
+		var d DeleteRow
+		if err := rows.Scan(&d.ID, &d.BotID, &d.ChatID, &d.MessageID, &d.State, &d.Attempts, &d.NextAttemptAt,
+			&d.LastError, &d.CreatedAt); err != nil {
+			return nil, fmt.Errorf("scan pending delete: %w", err)
+		}
+		out = append(out, d)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read pending deletes: %w", err)
+	}
+	return out, nil
 }

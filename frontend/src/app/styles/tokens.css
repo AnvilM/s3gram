@@ -1,0 +1,61 @@
+:root {
+  color-scheme: light;
+  --bg-canvas:#FAFAFA; --bg-surface:#FFFFFF; --bg-subtle:#F2F2F2; --bg-hover:#EBEBEB;
+  --text-primary:#0A0A0A; --text-secondary:#454545; --text-tertiary:#636363;
+  --border-subtle:#E4E4E4; --border-control:#858585;
+  --accent:#005BD3; --on-accent:#FFFFFF;
+  --action-bg:#0A0A0A; --action-fg:#FFFFFF;
+  --danger-bg:#B4141E; --danger-fg:#FFFFFF;
+  --success-fg:#0F6B32; --success-bg:#E7F6EC;
+  --warning-fg:#8A4B00; --warning-bg:#FFF1DB;
+  --error-fg:#B4141E;   --error-bg:#FDECEC;
+  --info-fg:#0054C2;    --info-bg:#E8F1FF;
+  --violet-fg:#6B2FD6; --violet-bg:#F1EAFE; --violet-solid:#8B52F0;
+  --pink-fg:#B01A66;   --pink-bg:#FDEAF3;   --pink-solid:#DB2F83;
+  --teal-fg:#00695F;   --teal-bg:#E0F5F2;   --teal-solid:#0B8A7D;
+  --chart-1:var(--accent); --chart-2:var(--pink-solid); --chart-3:var(--teal-solid);
+  --scrim:rgb(0 0 0 / .45);
+  --shadow-float:0 8px 24px rgb(0 0 0 / .12);
+  --shadow-modal:0 24px 64px rgb(0 0 0 / .22);
+
+  --font-sans:"Geist Variable",system-ui,sans-serif;
+  --font-mono:"Geist Mono Variable",ui-monospace,monospace;
+  --text-display:clamp(2.5rem,1.5rem + 4vw,4.5rem);
+  --text-h1:clamp(2rem,1.6rem + 1.5vw,2.75rem);
+  --text-h2:1.75rem; --text-h3:1.375rem;
+  --text-body:1.0625rem; --text-label:1rem; --text-meta:.9375rem;
+
+  --space-1:.25rem; --space-2:.5rem; --space-3:.75rem; --space-4:1rem; --space-5:1.5rem;
+  --space-6:2rem; --space-7:3rem; --space-8:4rem; --space-9:6rem; --space-10:8rem;
+
+  --control-sm:2.75rem; --control-md:3.25rem; --control-lg:3.75rem;
+  --icon-sm:1.25rem; --icon-md:1.5rem; --icon-lg:2rem;
+
+  --radius-sm:10px; --radius-md:14px; --radius-lg:18px;
+  --radius-xl:24px; --radius-2xl:32px; --radius-full:999px;
+
+  --w-narrow:640px; --w-content:960px; --w-wide:1200px; --gutter:20px;
+  --z-header:10; --z-overlay:100; --z-toast:200;
+
+  --dur-focus:70ms; --dur-fast:120ms; --dur-base:200ms; --dur-slow:320ms;
+  --ease-out:cubic-bezier(.16,1,.3,1); --ease-in:cubic-bezier(.7,0,.84,0);
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg-canvas:#0A0A0A; --bg-surface:#141414; --bg-subtle:#1F1F1F; --bg-hover:#292929;
+  --text-primary:#F5F5F5; --text-secondary:#C4C4C4; --text-tertiary:#A3A3A3;
+  --border-subtle:#2E2E2E; --border-control:#737373;
+  --accent:#5AA2FF; --on-accent:#06121F;
+  --action-bg:#F5F5F5; --action-fg:#0A0A0A;
+  --danger-bg:#FF8A8F; --danger-fg:#210405;
+  --success-fg:#5FD68A; --success-bg:#0F2A19;
+  --warning-fg:#FFC266; --warning-bg:#2E2008;
+  --error-fg:#FF8A8F;   --error-bg:#33100F;
+  --info-fg:#7DB5FF;    --info-bg:#0C203B;
+  --violet-fg:#B99BFF; --violet-bg:#21163A; --violet-solid:#9A72F5;
+  --pink-fg:#FF8CC3;   --pink-bg:#351224;   --pink-solid:#EC5A9E;
+  --teal-fg:#4FD8C6;   --teal-bg:#082A27;   --teal-solid:#22B5A4;
+  --scrim:rgb(0 0 0 / .7);
+}
+@media (min-width:640px)  { :root { --gutter:32px; } }
+@media (min-width:1024px) { :root { --gutter:48px; } }

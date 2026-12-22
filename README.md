@@ -40,16 +40,22 @@ python3 tools/docscheck.py affected
 ```sh
 # dev: first copy env/dev.example to env/dev; after the stack is up register a test bot and a test chat through the management API (below)
 cp -r env/dev.example env/dev
+cp frontend/.env.example frontend/.env.dev
 docker compose --env-file env/dev/compose.env -f docker-compose.dev.yml up --build
+# then the frontend (for dev without -d, run it in a second terminal)
+docker compose --env-file frontend/.env.dev -f frontend/docker-compose.dev.yml up --build
 
 # prod: first copy env/prod.example to env/prod and replace all CHANGE_ME placeholders in env/prod/*.env
 cp -r env/prod.example env/prod
+cp frontend/.env.example frontend/.env.prod
 docker compose --env-file env/prod/compose.env -f docker-compose.prod.yml up -d --build
+# then the frontend
+docker compose --env-file frontend/.env.prod -f frontend/docker-compose.prod.yml up -d --build
 ```
 
 - Only `tgpool` has internet access: outbound HTTPS requests to `api.telegram.org`. No incoming ports are exposed except for the `gateway`.
 - Dev and prod run the same code on the same storage: Telegram. There is no local storage mode, so dev needs a test bot and two private test chats, an inbox chat and a storage chat, that the bot is an administrator of; never point dev at the chats of prod.
-- Registration goes through the management API, in this order: add bots (`POST /ctl/v1/pool/bots`), add chats with a type, `inbox` or `storage` (`POST /ctl/v1/pool/chats`), check the links (`POST /ctl/v1/pool/chats/{id}/bots/{bot_id}/check`), fill the default namespace (`PUT /ctl/v1/storage/namespaces/default`). Until the default namespace names an upload bot and an inbox chat, uploads answer `503`. The admin frontend does the same in its Pool and Namespaces pages.
+- Registration goes through the management API, in this order: add bots (`POST /ctl/v1/pool/bots`), add chats with a type, `inbox` or `storage` (`POST /ctl/v1/pool/chats`), the links are checked on registration and can be checked again at any time (`POST /ctl/v1/pool/check`), fill the default namespace (`PUT /ctl/v1/storage/namespaces/default`). Until the default namespace names an upload bot and an inbox chat, uploads answer `503`.
 - Every upload bot is an administrator of its inbox chats; every copy bot is an administrator of its storage chats and of the inbox chats it forwards from.
 - Each service keeps one migration, `0001_init.sql`, which is edited in place, so a database is never migrated: after a change of the schema recreate the database volumes with `docker compose --env-file env/dev/compose.env -f docker-compose.dev.yml down -v` (use the prod files and env for prod) and register the bots, chats and namespaces again.
 - Named volumes: `pg_data` (Postgres), `redis_data` (Redis) and `tgpool_data`.
@@ -64,11 +70,10 @@ docker compose --env-file env/prod/compose.env -f docker-compose.prod.yml up -d 
 - `POSTGRES_SERVICES` in `postgres.env` lists the services that get a role and a database; `tgpool` is one of them. The Postgres initialization script runs only when the `pg_data` volume is empty. When changing the set of databases, recreate the volume (`docker compose --env-file env/dev/compose.env -f docker-compose.dev.yml down -v`) or create the role and database manually.
 
 Management API entry points on the main gateway port, all with the master token:
-- `/ctl/v1/pool`: bots, chats and links of `tgpool`, and statistics of the pool.
-- `/ctl/v1/storage`: namespaces, usage of the stored files and statistics of the storage in `blobstore`.
-- `/ctl/v1/s3`: statistics of the buckets, objects, downloads and requests in `s3`.
-- `/ctl/v1/access-keys`: S3 access keys.
-- `/ctl/v1/auth`: statistics of the access keys and auth decisions in `iam`.
+- `/ctl/v1/pool`: bots, chats, links, warnings, the deletion queue, send limits and the cache of `tgpool`.
+- `/ctl/v1/storage`: namespaces, stored files, replication, repair and blob history of `blobstore`.
+- `/ctl/v1/s3`: buckets, objects and queues of `s3`.
+- `/ctl/v1/iam`: S3 access keys.
 
 ## Checks
 
@@ -104,3 +109,6 @@ go get <module>@<version> && go mod tidy
 ```
 
 Commit both `go.mod` and `go.sum` afterwards.
+## Frontend
+
+Vue admin UI in `frontend/`, started by its own `frontend/docker-compose.dev.yml` or `frontend/docker-compose.prod.yml`, which joins the network of the backend stack: start the backend first, and stop the frontend before `down` of the backend. It is served on `FRONTEND_HOST_PORT` (default 3000) and proxies `/ctl` to `FRONTEND_API_UPSTREAM` (both in `frontend/.env.dev` or `frontend/.env.prod`, copied from `frontend/.env.example`). It has only the sign-in page, which takes `IAM_MASTER_TOKEN`.

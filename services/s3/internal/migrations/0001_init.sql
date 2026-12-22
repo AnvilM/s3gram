@@ -21,16 +21,6 @@ CREATE TABLE objects (
     UNIQUE (bucket_id, key)
 );
 
--- The downloads of an object. The row goes with its object and is removed when the object is overwritten.
-CREATE TABLE object_access (
-    object_id        bigint PRIMARY KEY REFERENCES objects (id) ON DELETE CASCADE,
-    downloads        bigint NOT NULL,
-    bytes_out        bigint NOT NULL,
-    last_accessed_at timestamptz NOT NULL
-);
-CREATE INDEX object_access_downloads_idx ON object_access (downloads, object_id);
-CREATE INDEX object_access_bytes_out_idx ON object_access (bytes_out, object_id);
-
 -- The manifest of an object: its blobs in order. An empty object has no entries.
 CREATE TABLE manifest_entries (
     object_id bigint NOT NULL REFERENCES objects (id),
@@ -98,46 +88,7 @@ CREATE TABLE outbox (
 );
 CREATE INDEX outbox_next_attempt_at_idx ON outbox (next_attempt_at);
 
--- Counters of traffic: one row per resolution, time bucket and combination of dimensions.
--- The le_ columns count durations in milliseconds; they are not cumulative.
-CREATE TABLE s3_stats (
-    resolution      text NOT NULL CHECK (resolution IN ('minute', 'hour', 'day')),
-    ts              timestamptz NOT NULL,
-    key_id          text NOT NULL DEFAULT '',
-    bucket          text NOT NULL DEFAULT '',
-    op              text NOT NULL DEFAULT '',
-    status          text NOT NULL DEFAULT '',
-    error_code      text NOT NULL DEFAULT '',
-    requests        bigint NOT NULL DEFAULT 0,
-    bytes_in        bigint NOT NULL DEFAULT 0,
-    bytes_out       bigint NOT NULL DEFAULT 0,
-    duration_ms_sum bigint NOT NULL DEFAULT 0,
-    le_50           bigint NOT NULL DEFAULT 0,
-    le_100          bigint NOT NULL DEFAULT 0,
-    le_250          bigint NOT NULL DEFAULT 0,
-    le_500          bigint NOT NULL DEFAULT 0,
-    le_1000         bigint NOT NULL DEFAULT 0,
-    le_2500         bigint NOT NULL DEFAULT 0,
-    le_5000         bigint NOT NULL DEFAULT 0,
-    le_10000        bigint NOT NULL DEFAULT 0,
-    le_30000        bigint NOT NULL DEFAULT 0,
-    le_inf          bigint NOT NULL DEFAULT 0,
-    PRIMARY KEY (resolution, ts, key_id, bucket, op, status, error_code)
-);
-
--- Hourly samples of gauges; the sample of a day is its latest one. A metric without a dimension has ''.
-CREATE TABLE stats_snapshots (
-    resolution text NOT NULL CHECK (resolution IN ('hour', 'day')),
-    ts         timestamptz NOT NULL,
-    metric     text NOT NULL,
-    dimension  text NOT NULL DEFAULT '',
-    value      bigint NOT NULL,
-    PRIMARY KEY (resolution, ts, metric, dimension)
-);
-
 -- +goose Down
-DROP TABLE stats_snapshots;
-DROP TABLE s3_stats;
 DROP TABLE outbox;
 DROP TABLE upload_intents;
 DROP TABLE multipart_parts;
@@ -145,6 +96,5 @@ DROP TABLE multipart_uploads;
 DROP TABLE blob_states;
 DROP TABLE blob_refs;
 DROP TABLE manifest_entries;
-DROP TABLE object_access;
 DROP TABLE objects;
 DROP TABLE buckets;

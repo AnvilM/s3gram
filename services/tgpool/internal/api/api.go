@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"project/tgpool/internal/cache"
 	"project/tgpool/internal/driver"
 	"project/tgpool/internal/platform/httpx"
 	"project/tgpool/internal/service"
@@ -18,16 +19,21 @@ import (
 // maxJSONBody bounds the JSON bodies of the API.
 const maxJSONBody = 16 << 10
 
+// CacheReader reads the use of the download cache.
+type CacheReader interface {
+	CacheUsage() (cache.Usage, error)
+}
+
 type handler struct {
 	svc      *service.Service
 	ctl      *service.Control
-	stats    *service.Stats
+	cache    CacheReader
 	pingWait time.Duration
 }
 
 // New builds the tgpool HTTP handler.
-func New(svc *service.Service, ctl *service.Control, stats *service.Stats) http.Handler {
-	a := &handler{svc: svc, ctl: ctl, stats: stats, pingWait: 3 * time.Second}
+func New(svc *service.Service, ctl *service.Control, cache CacheReader) http.Handler {
+	a := &handler{svc: svc, ctl: ctl, cache: cache, pingWait: 3 * time.Second}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", httpx.Handle(a.healthz))
 	// INV TGP-7: every route except /healthz is under /internal/v1/ or /ctl/v1/pool; only /ctl/v1/pool is published by the gateway.

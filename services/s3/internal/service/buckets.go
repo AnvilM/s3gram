@@ -89,8 +89,5 @@ func (s *Service) bucket(ctx context.Context, name string) (repo.Bucket, error) 
 	if errors.Is(err, repo.ErrBucketNotFound) {
 		return repo.Bucket{}, noSuchBucket()
 	}
-	if err == nil {
-		sawBucket(ctx)
-	}
 	return b, err
 }

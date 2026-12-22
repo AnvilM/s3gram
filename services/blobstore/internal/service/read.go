@@ -27,14 +27,10 @@ type Stream struct {
 // means up to the end and a length beyond the end is clamped. The first frame is
 // verified before Read returns, so a corrupt blob is reported before any byte.
 func (s *Service) Read(ctx context.Context, id uuid.UUID, offset, length int64) (Stream, error) {
-	started := time.Now()
 	br, err := s.openBlob(ctx, id, offset, length)
 	if err != nil {
-		s.traffic.operation(ctx, opRead, started, 0, err)
 		return Stream{}, err
 	}
-	// The read is recorded when the stream is closed, so that a failure after the first byte counts.
-	br.started = started
 	return Stream{Body: br, Length: br.length}, nil
 }
 
@@ -223,15 +219,11 @@ func isFileFault(err error) bool {
 // markBad records that a stored file is missing or damaged and makes its group due for repair.
 func (s *Service) markBad(ctx context.Context, id uuid.UUID, f repo.File, cause error) {
 	s.log.ErrorContext(ctx, "stored file is bad", "blob_id", id, "file_id", f.ID, "err", cause)
-	if errors.Is(cause, sealed.ErrTag) {
-		s.traffic.event(eventTagFailure, 0)
-	}
 	ctx = context.WithoutCancel(ctx)
 	if err := s.repo.MarkFileBad(ctx, f.ID); err != nil {
 		s.log.ErrorContext(ctx, "mark stored file bad failed", "file_id", f.ID, "err", err)
 		return
 	}
-	s.traffic.event(eventCopyMarkedBad, 0)
 	s.scheduleRepair(ctx, f.ID)
 }
 
@@ -315,12 +307,8 @@ type blobReader struct {
 	cur     *sealed.FrameReader
 	curFile repo.File
 	body    io.Closer
-	// The record of the read: its range, what was delivered of it and the failure that ended it.
-	started   time.Time
-	length    int64
-	delivered int64
-	failure   error
-	recorded  bool
+	// length is the length of the range that is read.
+	length int64
 }
 
 // openNext opens the next chunk; its first frame is verified.
@@ -351,15 +339,6 @@ func (b *blobReader) openLater() error {
 }
 
 func (b *blobReader) Read(p []byte) (int, error) {
-	n, err := b.read(p)
-	b.delivered += int64(n)
-	if err != nil && err != io.EOF {
-		b.failure = err
-	}
-	return n, err
-}
-
-func (b *blobReader) read(p []byte) (int, error) {
 	for {
 		if b.cur == nil {
 			if b.next >= len(b.plans) {
@@ -385,29 +364,10 @@ func (b *blobReader) read(p []byte) (int, error) {
 	}
 }
 
-// Close releases the open chunk and records the read.
+// Close releases the open chunk.
 func (b *blobReader) Close() error {
 	b.closeCurrent()
-	if !b.recorded {
-		b.recorded = true
-		b.record()
-	}
 	return nil
-}
-
-// record counts the read with the bytes it delivered.
-func (b *blobReader) record() {
-	ctx, err := b.ctx, b.failure
-	var apiErr *httpx.APIError
-	switch {
-	case err == nil && b.delivered < b.length:
-		// The caller stopped taking bytes.
-		err = context.Canceled
-	case err != nil && !errors.As(err, &apiErr) && outcomeOf(ctx, err) == "internal":
-		// A call that failed in the middle of a stream is a failure of the backend.
-		err = httpx.UpstreamUnavailable(http.StatusServiceUnavailable, "storage backend unavailable")
-	}
-	b.svc.traffic.operation(ctx, opRead, b.started, b.delivered, err)
 }
 
 func (b *blobReader) closeCurrent() {

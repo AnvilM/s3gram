@@ -39,7 +39,6 @@ func (s *Service) Object(ctx context.Context, bucket string, key []byte, withMan
 	case err != nil:
 		return repo.Object{}, nil, err
 	}
-	sawBucket(ctx)
 	if o.State == repo.BlobHidden {
 		return repo.Object{}, nil, noSuchKey()
 	}

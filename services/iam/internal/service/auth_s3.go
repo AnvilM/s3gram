@@ -73,14 +73,14 @@ func (s *Service) AuthenticateS3(ctx context.Context, req S3Request) (string, er
 func (s *Service) decide(key repo.Key, signedHeaders []string, req S3Request) (string, error) {
 	// A copy source that is not signed could be added to a signed request by anyone on the path.
 	if req.Header.Get("X-Amz-Copy-Source") != "" && !slices.Contains(signedHeaders, "x-amz-copy-source") {
-		return "", unauthenticated(ReasonMalformed, key.ID, errors.New("x-amz-copy-source is not signed"))
+		return "", unauthenticated(ReasonMalformed, errors.New("x-amz-copy-source is not signed"))
 	}
 	op, err := perm.Classify(req.Method, req.URI, req.Host, s.opts.BaseDomain, req.Header)
 	if err != nil {
-		return "", forbidden(key.ID, err)
+		return "", forbidden(err)
 	}
 	if !perm.Allowed(key, op) {
-		return "", forbidden(key.ID, errors.New("the key may not do the operation"))
+		return "", forbidden(errors.New("the key may not do the operation"))
 	}
 	return key.ID, nil
 }
@@ -89,25 +89,25 @@ func (s *Service) decide(key repo.Key, signedHeaders []string, req S3Request) (s
 func (s *Service) verifyHeaderSigned(ctx context.Context, req S3Request) (repo.Key, sigv4.Auth, error) {
 	auth, err := sigv4.ParseAuthorization(req.Header.Get("Authorization"))
 	if err != nil {
-		return repo.Key{}, sigv4.Auth{}, unauthenticated(ReasonMalformed, "", err)
+		return repo.Key{}, sigv4.Auth{}, unauthenticated(ReasonMalformed, err)
 	}
 	if auth.Credential.Region != s.opts.Region {
-		return repo.Key{}, sigv4.Auth{}, unauthenticated(ReasonRegion, "", errors.New("credential names another region"))
+		return repo.Key{}, sigv4.Auth{}, unauthenticated(ReasonRegion, errors.New("credential names another region"))
 	}
 	at, dateHeader, err := sigv4.SigningTime(req.Header)
 	if err != nil {
-		return repo.Key{}, sigv4.Auth{}, unauthenticated(ReasonMalformed, "", err)
+		return repo.Key{}, sigv4.Auth{}, unauthenticated(ReasonMalformed, err)
 	}
 	if sigv4.ScopeDate(at) != auth.Credential.Date {
-		return repo.Key{}, sigv4.Auth{}, unauthenticated(ReasonMalformed, "", errors.New("credential date differs from request date"))
+		return repo.Key{}, sigv4.Auth{}, unauthenticated(ReasonMalformed, errors.New("credential date differs from request date"))
 	}
 	// INV IAM-5: a request dated outside the allowed clock skew is refused.
 	if d := time.Since(at); d > s.opts.MaxClockSkew || -d > s.opts.MaxClockSkew {
-		return repo.Key{}, sigv4.Auth{}, unauthenticated(ReasonClockSkew, "", errors.New("request date is outside the clock skew"))
+		return repo.Key{}, sigv4.Auth{}, unauthenticated(ReasonClockSkew, errors.New("request date is outside the clock skew"))
 	}
 	for _, need := range []string{"host", dateHeader} {
 		if !slices.Contains(auth.SignedHeaders, need) {
-			return repo.Key{}, sigv4.Auth{}, unauthenticated(ReasonMalformed, "", fmt.Errorf("header %q is not signed", need))
+			return repo.Key{}, sigv4.Auth{}, unauthenticated(ReasonMalformed, fmt.Errorf("header %q is not signed", need))
 		}
 	}
 
@@ -118,10 +118,10 @@ func (s *Service) verifyHeaderSigned(ctx context.Context, req S3Request) (repo.K
 
 	canonical, err := sigv4.CanonicalRequest(req.signed(), auth.SignedHeaders)
 	if err != nil {
-		return repo.Key{}, sigv4.Auth{}, unauthenticated(ReasonMalformed, key.ID, err)
+		return repo.Key{}, sigv4.Auth{}, unauthenticated(ReasonMalformed, err)
 	}
 	if !sigv4.Equal(sigv4.Sign(secret, auth.Credential, at, canonical), auth.Signature) {
-		return repo.Key{}, sigv4.Auth{}, unauthenticated(ReasonBadSignature, key.ID, errors.New("signature does not match"))
+		return repo.Key{}, sigv4.Auth{}, unauthenticated(ReasonBadSignature, errors.New("signature does not match"))
 	}
 	return key, auth, nil
 }
@@ -133,24 +133,24 @@ func (s *Service) verifyPresigned(ctx context.Context, req S3Request, rawQuery s
 	// INV IAM-8: a presigned request is verified with the same key, clock and permission rules as a header-signed one.
 	p, err := sigv4.ParsePresigned(rawQuery)
 	if err != nil {
-		return repo.Key{}, nil, unauthenticated(ReasonMalformed, "", err)
+		return repo.Key{}, nil, unauthenticated(ReasonMalformed, err)
 	}
 	if p.Credential.Region != s.opts.Region {
-		return repo.Key{}, nil, unauthenticated(ReasonRegion, "", errors.New("credential names another region"))
+		return repo.Key{}, nil, unauthenticated(ReasonRegion, errors.New("credential names another region"))
 	}
 	if sigv4.ScopeDate(p.At) != p.Credential.Date {
-		return repo.Key{}, nil, unauthenticated(ReasonMalformed, "", errors.New("credential date differs from request date"))
+		return repo.Key{}, nil, unauthenticated(ReasonMalformed, errors.New("credential date differs from request date"))
 	}
 	// INV IAM-5: a request dated outside the allowed window is refused.
 	now := time.Now()
 	if p.At.After(now.Add(s.opts.MaxClockSkew)) {
-		return repo.Key{}, nil, unauthenticated(ReasonClockSkew, "", errors.New("request date is in the future"))
+		return repo.Key{}, nil, unauthenticated(ReasonClockSkew, errors.New("request date is in the future"))
 	}
 	if now.After(p.At.Add(p.Expires)) {
-		return repo.Key{}, nil, unauthenticated(ReasonExpired, "", errors.New("presigned request has expired"))
+		return repo.Key{}, nil, unauthenticated(ReasonExpired, errors.New("presigned request has expired"))
 	}
 	if !slices.Contains(p.SignedHeaders, "host") {
-		return repo.Key{}, nil, unauthenticated(ReasonMalformed, "", errors.New("header \"host\" is not signed"))
+		return repo.Key{}, nil, unauthenticated(ReasonMalformed, errors.New("header \"host\" is not signed"))
 	}
 
 	key, secret, err := s.activeKey(ctx, p.Credential.AccessKeyID)
@@ -159,10 +159,10 @@ func (s *Service) verifyPresigned(ctx context.Context, req S3Request, rawQuery s
 	}
 	canonical, err := sigv4.PresignedCanonicalRequest(req.signed(), p.SignedHeaders)
 	if err != nil {
-		return repo.Key{}, nil, unauthenticated(ReasonMalformed, key.ID, err)
+		return repo.Key{}, nil, unauthenticated(ReasonMalformed, err)
 	}
 	if !sigv4.Equal(sigv4.Sign(secret, p.Credential, p.At, canonical), p.Signature) {
-		return repo.Key{}, nil, unauthenticated(ReasonBadSignature, key.ID, errors.New("signature does not match"))
+		return repo.Key{}, nil, unauthenticated(ReasonBadSignature, errors.New("signature does not match"))
 	}
 	return key, p.SignedHeaders, nil
 }
@@ -173,16 +173,16 @@ func (s *Service) activeKey(ctx context.Context, id string) (repo.Key, string, e
 	key, err := s.repo.GetKey(ctx, id)
 	switch {
 	case errors.Is(err, repo.ErrNotFound):
-		return repo.Key{}, "", unauthenticated(ReasonUnknownKey, "", errors.New("unknown access key"))
+		return repo.Key{}, "", unauthenticated(ReasonUnknownKey, errors.New("unknown access key"))
 	case err != nil:
 		return repo.Key{}, "", err
 	}
 	if key.Status != repo.StatusActive {
-		return repo.Key{}, "", unauthenticated(ReasonDisabledKey, key.ID, errors.New("access key is disabled"))
+		return repo.Key{}, "", unauthenticated(ReasonDisabledKey, errors.New("access key is disabled"))
 	}
 	secret, err := s.box.Open(key.ID, key.SecretEnc)
 	if err != nil {
-		return repo.Key{}, "", &Refusal{Reason: ReasonInternal, KeyID: key.ID, kind: errInternal,
+		return repo.Key{}, "", &Refusal{Reason: ReasonInternal, kind: errInternal,
 			cause: fmt.Errorf("open secret of key %s: %w", key.ID, err)}
 	}
 	return key, secret, nil

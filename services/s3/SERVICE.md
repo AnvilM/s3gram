@@ -11,12 +11,9 @@ covers: [services/s3/**]
 Terminates the S3 protocol and owns the catalog of buckets and objects.
 An object is an ordered manifest of blobs kept in `blobstore`; `s3` is the single owner of which blobs are referenced.
 Any S3 client or SDK talks to it.
-It answers statistics about the catalog and its requests.
 
 ## Boundaries
 - Owns: buckets, objects with their headers and user metadata, manifests, blob reference counts, upload intents, multipart uploads and their parts, the outbox of blob deletions, the availability of referenced blobs as `blobstore` published it.
-- Owns the statistics of its own data, computed and served here; no other service reads them (BD-0017).
-- Owns the download counts of objects: they live as long as the object and start over when it is overwritten.
 - Owns the S3 wire format: addressing, XML bodies, error codes, `Range`, conditional requests, `aws-chunked` decoding, integrity checks.
 - Does not evaluate permissions and does not verify signatures: the caller is already authenticated by `gateway` and `iam`.
 - Does not know chunks, encryption or Telegram: bytes go to and come from `blobstore` as blobs under ids chosen here, each written with the name of its bucket.
@@ -27,16 +24,8 @@ It answers statistics about the catalog and its requests.
 ## Interfaces
 - Published through the gateway: the S3 endpoint of `gateway` forwards every S3 request here after `iam` allowed it; routes in `internal/api/api.go`.
 - Published through the gateway for the `master` caller kind: the management routes under `/ctl/v1/s3`, in `internal/api/ctl.go`, on a second server (`S3_CTL_LISTEN_ADDR`).
-- `GET /ctl/v1/s3/stats` answers the current state of the catalog; `GET /ctl/v1/s3/stats/damaged` lists the objects with a blob that is not `ok`, page by page.
-- The figures that need a pass over the whole catalog are reused for 30 seconds; `generated_at` tells when they were computed.
-- `GET /ctl/v1/s3/stats/series` answers the history of the requests: `requests`, `bytes_in`, `bytes_out` and `latency`.
-- The same route answers the hourly [samples](../../docs/shared.md#statistics) `bucket_objects` and `bucket_bytes` (dimension: bucket), `unique_bytes` and `multipart_uploads`.
-- `GET /ctl/v1/s3/stats/objects` lists objects by `downloads`, `bytes_out` or `last_accessed`; the last one puts the longest unaccessed first and includes objects never downloaded.
-- Only `GetObject` counts as a download; the counts are collected in memory and written every `S3_STATS_FLUSH_INTERVAL` and at shutdown.
-- Every request of the S3 server except `/healthz` is counted, one whose answer is aborted included.
-- The counted access key id comes from `X-Owner-Id` and is never evaluated (OBJ-7); a bucket is counted only when it exists.
-- `bytes_in` is counted after `aws-chunked` decoding.
-- `keys_last_used` in the current state is the latest counted time of every access key.
+- The management routes answer what is computed from the catalog, one entity or list per route ([route rules](../../docs/shared.md#management-routes)); they only read.
+- The heavy queries of the catalog are reused for 30 seconds, each on its own.
 - Management routes answer the shared JSON envelope.
 - Supported: create, delete, head and list buckets, bucket location, put, get, head and delete of objects, `ListObjectsV2` and `ListObjectsV1`, `CopyObject`, `DeleteObjects`, and the multipart calls (create, upload part, complete, abort, list parts, list uploads).
 - The `X-Amz-*` query parameters of presigning are ignored by every operation; the signature is `iam`'s concern.
@@ -69,7 +58,6 @@ It answers statistics about the catalog and its requests.
 - OBJ-14: a worker stops only when its context is cancelled; an error ends a round, never the loop.
 - OBJ-15: an outbox row or an intent is removed only after `blobstore` confirmed the deletion of its blob.
 - OBJ-17: management routes are served only by the server of `S3_CTL_LISTEN_ADDR` and require `X-Owner-Id: master`, because every path of the S3 server can name an object.
-- OBJ-18: statistics never fail or delay a request ([../../docs/shared.md](../../docs/shared.md#statistics)).
 - OBJ-19: completing an upload or copying inside a bucket copies no data and never lets a reference count touch zero for a referenced blob; a copy between buckets writes new blobs (BD-0021).
 - OBJ-20: a hidden object is not listed; an unavailable one is never hidden, so a client does not overwrite data that may return.
 - OBJ-21: an erased blob removes every object and part that references it, and no commit references an erased blob.
@@ -110,19 +98,14 @@ It answers statistics about the catalog and its requests.
 - `CHANGE_ME` in the database URL -> the service does not start.
 - One of the two servers fails, an address that cannot be bound included -> both stop and the service exits.
 - A management request without `X-Owner-Id` -> `401 unauthorized`; with another value -> `403 forbidden`.
-- Database unavailable while statistics are read -> `500 internal`.
-- A failed write of download counts keeps them for the next one; a killed process loses the ones not yet written.
-- Downloads of more object versions than the memory bound holds between two writes are dropped and included in `dropped_records`.
+- Database unavailable while a management route is read -> `500 internal`.
 
 ## Code map
 - `cmd/s3/main.go`: wiring, migrations at startup, workers, the `healthcheck` argument.
 - `internal/config/config.go`: configuration and start-up validation.
 - `internal/api/api.go`: addressing and dispatch; `address.go` splits path-style and virtual-host requests.
 - `internal/api/ctl.go`: the management routes, their server handler and the master check.
-- `internal/service/stats.go`, `internal/repo/stats.go`: the statistics of the catalog and the list of damaged objects.
-- `internal/api/traffic.go`, `internal/service/traffic.go`: the counting of requests and its metrics.
-- `internal/service/access.go`, `internal/repo/access.go`: the download counts of objects and their list.
-- `internal/service/snapshots.go`: the gauges that are sampled every hour.
+- `internal/service/catalog.go`, `internal/repo/catalog.go`: what the management routes compute from the catalog, and the cache of its heavy queries.
 - `internal/api/buckets.go`, `objects.go`, `put.go`, `list.go`, `list_v1.go`: the operations and their XML.
 - `internal/api/multipart.go`, `copy.go`, `delete.go`: multipart calls, `CopyObject` with its source conditions, `DeleteObjects`.
 - `internal/api/awschunked.go`, `checksums.go`: body decoding and integrity checks.

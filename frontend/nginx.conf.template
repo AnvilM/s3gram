@@ -1,0 +1,6 @@
+server {
+    listen 3000;
+    root /usr/share/nginx/html;
+    location /ctl/ { proxy_pass ${FRONTEND_API_UPSTREAM}; }
+    location / { try_files $uri /index.html; }
+}

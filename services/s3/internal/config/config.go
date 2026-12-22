@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"project/s3/internal/platform/envcfg"
-	"project/s3/internal/platform/stats"
 )
 
 // Config is the s3 service configuration.
@@ -44,8 +43,6 @@ type Config struct {
 	// OutboxBatch is the number of rows the outbox worker takes per round.
 	OutboxBatch       int
 
-	// Stats configures the flushing and the retention of the counters.
-	Stats stats.Options
 }
 
 // Load reads S3_* and common variables and validates them.
@@ -70,7 +67,6 @@ func Load() (Config, error) {
 		IntentTTL:         r.DurationOr("S3_INTENT_TTL", 24*time.Hour),
 		MultipartTTL:      r.DurationOr("S3_MULTIPART_TTL", 168*time.Hour),
 		OutboxBatch:       r.IntOr("S3_OUTBOX_BATCH", 50),
-		Stats:             stats.LoadOptions(r, "S3"),
 	}
 	if err := r.Err(); err != nil {
 		return Config{}, err
@@ -110,9 +106,6 @@ func Load() (Config, error) {
 	}
 	if c.OutboxBatch <= 0 {
 		errs = append(errs, errors.New("S3_OUTBOX_BATCH must be positive"))
-	}
-	if err := c.Stats.Validate("S3"); err != nil {
-		errs = append(errs, err)
 	}
 
 	// A secret must not be left as the CHANGE_ME placeholder of an env example.
