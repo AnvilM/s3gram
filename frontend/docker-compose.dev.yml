@@ -1,0 +1,15 @@
+# Run from the repository root after the backend stack is up: docker compose --env-file frontend/.env.dev -f frontend/docker-compose.dev.yml up --build
+name: project-frontend-dev
+
+services:
+  frontend:
+    build: { context: ., dockerfile: Dockerfile.dev }
+    env_file: [./.env.dev]
+    ports: ["${FRONTEND_HOST_PORT:-3000}:3000"]
+    volumes: [".:/app", "/app/node_modules"]
+
+# The network of the backend stack, so that the gateway is reachable by name.
+networks:
+  default:
+    name: project-dev_default
+    external: true

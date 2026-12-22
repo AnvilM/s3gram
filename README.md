@@ -40,11 +40,17 @@ python3 tools/docscheck.py affected
 ```sh
 # dev: first copy env/dev.example to env/dev; after the stack is up register a test bot and a test chat through the management API (below)
 cp -r env/dev.example env/dev
+cp frontend/.env.example frontend/.env.dev
 docker compose --env-file env/dev/compose.env -f docker-compose.dev.yml up --build
+# then the frontend (for dev without -d, run it in a second terminal)
+docker compose --env-file frontend/.env.dev -f frontend/docker-compose.dev.yml up --build
 
 # prod: first copy env/prod.example to env/prod and replace all CHANGE_ME placeholders in env/prod/*.env
 cp -r env/prod.example env/prod
+cp frontend/.env.example frontend/.env.prod
 docker compose --env-file env/prod/compose.env -f docker-compose.prod.yml up -d --build
+# then the frontend
+docker compose --env-file frontend/.env.prod -f frontend/docker-compose.prod.yml up -d --build
 ```
 
 - Only `tgpool` has internet access: outbound HTTPS requests to `api.telegram.org`. No incoming ports are exposed except for the `gateway`.
@@ -104,3 +110,6 @@ go get <module>@<version> && go mod tidy
 ```
 
 Commit both `go.mod` and `go.sum` afterwards.
+## Frontend
+
+Vue admin UI in `frontend/`, started by its own `frontend/docker-compose.dev.yml` or `frontend/docker-compose.prod.yml`, which joins the network of the backend stack: start the backend first, and stop the frontend before `down` of the backend. It is served on `FRONTEND_HOST_PORT` (default 3000) and proxies `/ctl` to `FRONTEND_API_UPSTREAM` (both in `frontend/.env.dev` or `frontend/.env.prod`, copied from `frontend/.env.example`). Sign in with `IAM_MASTER_TOKEN`.
