@@ -1,18 +1,18 @@
 ---
 title: "Clearway Design System"
-version: 1.0.0
+version: 1.1.0
 status: authoritative
 language: en (identifiers and code — en)
 audience: [LLM coding agents, frontend engineers, designers]
 stack_assumed: "framework-agnostic: CSS custom properties + plain CSS classes; API examples in TypeScript"
-reference: "vercel.com — monochrome and precision; density, sizes and corner radii reworked"
+reference: "vercel.com — precision and neutral base, with measured color; density, sizes and corner radii reworked"
 themes: [light, dark]
 compliance: "WCAG 2.2 AA"
 ---
 
-# Clearway Design System — v1.0
+# Clearway Design System — v1.1
 
-> **In one line.** A monochrome, precise interface in the spirit of Vercel, but spacious, large and softly rounded: there are few elements on screen, and each one is easy to see and press.
+> **In one line.** A precise, mostly neutral interface in the spirit of Vercel with a few deliberate spots of color, spacious, large and softly rounded: there are few elements on screen, and each one is easy to see and press.
 
 ## Contents
 0. How to use (AI — read first)
@@ -71,6 +71,7 @@ compliance: "WCAG 2.2 AA"
 | Radii | buttons and chips — pill · fields **14** · cards **24** · overlays **32** |
 | Main action | `Button primary` (black or white), **one per screen** |
 | Accent | blue: focus, links, selection, progress. Not a decorative background |
+| Decorative color | `violet`, `pink`, `teal`: marks categories and content, never actions or statuses. **≤ 2 hues per screen** (§3.1.1) |
 | Fonts | `Geist` (everything), `Geist Mono` (code and IDs only) |
 | Density | ≤ 3 blocks on the first screen, ≤ 3 actions per group |
 | We animate | only `transform` and `opacity` (colors — ≤ 150 ms) |
@@ -95,14 +96,14 @@ The project domain is not specified, so the system is **universal**: web apps, d
 | P2 | **Large and distinct** | Text, icons and pills are readable without squinting. |
 | P3 | **Air instead of lines** | Group with spacing and surfaces, not a grid of borders. |
 | P4 | **Soft shape** | Generous rounding, concentric radii. |
-| P5 | **Monochrome with meaning** | Color means action, selection or status. |
+| P5 | **Neutral base, measured color** | Accent and status colors carry meaning; decorative hues help recognize content. Neutrals dominate. |
 | P6 | **Clear without guessing** | Actions have labels, states have words. |
 
 ### 1.3 Reference analysis
 
 | Vercel | Decision in Clearway |
 |---|---|
-| Black-and-white palette, high contrast | **Keep** |
+| Black-and-white palette, high contrast | **Keep** as the base, **add** three decorative hues |
 | Geist, tight large headings | **Keep** (supports Cyrillic) |
 | Thin neutral borders | **Keep**, but fewer |
 | Overloaded screens | **Change**: density budget below |
@@ -120,6 +121,7 @@ The project domain is not specified, so the system is **universal**: web apps, d
 - Table: no more than **5** columns; the rest goes on the detail page.
 - Dashboard: no more than **4** metrics in the first row.
 - Secondary information is revealed on demand (`Disclosure`, detail page).
+- Color budget: ≤ **2** decorative hues per screen (charts: ≤ 3 series), ≤ **1** tinted card per screen, roughly ≤ 10% of the first screen in color.
 
 ---
 
@@ -129,6 +131,7 @@ The project domain is not specified, so the system is **universal**: web apps, d
 - **Headings** are large, `font-weight: 600`, with negative tracking. Body text has normal tracking, no ALL CAPS.
 - **Buttons** are pills. **Fields** are rounded rectangles. **Cards** have a large radius.
 - **Concentricity:** radius of a nested element = parent radius − inner padding (no less than 8 px).
+- **Color** comes in small solid shapes: icon tiles, category avatars, chart series. Page, header, navigation, fields and buttons stay neutral.
 - **No** gradients, glows, glass or background patterns in the interface. On a landing page, one large illustration per section is allowed.
 
 ---
@@ -155,10 +158,27 @@ Two levels: **semantic** (`--bg-surface`, changed by theme) and **scales** (`--s
 | `--action-bg` / `--action-fg` | main button |
 | `--danger-bg` / `--danger-fg` | destructive action button |
 | `--{success,warning,error,info}-fg` / `-bg` | statuses: text or icon / backdrop |
+| `--{violet,pink,teal}-fg` / `-bg` / `-solid` | decorative: text and icons / tinted backdrop / chart series and graphics |
 
 `--border-subtle` is not suitable as the only indicator of an interactive element.
 
-**Contrast has been verified by calculation in both themes:** `--text-*`, `--accent` and `--error-fg` are ≥ 4.5:1 on all four backgrounds; status and button pairs are ≥ 4.5:1; `--border-control` on canvas and surface is ≥ 3:1. A new color MUST pass the same thresholds.
+**Contrast has been verified by calculation in both themes:** `--text-*`, `--accent` and `--error-fg` are ≥ 4.5:1 on all four backgrounds; status and button pairs are ≥ 4.5:1; `--border-control` on canvas and surface is ≥ 3:1. Every decorative `-fg` is ≥ 4.5:1 on all four backgrounds and on its own `-bg`; every `-solid` is ≥ 3:1 on the same backgrounds; all `--text-*` and `--accent` are ≥ 4.5:1 on every decorative `-bg`. A new color MUST pass the same thresholds.
+
+#### 3.1.1 Color layers
+
+| Layer | Colors | Answers | Where |
+|---|---|---|---|
+| Neutral | grays, black, white | structure | everything by default, including `primary` |
+| Accent | blue | "can I interact, what is selected" | links, focus, selection, progress |
+| Status | green, amber, red, blue | "what state is it in" | status badges, banners, field errors |
+| Decorative | violet, pink, teal | "what kind of thing is this" | `IconTile`, `Avatar`, tinted `Card`, charts |
+
+Rules:
+- Decorative hues MUST NOT be used for buttons, links, fields, focus, selection or statuses.
+- A hue is bound to a category (project type, section, person), not to a position in a list. The same thing has the same color on every screen and in both themes.
+- Color is never the only difference: a tile has its own icon, an avatar has initials, a chart series has a text label.
+- There are exactly three hues. With more categories, the rest stay neutral.
+- If a screen looks fine without a colored element and nothing becomes harder to find, leave it neutral.
 
 ### 3.2 Typography
 
@@ -224,7 +244,7 @@ Border 1 px. Focus: `outline: 3px solid var(--accent); outline-offset: 2px`.
 - Set: **Lucide**, `stroke-width: 2`, one for the whole project.
 - Sizes only 20, 24, 32. Color is `currentColor`.
 - An icon without a label is allowed only for universally known actions: close, back, menu, search, "more". `aria-label` is required.
-- No decorative icons next to every item and heading.
+- No decorative icons next to every item and heading. An `IconTile` is allowed where the icon and hue identify a category (§6.25).
 
 ### 3.9 Grid
 
@@ -363,13 +383,15 @@ A native 24 px input inside `<label class="choice">`; the whole row is clickable
 A filter: `<button aria-pressed>`, height 44; selected — checkmark + inverted fill. No more than 5 in a row.
 
 ### 6.10 Badge — `.badge`
-A status, not a button. Height **32**, text 15/500. Variants `.is-success|warning|error|info`. Always contains a word: "Error", not just a red dot.
+A status, not a button. Height **32**, text 15/500. Variants `.is-success|warning|error|info`. Always contains a word: "Error", not just a red dot. Badges do not take decorative hues, so a colored badge always means a state.
 
 ### 6.11 Card — `.card`
 Radius 24, padding 24/32, `--border-subtle` border, no shadow. A clickable card is `<a class="card card-link">` with no nested buttons. A card inside a card is forbidden; only a `.panel` is allowed inside.
 
+`.card.is-tinted.hue-*` is a highlighted card: tinted background, no border. At most one per screen, for the block that should be noticed first (a landing benefit, onboarding, a featured item). Not for forms, errors or warnings.
+
 ### 6.12 ListRow — `.row`
-Height ≥ 72: [24 icon or 44 avatar] · title 17/500 + description 15 · on the right a badge **or** a value **or** an action. Rows are combined into a `.list` with dividers.
+Height ≥ 72: [24 icon, 44 `IconTile` or 44 avatar] · title 17/500 + description 15 · on the right a badge **or** a value **or** an action. Rows are combined into a `.list` with dividers.
 
 ### 6.13 Tabs
 2–5 sections, height 52, 3 px indicator. `role="tablist"`, arrow keys switch tabs. No counters on every tab.
@@ -407,10 +429,24 @@ Supplementary explanation only, 15 px text. Important information in a tooltip i
 ≤ 5 columns, rows ≥ 60, text 16, headers 15/500 without ALL CAPS. Numbers are right-aligned. Below 640 it turns into a `.list`.
 
 ### 6.23 Metric
-15 label → h1 value with `tabular-nums` → change in words ("+12% this week"). Charts: ≤ 3 series, labels ≥ 15 px.
+15 label → h1 value with `tabular-nums` → change in words ("+12% this week"). Charts: ≤ 3 series, labels ≥ 15 px. A single series uses `--chart-1`; further series use `--chart-2` and `--chart-3`, each with a text label or a distinct line style. Metric values stay neutral.
 
 ### 6.24 Avatar and Divider
-Avatar 44 or 64 px, round. Divider 1 px `--border-subtle`, only inside lists and menus.
+Avatar 44 or 64 px, round; without a photo, initials on a decorative tint (`.avatar.hue-*`), neutral if no hue is assigned. Divider 1 px `--border-subtle`, only inside lists and menus.
+
+### 6.25 IconTile — `.tile`
+**Purpose:** recognize a category at a glance. Not a button.
+**Anatomy:** a 44 px (or 64 px, `.tile-lg`) square, radius 14 (18), a 24 (32) icon in the hue's `-fg` on its `-bg`.
+```html
+<span class="tile hue-violet" aria-hidden="true"><svg class="icon icon-md">…</svg></span>
+```
+The category MUST also be readable as text nearby. Without `.hue-*` the tile is neutral.
+
+```ts
+type Hue = 'violet' | 'pink' | 'teal';
+// One map per project; categories not listed stay neutral.
+const categoryHue: Partial<Record<Category, Hue>> = { shop: 'violet', blog: 'pink', api: 'teal' };
+```
 
 ---
 
@@ -430,9 +466,9 @@ main (.container)
 
 | ID | Container | Composition |
 |---|---|---|
-| `PATTERN-landing` | wide | hero (display, ≤ 2 lg buttons) → up to 3 benefit cards → one demo → CTA |
+| `PATTERN-landing` | wide | hero (display, ≤ 2 lg buttons) → up to 3 benefit cards with `IconTile` (one MAY be tinted) → one demo → CTA |
 | `PATTERN-auth` | narrow | one card: h1, ≤ 2 fields, primary block, one link |
-| `PATTERN-list` | content | h1 + "Create" → search + ≤ 5 chips → `.list` → "Show more" |
+| `PATTERN-list` | content | h1 + "Create" → search + ≤ 5 chips → `.list` (tiles by category) → "Show more" |
 | `PATTERN-detail` | content | back → h1 + badge → primary → 1–3 cards → `Disclosure` for technical data |
 | `PATTERN-dashboard` | wide | h1 → ≤ 4 `Metric` → one main chart or list → "All events" |
 | `PATTERN-settings` | narrow | a card per topic; `Switch` saves immediately, forms save with a button in the card |
@@ -504,6 +540,10 @@ src/
   --warning-fg:#8A4B00; --warning-bg:#FFF1DB;
   --error-fg:#B4141E;   --error-bg:#FDECEC;
   --info-fg:#0054C2;    --info-bg:#E8F1FF;
+  --violet-fg:#6B2FD6; --violet-bg:#F1EAFE; --violet-solid:#8B52F0;
+  --pink-fg:#B01A66;   --pink-bg:#FDEAF3;   --pink-solid:#DB2F83;
+  --teal-fg:#00695F;   --teal-bg:#E0F5F2;   --teal-solid:#0B8A7D;
+  --chart-1:var(--accent); --chart-2:var(--pink-solid); --chart-3:var(--teal-solid);
   --scrim:rgb(0 0 0 / .45);
   --shadow-float:0 8px 24px rgb(0 0 0 / .12);
   --shadow-modal:0 24px 64px rgb(0 0 0 / .22);
@@ -542,6 +582,9 @@ src/
   --warning-fg:#FFC266; --warning-bg:#2E2008;
   --error-fg:#FF8A8F;   --error-bg:#33100F;
   --info-fg:#7DB5FF;    --info-bg:#0C203B;
+  --violet-fg:#B99BFF; --violet-bg:#21163A; --violet-solid:#9A72F5;
+  --pink-fg:#FF8CC3;   --pink-bg:#351224;   --pink-solid:#EC5A9E;
+  --teal-fg:#4FD8C6;   --teal-bg:#082A27;   --teal-solid:#22B5A4;
   --scrim:rgb(0 0 0 / .7);
 }
 @media (min-width:640px)  { :root { --gutter:32px; } }
@@ -666,6 +709,20 @@ textarea.input { min-block-size:8rem; resize:vertical; }
   border:1px solid var(--border-subtle); border-radius:var(--radius-xl); }
 .panel { padding:var(--space-4); background:var(--bg-subtle); border-radius:var(--radius-lg); }
 .card-link { color:inherit; text-decoration:none; }
+
+.hue-violet { --hue-fg:var(--violet-fg); --hue-bg:var(--violet-bg); }
+.hue-pink { --hue-fg:var(--pink-fg); --hue-bg:var(--pink-bg); }
+.hue-teal { --hue-fg:var(--teal-fg); --hue-bg:var(--teal-bg); }
+.tile,.avatar { display:inline-grid; place-items:center; flex:none;
+  inline-size:var(--control-sm); block-size:var(--control-sm);
+  background:var(--hue-bg,var(--bg-subtle)); color:var(--hue-fg,var(--text-primary)); }
+.tile { border-radius:var(--radius-md); }
+.tile-lg { inline-size:4rem; block-size:4rem; border-radius:var(--radius-lg); }
+.avatar { border-radius:50%; font-size:var(--text-meta); font-weight:600; object-fit:cover; }
+.avatar-lg { inline-size:4rem; block-size:4rem; font-size:var(--text-body); }
+.card.is-tinted { background:var(--hue-bg,var(--bg-subtle)); border-color:transparent; }
+.card.is-tinted .t-meta { color:var(--text-secondary); }
+.card.is-tinted .tile { background:var(--bg-surface); }
 @media (hover:hover) { .card-link:hover { border-color:var(--border-control); } }
 @media (min-width:640px) { .card { padding:var(--space-6); } }
 
@@ -728,9 +785,10 @@ textarea.input { min-block-size:8rem; resize:vertical; }
   <div><button type="button" class="btn btn-primary">Create project</button></div>
   <ul class="list">
     <li class="row">
+      <span class="tile hue-violet" aria-hidden="true"><svg class="icon icon-md"><!-- Lucide shopping-bag --></svg></span>
       <div class="row-main">
         <div><a href="/p/1">Online store</a></div>
-        <div class="t-meta">Updated 2 hours ago</div>
+        <div class="t-meta">Shop · updated 2 hours ago</div>
       </div>
       <span class="badge is-success">Running</span>
     </li>
@@ -755,6 +813,8 @@ textarea.input { min-block-size:8rem; resize:vertical; }
 10. Meaning conveyed by color alone.
 11. Clickable `div`s; removing the focus ring.
 12. Decorative gradients, grids, glows.
+13. Decorative hues on buttons, links, fields or statuses.
+14. More than two decorative hues on a screen (charts excepted), or colors assigned by list position.
 
 ### 13.2 ALWAYS
 1. One clear goal per screen.
@@ -762,6 +822,7 @@ textarea.input { min-block-size:8rem; resize:vertical; }
 3. Loading, empty and error.
 4. A label for any non-obvious action.
 5. When in doubt, add air and remove an element.
+6. The same category, the same hue, everywhere.
 
 ---
 
@@ -772,6 +833,7 @@ textarea.input { min-block-size:8rem; resize:vertical; }
 - [ ] States from §6.0; loading, empty, error
 - [ ] Keyboard, visible focus, screen reader names
 - [ ] Light and dark themes
+- [ ] Color budget §1.4 and layer rules §3.1.1 are met
 - [ ] 320 px, 1440 px and 200% zoom
 - [ ] Reduced motion
 - [ ] Long Russian text breaks nothing
@@ -788,6 +850,7 @@ textarea.input { min-block-size:8rem; resize:vertical; }
 | Input | `TextField`, `Select`, `Combobox` |
 | Selection | `Checkbox`, `Radio`, `Switch`, `SegmentedControl`, `Chip` |
 | Status | `Badge` |
+| Category, identity | `IconTile`, `Avatar` |
 | Grouping | `Card`, `ListRow`, `Tabs`, `Disclosure` |
 | Overlay | `Dialog`/`Sheet`, `Menu`, `Tooltip` |
 | Message | `Toast` (temporary), `Banner` (persistent) |
@@ -802,7 +865,8 @@ textarea.input { min-block-size:8rem; resize:vertical; }
   "iconPx": [20, 24, 32],
   "radiusPx": { "sm": 10, "md": 14, "lg": 18, "xl": 24, "2xl": 32, "full": 999 },
   "breakpointsPx": { "md": 640, "lg": 1024 },
-  "density": { "primaryPerView": 1, "actionsPerGroup": 3, "blocksFirstScreen": 3, "tableColumns": 5 },
+  "density": { "primaryPerView": 1, "actionsPerGroup": 3, "blocksFirstScreen": 3, "tableColumns": 5, "huesPerView": 2, "tintedCardsPerView": 1 },
+  "decorativeHues": ["violet", "pink", "teal"],
   "durationMs": { "fast": 120, "base": 200, "slow": 320 }
 }
 ```
@@ -814,4 +878,5 @@ textarea.input { min-block-size:8rem; resize:vertical; }
 4. Update the version (semver).
 
 ### 15.4 Changelog
+- **1.1.0** — decorative color layer: hues violet, pink, teal; chart tokens; `IconTile`; tinted `Card`; colored avatar fallback; color budget. Existing tokens and classes are unchanged.
 - **1.0.0** — first version.
