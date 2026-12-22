@@ -1,4 +1,4 @@
-# Project: S3 over Telegram
+# Project: s3gram
 
 Product-level design of the system built in this repository.
 Read it before adding or reshaping a service.
