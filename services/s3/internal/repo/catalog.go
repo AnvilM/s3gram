@@ -17,6 +17,8 @@ type BucketSummary struct {
 	// LastModified is nil when the bucket holds no object.
 	LastModified *time.Time
 	Uploads      int64
+	// DamagedObjects counts the objects of the bucket that hold a blob that is not ok.
+	DamagedObjects int64
 }
 
 // SizeClass counts the objects of one size class.
@@ -70,7 +72,9 @@ type QueueAge struct {
 type Availability struct {
 	UnavailableBlobs int64
 	HiddenBlobs      int64
-	AffectedObjects  int64
+	// UnavailableObjects and HiddenObjects split the objects as DamagedObject.State does.
+	UnavailableObjects int64
+	HiddenObjects      int64
 }
 
 // DamagedObject is an object with a blob that is not ok.
@@ -108,15 +112,24 @@ func collect[T any](ctx context.Context, r *Repo, what string, scan func(pgx.Row
 // BucketSummaries sums up every bucket, in name order.
 func (r *Repo) BucketSummaries(ctx context.Context) ([]BucketSummary, error) {
 	return collect(ctx, r, "bucket summaries", func(rows pgx.Rows, b *BucketSummary) error {
-		return rows.Scan(&b.Name, &b.Objects, &b.Bytes, &b.LastModified, &b.Uploads)
+		return rows.Scan(&b.Name, &b.Objects, &b.Bytes, &b.LastModified, &b.Uploads, &b.DamagedObjects)
 	}, `
-SELECT b.name, COALESCE(o.objects, 0), COALESCE(o.bytes, 0), o.last_modified, COALESCE(u.uploads, 0)
+SELECT b.name, COALESCE(o.objects, 0), COALESCE(o.bytes, 0), o.last_modified, COALESCE(u.uploads, 0),
+       COALESCE(d.damaged, 0)
 FROM buckets b
 LEFT JOIN (
     SELECT bucket_id, count(*) AS objects, sum(size)::bigint AS bytes, max(last_modified) AS last_modified
     FROM objects GROUP BY bucket_id
 ) o ON o.bucket_id = b.id
 LEFT JOIN (SELECT bucket_id, count(*) AS uploads FROM multipart_uploads GROUP BY bucket_id) u ON u.bucket_id = b.id
+LEFT JOIN (
+    SELECT o.bucket_id, count(DISTINCT o.id) AS damaged
+    FROM blob_states s
+    JOIN manifest_entries m ON m.blob_id = s.blob_id
+    JOIN objects o ON o.id = m.object_id
+    WHERE s.state <> 'ok'
+    GROUP BY o.bucket_id
+) d ON d.bucket_id = b.id
 ORDER BY b.name`)
 }
 
@@ -124,14 +137,21 @@ ORDER BY b.name`)
 func (r *Repo) BucketSummary(ctx context.Context, name string) (BucketSummary, error) {
 	var b BucketSummary
 	err := r.pool.QueryRow(ctx, `
-SELECT b.name, o.objects, o.bytes, o.last_modified, u.uploads
+SELECT b.name, o.objects, o.bytes, o.last_modified, u.uploads, d.damaged
 FROM buckets b
 CROSS JOIN LATERAL (
     SELECT count(*) AS objects, COALESCE(sum(size), 0)::bigint AS bytes, max(last_modified) AS last_modified
     FROM objects WHERE bucket_id = b.id
 ) o
 CROSS JOIN LATERAL (SELECT count(*) AS uploads FROM multipart_uploads WHERE bucket_id = b.id) u
-WHERE b.name = $1`, name).Scan(&b.Name, &b.Objects, &b.Bytes, &b.LastModified, &b.Uploads)
+CROSS JOIN LATERAL (
+    SELECT count(DISTINCT o.id) AS damaged
+    FROM blob_states s
+    JOIN manifest_entries m ON m.blob_id = s.blob_id
+    JOIN objects o ON o.id = m.object_id
+    WHERE s.state <> 'ok' AND o.bucket_id = b.id
+) d
+WHERE b.name = $1`, name).Scan(&b.Name, &b.Objects, &b.Bytes, &b.LastModified, &b.Uploads, &b.DamagedObjects)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return BucketSummary{}, ErrBucketNotFound
 	}
@@ -226,9 +246,15 @@ func (r *Repo) Availability(ctx context.Context) (Availability, error) {
 	err := r.pool.QueryRow(ctx, `
 SELECT (SELECT count(*) FROM blob_states WHERE state = 'unavailable'),
        (SELECT count(*) FROM blob_states WHERE state = 'hidden'),
-       (SELECT count(DISTINCT m.object_id) FROM manifest_entries m
-        JOIN blob_states s ON s.blob_id = m.blob_id AND s.state <> 'ok')`).
-		Scan(&a.UnavailableBlobs, &a.HiddenBlobs, &a.AffectedObjects)
+       (SELECT count(*) FROM (
+            SELECT m.object_id FROM manifest_entries m
+            JOIN blob_states s ON s.blob_id = m.blob_id AND s.state <> 'ok'
+            GROUP BY m.object_id HAVING NOT bool_or(s.state = 'hidden')) unavailable),
+       (SELECT count(*) FROM (
+            SELECT m.object_id FROM manifest_entries m
+            JOIN blob_states s ON s.blob_id = m.blob_id AND s.state <> 'ok'
+            GROUP BY m.object_id HAVING bool_or(s.state = 'hidden')) hidden)`).
+		Scan(&a.UnavailableBlobs, &a.HiddenBlobs, &a.UnavailableObjects, &a.HiddenObjects)
 	if err != nil {
 		return Availability{}, fmt.Errorf("select availability: %w", err)
 	}

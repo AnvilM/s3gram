@@ -13,5 +13,289 @@
     "badToken": "The token was rejected. Check it and paste it again.",
     "serverDown": "The server is not responding. Check that the service is running.",
     "retry": "Retry"
+  },
+  "unit": {
+    "b": "B",
+    "kb": "KB",
+    "mb": "MB",
+    "gb": "GB",
+    "tb": "TB"
+  },
+  "nav": {
+    "overview": "Overview",
+    "buckets": "Buckets",
+    "keys": "Keys",
+    "pool": "Pool",
+    "storage": "Storage",
+    "menu": "Main menu",
+    "collapse": "Collapse panel",
+    "expand": "Expand panel",
+    "signOut": "Sign out"
+  },
+  "theme": {
+    "change": "Change theme",
+    "options": "Theme options",
+    "light": "Light",
+    "dark": "Dark",
+    "device": "Device"
+  },
+  "section": {
+    "notBuilt": "This section is not built yet"
+  },
+  "home": {
+    "title": "Storage status",
+    "updatedNow": "Updated just now",
+    "updated": "Updated {time}",
+    "checkPool": "Check pool",
+    "ok": {
+      "title": "Everything works",
+      "text": "Bots answer, copies are made, queues are empty."
+    },
+    "more": "More notifications: {n}",
+    "action": {
+      "replaceToken": "Replace token",
+      "openBot": "Open bot",
+      "openChat": "Open chat",
+      "openLinks": "Open links",
+      "checkPool": "Check pool",
+      "configurePlacement": "Configure placement",
+      "openStorage": "Open storage",
+      "showErrors": "Show errors",
+      "openPool": "Open pool",
+      "openLimits": "Open limits",
+      "openBuckets": "Open buckets",
+      "openKeys": "Open keys",
+      "retry": "Retry",
+      "addBot": "Add bot"
+    },
+    "scope": {
+      "default": "the default set",
+      "bucket": "the set of bucket “{bucket}”"
+    },
+    "level": {
+      "info": "For information",
+      "warning": "Attention",
+      "error": "Error"
+    },
+    "badge": {
+      "working": "Working",
+      "available": "Available",
+      "tokenRejected": "Token rejected",
+      "forbidden": "Forbidden",
+      "notFound": "Not found",
+      "noChatRights": "No chat rights",
+      "noPostRight": "No post right",
+      "noDeleteRight": "No delete right",
+      "unchecked": "Not checked",
+      "unknown": "Unknown",
+      "paused": "Pause {duration}",
+      "hasUnavailable": "Has unavailable"
+    },
+    "count": {
+      "objects": "{n} object|{n} objects",
+      "blocks": "{n} block|{n} blocks",
+      "files": "{n} file|{n} files",
+      "groups": "{n} group|{n} groups",
+      "chats": "{n} chat|{n} chats",
+      "links": "{n} link|{n} links",
+      "records": "{n} record|{n} records",
+      "events": "{n} event|{n} events"
+    },
+    "metric": {
+      "data": "Data",
+      "objects": "Objects",
+      "copies": "Copies",
+      "dedup": "Deduplication",
+      "inTelegram": "in Telegram {size}",
+      "inBuckets": "in {n} bucket|in {n} buckets",
+      "allCopied": "all groups have a copy",
+      "saved": "saved",
+      "noData": "no data",
+      "noStorageChat": "no storage chat",
+      "noCopyBot": "no copy bot",
+      "withoutCopy": "{n} group without a copy|{n} groups without a copy",
+      "unavailable": "{n} unavailable|{n} unavailable",
+      "hidden": "{n} hidden|{n} hidden"
+    },
+    "pool": {
+      "title": "Telegram pool",
+      "bot": "Bot, {chats}",
+      "inbox": "Inbox chat",
+      "storage": "Storage chat",
+      "noData": "No data"
+    },
+    "task": {
+      "title": "Background tasks",
+      "copying": "Copying",
+      "repair": "Repair",
+      "deletion": "Deletion",
+      "writing": "Writing",
+      "empty": "Queue is empty",
+      "noData": "No data",
+      "postponed": "{n} postponed|{n} postponed",
+      "failed": "{n} failed|{n} failed",
+      "queued": "{n} queued|{n} queued",
+      "uploads": "{n} upload|{n} uploads"
+    },
+    "chart": {
+      "title": "Written in 7 days, GB",
+      "label": "Written per day, GB: {values}"
+    },
+    "buckets": {
+      "title": "Buckets",
+      "noData": "No data",
+      "empty": "No buckets yet"
+    },
+    "mode": {
+      "down": {
+        "title": "Server is not responding",
+        "text": "Check that the services are running."
+      },
+      "load": {
+        "title": "Loading status"
+      },
+      "new": {
+        "title": "The pool is empty",
+        "text": "Add a Telegram bot and chat to start storing data."
+      }
+    },
+    "toast": {
+      "checked": "Pool checked: {links}.",
+      "checkFailed": "Could not check the pool. Try again later."
+    },
+    "notice": {
+      "botTokenRejected": {
+        "title": "Token of bot “{bot}” is rejected",
+        "text": "Telegram answered unauthorized. Replace the bot token."
+      },
+      "botForbidden": {
+        "title": "Bot “{bot}” is denied access",
+        "text": "Telegram answered forbidden. Check whether the bot is blocked."
+      },
+      "chatNotFound": {
+        "title": "Chat “{chat}” is not found",
+        "text": "The chat is deleted or has none of the bots. Telegram does not tell these cases apart."
+      },
+      "botNotAdmin": {
+        "title": "Bot “{bot}” is not a chat administrator",
+        "text": "The link with “{chat}” does not work: make the bot an administrator."
+      },
+      "botCannotPost": {
+        "title": "Bot “{bot}” cannot write to the chat",
+        "text": "Grant the right to post in “{chat}”."
+      },
+      "botCannotDelete": {
+        "title": "Bot “{bot}” cannot delete messages",
+        "text": "Deleted files may stay in Telegram. Chat: “{chat}”."
+      },
+      "linkUnchecked": {
+        "title": "A bot–chat link is not checked",
+        "text": "“{bot}” and “{chat}” are waiting for a check."
+      },
+      "noUploadBot": {
+        "title": "Upload is unavailable: no upload bot",
+        "text": "Assign an upload bot in {scope}."
+      },
+      "noInboxChat": {
+        "title": "Upload is unavailable: no inbox chat",
+        "text": "Add an inbox chat to {scope}."
+      },
+      "inboxWithoutBot": {
+        "title": "Inbox chat without a working upload bot",
+        "text": "No upload bot writes to “{chat}”."
+      },
+      "noStorageChat": {
+        "title": "Copies are not made: no storage chat",
+        "text": "Add at least one storage chat to {scope}."
+      },
+      "noCopyBot": {
+        "title": "Copies are not made: no copy bot",
+        "text": "Assign a copy bot in {scope}."
+      },
+      "storageWithoutBot": {
+        "title": "Storage chat without a working copy bot",
+        "text": "New copies will not reach “{chat}”."
+      },
+      "copySourceUnreachable": {
+        "title": "Copy bots cannot see a source",
+        "text": "There is nowhere to forward files to “{chat}” from."
+      },
+      "objectsUnavailable": {
+        "title": "{n} object cannot be read now|{n} objects cannot be read now",
+        "text": "Without a readable copy: {blocks}. Restore access to the chats."
+      },
+      "objectsHidden": {
+        "title": "{n} object is hidden|{n} objects are hidden",
+        "text": "Hidden because their chats left the placement: {blocks}."
+      },
+      "missingCopies": {
+        "title": "{n} file group has no copy|{n} file groups have no copy",
+        "text": "Copying runs in the background. Until it ends there is a risk of loss."
+      },
+      "copiesParked": {
+        "title": "Copying is postponed for {n} group|Copying is postponed for {n} groups",
+        "text": "They wait for a pool change: a chat or a bot is missing."
+      },
+      "repairWaiting": {
+        "title": "Repair is waiting: {n} group|Repair is waiting: {n} groups",
+        "text": "Damaged copies are due for repair."
+      },
+      "purgeFailed": {
+        "title": "Cleanup could not delete {n} group|Cleanup could not delete {n} groups",
+        "text": "These file groups need attention."
+      },
+      "deletesRefused": {
+        "title": "Telegram refused to delete {n} file|Telegram refused to delete {n} files",
+        "text": "There will be no retries: delete the messages by hand."
+      },
+      "deleteQueueGrowing": {
+        "title": "The deletion queue is growing",
+        "text": "In the queue: {files}. The oldest waits {age}."
+      },
+      "botRateLimited": {
+        "title": "Telegram limited “{bot}”",
+        "text": "The bot is paused, time left: {duration}. Uploads will wait."
+      },
+      "chatSendLimit": {
+        "title": "The send limit of a chat is reached",
+        "text": "{sends} of {limit} messages per minute for “{chat}”."
+      },
+      "unfinishedUploads": {
+        "title": "Unfinished uploads: {n}|Unfinished uploads: {n}",
+        "text": "Parts: {parts}, size: {size}. Age of the oldest: {age}."
+      },
+      "writesDelayed": {
+        "title": "Unfinished writes are delayed",
+        "text": "Write intents: {records}. Age of the oldest: {age}."
+      },
+      "poolEventsStuck": {
+        "title": "Pool events are not delivered",
+        "text": "tgpool: {rows} queued, the oldest for {age}. Check Redis."
+      },
+      "storageEventsStuck": {
+        "title": "Storage events are not delivered",
+        "text": "blobstore: {rows} queued, the oldest for {age}."
+      },
+      "s3EventsStuck": {
+        "title": "S3 events are not delivered",
+        "text": "s3: {rows} queued, attempts: {attempts}."
+      },
+      "blobstoreDown": {
+        "title": "Service blobstore is not responding",
+        "text": "Data about copies and size is stale. Placement is unavailable."
+      },
+      "tgpoolDown": {
+        "title": "Service tgpool is not responding",
+        "text": "The pool state is unknown. New writes may fail."
+      },
+      "s3Down": {
+        "title": "Service s3 is not responding",
+        "text": "No data about objects and buckets."
+      },
+      "noActiveKeys": {
+        "title": "No active access keys",
+        "text": "S3 clients will not be able to connect."
+      }
+    }
   }
 }

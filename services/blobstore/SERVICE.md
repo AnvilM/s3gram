@@ -29,7 +29,7 @@ Namespaces say which bots upload and forward and which chats hold the data of a 
 - Never sees an object, only blobs; one object is a list of blobs held by `s3`.
 
 ## Interfaces
-- Published through the gateway for the `master` caller kind: the namespace routes under `/ctl/v1/storage/namespaces`, where the four member lists are replaced together and warnings have their own route.
+- Published through the gateway for the `master` caller kind: the namespace routes under `/ctl/v1/storage/namespaces`, where the four member lists are replaced together, and `/ctl/v1/storage/warnings`, one list of warnings for all namespaces.
 - Published through the gateway for the same caller kind: the read-only routes of `internal/api/storage.go`, one list or one set of figures each ([route rules](../../docs/shared.md#management-routes)).
 - `GET /ctl/v1/storage/history` computes written, deleted and live blobs and bytes from the blob rows, tombstones included, per `hour` or `day`; a blob without a plaintext size is left out.
 - Internal (`/internal/v1/*`), routes in `internal/api/api.go`: write, read a range and delete a blob, and the capacity for a new write, called by `s3`.
@@ -129,7 +129,7 @@ Namespaces say which bots upload and forward and which chats hold the data of a 
 - `internal/service/availability.go`: the availability worker and the pages of blob states.
 - `internal/service/poolhealth.go`: the pool health watcher, the pool event handler, publication of the placement.
 - `internal/service/placement.go`: the registry and namespaces as one snapshot, readability and source order.
-- `internal/service/namespaces.go`: reading, writing and erasing namespaces, their warnings.
+- `internal/service/namespaces.go`: reading, writing and erasing namespaces; the warnings of all namespaces, served at `/ctl/v1/storage/warnings`.
 - `internal/sealed/sealed.go`: the chunk file format, range planning, frame decryption; depends on the standard library only.
 - `internal/keys/keys.go`: derivation of the wrapping key, data key generation, wrapping.
 - `internal/repo/repo.go`, `internal/repo/namespaces.go`, `internal/repo/repair.go`, `internal/repo/availability.go`, `internal/repo/events.go`, `internal/repo/db.go`: queries, namespaces, the repair schedule, availability, the outbox, pool, migrations.

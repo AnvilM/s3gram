@@ -23,11 +23,12 @@ Which bots and chats serve a bucket, where the copies of a stored file are kept 
 - The role of a chat of a namespace is its type in the registry.
 
 ## Warnings
-A namespace is shown with a warning for each of these:
-- no upload bot or no inbox chat, so uploads are unavailable;
-- no storage chat, or storage chats and no copy bot, so no copies are made;
-- an inbox chat without a healthy upload bot, or a storage chat without a healthy copy bot;
-- a storage chat for which no copy bot reaches another chat of the namespace.
+One list holds the warnings of all namespaces, those of the default namespace first.
+Each warning is a code with its namespace and, when it concerns one chat, that chat:
+- `no_upload_bot`, `no_inbox_chat`: uploads are unavailable;
+- `no_storage_chat`, or `no_copy_bot` when there are storage chats: no copies are made;
+- `inbox_without_upload_bot`, `storage_without_copy_bot`: the chat has no healthy bot of that role;
+- `copy_source_unreachable`: no copy bot reaches both this storage chat and another chat of the namespace.
 
 ## Requirements
 - A file is present when its state is `ok` and its chat is in the namespace.

@@ -22,6 +22,18 @@ func (a *handler) listNamespaces(w http.ResponseWriter, r *http.Request) error {
 	return nil
 }
 
+func (a *handler) listWarnings(w http.ResponseWriter, r *http.Request) error {
+	if err := requireMaster(r); err != nil {
+		return err
+	}
+	warnings, err := a.namespaces.Warnings()
+	if err != nil {
+		return err
+	}
+	httpx.WriteJSON(w, http.StatusOK, listResponse[service.Warning]{Items: warnings})
+	return nil
+}
+
 // namespaceBucket returns the bucket of a namespace route, empty for the default namespace, after checking the
 // identity and the name.
 func namespaceBucket(r *http.Request) (string, error) {
@@ -47,19 +59,6 @@ func (a *handler) getNamespace(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	httpx.WriteJSON(w, http.StatusOK, ns)
-	return nil
-}
-
-func (a *handler) namespaceWarnings(w http.ResponseWriter, r *http.Request) error {
-	bucket, err := namespaceBucket(r)
-	if err != nil {
-		return err
-	}
-	warnings, err := a.namespaces.Warnings(bucket)
-	if err != nil {
-		return err
-	}
-	httpx.WriteJSON(w, http.StatusOK, listResponse[string]{Items: warnings})
 	return nil
 }
 

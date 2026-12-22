@@ -34,7 +34,8 @@ type DeleteError struct {
 
 // DeleteQueueStats describes the deletion queue as a whole.
 type DeleteQueueStats struct {
-	// OldestAgeSeconds is the age of the oldest row; null when the queue is empty.
+	// OldestAgeSeconds is the age of the oldest row that is still waiting, that is not failed; null when no row is
+	// waiting.
 	OldestAgeSeconds *float64 `json:"oldest_age_seconds"`
 	Attempts         int64    `json:"attempts"`
 }
@@ -84,7 +85,8 @@ func (ctl *Control) DeleteErrors(ctx context.Context) ([]DeleteError, error) {
 	return out, nil
 }
 
-// DeleteQueue returns the age and the attempts of the deletion queue.
+// DeleteQueue returns the age of the oldest row that is still waiting, that is not failed, and the attempts of
+// all rows of the deletion queue.
 func (ctl *Control) DeleteQueue(ctx context.Context) (DeleteQueueStats, error) {
 	oldest, attempts, err := ctl.repo.DeleteQueue(ctx)
 	if err != nil {

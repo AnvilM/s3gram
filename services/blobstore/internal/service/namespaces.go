@@ -40,6 +40,26 @@ type Namespace struct {
 	UpdatedAt time.Time `json:"updated_at"`
 }
 
+// Warning says what keeps a namespace from doing its work.
+type Warning struct {
+	// Bucket is null for the default namespace.
+	Bucket *string `json:"bucket"`
+	Code   string  `json:"code"`
+	// ChatID is null when the warning is about the namespace as a whole.
+	ChatID *int64 `json:"chat_id"`
+}
+
+// The codes of a Warning.
+const (
+	warnNoUploadBot           = "no_upload_bot"
+	warnNoInboxChat           = "no_inbox_chat"
+	warnNoStorageChat         = "no_storage_chat"
+	warnNoCopyBot             = "no_copy_bot"
+	warnInboxWithoutUploadBot = "inbox_without_upload_bot"
+	warnStorageWithoutCopyBot = "storage_without_copy_bot"
+	warnCopySourceUnreachable = "copy_source_unreachable"
+)
+
 func errPlacementUnknown() error {
 	return httpx.UpstreamUnavailable(http.StatusServiceUnavailable, "pool health is not read yet")
 }
@@ -70,18 +90,18 @@ func (h *PoolHealth) Namespace(bucket string) (Namespace, error) {
 	return p.describe(n), nil
 }
 
-// Warnings says why the namespace of a bucket, or the default one for an empty bucket, does not do all of its
-// work. The result is never nil.
-func (h *PoolHealth) Warnings(bucket string) ([]string, error) {
+// Warnings says why namespaces do not do all of their work, those of the default namespace first. The result is
+// never nil.
+func (h *PoolHealth) Warnings() ([]Warning, error) {
 	p, ok := h.current()
 	if !ok {
 		return nil, errPlacementUnknown()
 	}
-	n, ok := p.byBucket[bucket]
-	if !ok {
-		return nil, httpx.NotFound("namespace not found")
+	out := []Warning{}
+	for _, n := range p.namespaces {
+		out = append(out, p.warnings(n)...)
 	}
-	return p.warnings(n), nil
+	return out, nil
 }
 
 // PutNamespace replaces the members of the namespace of a bucket, or of the default one for an empty bucket, and
@@ -204,19 +224,30 @@ func (p *placement) describe(n *namespace) Namespace {
 	return out
 }
 
-// warnings lists what keeps a namespace from doing its work. The result is never nil.
-func (p *placement) warnings(n *namespace) []string {
-	out := []string{}
+// warnings lists what keeps a namespace from doing its work.
+func (p *placement) warnings(n *namespace) []Warning {
+	var out []Warning
+	var bucket *string
+	if n.bucket != "" {
+		name := n.bucket
+		bucket = &name
+	}
+	warn := func(code string) {
+		out = append(out, Warning{Bucket: bucket, Code: code})
+	}
+	warnChat := func(code string, chatID int64) {
+		out = append(out, Warning{Bucket: bucket, Code: code, ChatID: &chatID})
+	}
 	if len(n.uploadBots) == 0 {
-		out = append(out, "no upload bot: uploads are unavailable")
+		warn(warnNoUploadBot)
 	}
 	if len(n.inboxChats) == 0 {
-		out = append(out, "no inbox chat: uploads are unavailable")
+		warn(warnNoInboxChat)
 	}
 	if len(n.storageChats) == 0 {
-		out = append(out, "no storage chat: no copies are made")
+		warn(warnNoStorageChat)
 	} else if len(n.copyBots) == 0 {
-		out = append(out, "no copy bot: no copies are made")
+		warn(warnNoCopyBot)
 	}
 	linked := func(bots []int64, chatID int64) bool {
 		return slices.ContainsFunc(bots, func(b int64) bool { return p.healthyLink(b, chatID) })
@@ -224,7 +255,7 @@ func (p *placement) warnings(n *namespace) []string {
 	if len(n.uploadBots) > 0 {
 		for _, chat := range n.inboxChats {
 			if !linked(n.uploadBots, chat) {
-				out = append(out, fmt.Sprintf("inbox chat %d has no healthy upload bot", chat))
+				warnChat(warnInboxWithoutUploadBot, chat)
 			}
 		}
 	}
@@ -234,7 +265,7 @@ func (p *placement) warnings(n *namespace) []string {
 	sources := slices.Concat(n.inboxChats, n.storageChats)
 	for _, target := range n.storageChats {
 		if !linked(n.copyBots, target) {
-			out = append(out, fmt.Sprintf("storage chat %d has no healthy copy bot", target))
+			warnChat(warnStorageWithoutCopyBot, target)
 			continue
 		}
 		others := slices.DeleteFunc(slices.Clone(sources), func(id int64) bool { return id == target })
@@ -243,7 +274,7 @@ func (p *placement) warnings(n *namespace) []string {
 				slices.ContainsFunc(others, func(source int64) bool { return p.healthyLink(bot, source) })
 		}
 		if len(others) > 0 && !slices.ContainsFunc(n.copyBots, reaches) {
-			out = append(out, fmt.Sprintf("copy bots cannot reach any source for storage chat %d", target))
+			warnChat(warnCopySourceUnreachable, target)
 		}
 	}
 	return out

@@ -22,7 +22,7 @@ function onBlur(event: FocusEvent) {
 
 <template>
   <UiCard as="form" class="stack" novalidate @submit.prevent="submit">
-    <h1>{{ t('login.title') }}</h1>
+    <h1 tabindex="-1">{{ t('login.title') }}</h1>
     <ServerDownBanner v-if="serverDown" @retry="retry" />
     <PasswordField
       ref="field"

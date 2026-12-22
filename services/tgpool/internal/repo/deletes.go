@@ -205,11 +205,13 @@ GROUP BY last_error ORDER BY count(*) DESC, last_error LIMIT $1`, topErrorsLimit
 	return out, nil
 }
 
-// DeleteQueue returns the age of the oldest row of the deletion queue, nil when the queue is empty, and the
-// attempts of all its rows.
+// DeleteQueue returns the age of the oldest row that is still waiting, that is not failed, nil when no row is
+// waiting, and the attempts of all rows of the deletion queue.
 func (r *Repo) DeleteQueue(ctx context.Context) (oldestSeconds *float64, attempts int64, err error) {
 	if err := r.db.QueryRow(ctx, `
-SELECT EXTRACT(EPOCH FROM now() - min(created_at))::float8, coalesce(sum(attempts), 0)::bigint FROM pending_deletes`).
+SELECT EXTRACT(EPOCH FROM now() - min(created_at) FILTER (WHERE state <> 'failed'))::float8,
+       coalesce(sum(attempts), 0)::bigint
+FROM pending_deletes`).
 		Scan(&oldestSeconds, &attempts); err != nil {
 		return nil, 0, fmt.Errorf("select the deletion queue: %w", err)
 	}
