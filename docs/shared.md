@@ -62,7 +62,7 @@ Services do not verify tokens or signatures. The `gateway` authenticates the cal
 - A consumer reads through a consumer group under a stable name and takes its own unacknowledged entries first.
 - An entry is acknowledged only after its change is committed; a duplicate is harmless.
 - A consumer session creates the group, then reconciles over HTTP; a new session follows a start, a failure of Redis, a lost group or a stream trimmed past the last entry read.
-- `blob.events` carry the availability of a blob: `ok`, `unavailable`, `hidden` or `erased`.
+- `blob.events` carry the availability of a blob: `ok`, `unavailable` or `hidden`.
 - There is no periodic reconciliation.
 
 ## Wake-up signals

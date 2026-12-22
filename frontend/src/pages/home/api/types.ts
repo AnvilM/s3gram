@@ -71,8 +71,6 @@ export type WarningCode =
   | 'copy_source_unreachable'
 
 export interface PlacementWarning {
-  /** null is the default namespace. */
-  bucket: string | null
   code: WarningCode
   chat_id: number | null
 }

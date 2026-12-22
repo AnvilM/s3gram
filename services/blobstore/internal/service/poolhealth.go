@@ -17,8 +17,8 @@ import (
 // healthRetryMax is the longest wait between two attempts of the first read of the pool health.
 const healthRetryMax = time.Minute
 
-// PoolHealth follows the registry of tgpool and the namespaces and publishes both as one placement. It reads the
-// pool health at the start, on each pool event, on reconciliation and on each namespace write. It never changes
+// PoolHealth follows the registry of tgpool and the stored placement and publishes both as one snapshot. It reads
+// the pool health at the start, on each pool event, on reconciliation and on each placement write. It never changes
 // the state of a stored file.
 type PoolHealth struct {
 	repo *repo.Repo
@@ -30,13 +30,11 @@ type PoolHealth struct {
 	// applied is the revision of the last read that is fully applied.
 	applied atomic.Int64
 
-	// refreshing lets one read or namespace write run at a time, so that an older answer never replaces a newer
+	// refreshing lets one read or placement write run at a time, so that an older answer never replaces a newer
 	// one and a write is never pruned by an answer that is older than it.
 	refreshing sync.Mutex
 	// onRead is called after a new placement is in force.
 	onRead func()
-	// onErase is called after events of erased blobs were committed.
-	onErase func()
 
 	// gate keeps a new placement from arriving while the end of a repair is recorded.
 	gate sync.RWMutex
@@ -46,7 +44,7 @@ type PoolHealth struct {
 
 // NewPoolHealth creates a PoolHealth.
 func NewPoolHealth(r *repo.Repo, tg *tgpool.Client, log *slog.Logger) *PoolHealth {
-	return &PoolHealth{repo: r, tg: tg, log: log, onRead: func() {}, onErase: func() {}}
+	return &PoolHealth{repo: r, tg: tg, log: log, onRead: func() {}}
 }
 
 // current returns the placement in force. ok is false before the pool health was read.
@@ -66,9 +64,6 @@ func (h *PoolHealth) Requirements() (need repo.Requirements, ok bool) {
 
 // OnRead sets the function that is called after each new placement. It is set before the first read.
 func (h *PoolHealth) OnRead(f func()) { h.onRead = f }
-
-// OnErase sets the function that is called after a namespace was erased. It is set before the HTTP server starts.
-func (h *PoolHealth) OnErase(f func()) { h.onErase = f }
 
 // Generation identifies the placement that is in force.
 func (h *PoolHealth) Generation() uint64 {
@@ -141,14 +136,14 @@ func (h *PoolHealth) apply(ctx context.Context, answer tgpool.PoolHealth) error 
 	return nil
 }
 
-// publish puts the placement of the answer and the stored namespaces in force and makes due every parked group
+// publish puts the answer and the stored placement in force and makes due every parked group
 // that misses a requirement. refreshing is held.
 func (h *PoolHealth) publish(ctx context.Context, answer tgpool.PoolHealth) error {
-	namespaces, err := h.repo.Namespaces(ctx)
+	stored, err := h.repo.Placement(ctx)
 	if err != nil {
 		return err
 	}
-	next := newPlacement(answer, namespaces)
+	next := newPlacement(answer, stored)
 	h.gate.Lock()
 	h.state.Store(next)
 	h.generation++

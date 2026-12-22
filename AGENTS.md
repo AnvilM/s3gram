@@ -29,7 +29,7 @@ env/<env>.example/<name>.env   per-service configuration templates (copied to th
 |---|---|---|---|---|---|
 | gateway | 8080 | none | GWY | iam, s3, tgpool, blobstore (routing) | the only published service; nginx, routing, S3 endpoint, trusted identity headers |
 | tgpool | 8082 | yes | TGP | none | the only service that talks to Telegram; registry of bots and chats |
-| blobstore | 8083 | yes | BLB | tgpool | blobs: chunking, encryption, stored files and their forwarded copies, namespaces, replicator, packing |
+| blobstore | 8083 | yes | BLB | tgpool | blobs: chunking, encryption, stored files and their forwarded copies, placement, replicator, packing |
 | s3 | 8084 | yes | OBJ | blobstore | S3 protocol and the catalog of buckets and objects |
 | iam | 8085 | yes | IAM | none | access keys, SigV4 verification, master token, coarse permissions |
 

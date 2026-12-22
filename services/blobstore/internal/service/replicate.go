@@ -23,9 +23,9 @@ const (
 	bookkeepingTimeout = 30 * time.Second
 )
 
-// Replicator forwards the files of every due group into every storage chat of the namespace of its bucket that has
-// no readable file of it. It is the only code that adds a copy after the first: new writes, the loss of a bot or
-// chat, read findings and namespace changes all end here. No bytes pass through it.
+// Replicator forwards the files of every due group into every storage chat of the placement that has no readable
+// file of it. It is the only code that adds a copy after the first: new writes, the loss of a bot or chat, read
+// findings and placement changes all end here. No bytes pass through it.
 type Replicator struct {
 	repo        *repo.Repo
 	tg          *tgpool.Client
@@ -116,10 +116,10 @@ type groupRepair struct {
 	gone bool
 }
 
-// repair forwards the group into the storage chats of its namespace that have no readable file of it. It returns
+// repair forwards the group into the storage chats of the placement that have no readable file of it. It returns
 // the wait before the group is tried again: the shortest wait of a send limit that stopped a copy, or
 // repairRetryDelay after a passing failure. It returns 0 when the group is not to be tried on a timer: it misses
-// nothing, or what it misses has no copy bot, source or target, which only a change of the pool or the namespace
+// nothing, or what it misses has no copy bot, source or target, which only a change of the pool or the placement
 // can cure.
 func (r *Replicator) repair(ctx context.Context, g repo.Group) time.Duration {
 	// INV BLB-23: nothing is judged, copied or deleted before the pool health was read.
@@ -142,12 +142,11 @@ func (r *Replicator) repair(ctx context.Context, g repo.Group) time.Duration {
 		return repairRetryDelay
 	}
 	gr := &groupRepair{group: g, files: files}
-	n := p.namespaceOf(g.Bucket)
 
 	// A copy that is made counts for the following chats and can be their source.
-	for _, target := range n.storageChats {
-		if !hasCopy(p, n, gr.files, target) {
-			r.copyInto(ctx, p, n, gr, target)
+	for _, target := range p.set.storageChats {
+		if !hasCopy(p, gr.files, target) {
+			r.copyInto(ctx, p, gr, target)
 		}
 	}
 
@@ -160,7 +159,7 @@ func (r *Replicator) repair(ctx context.Context, g repo.Group) time.Duration {
 		return gr.limited
 	case gr.failed:
 		return repairRetryDelay
-	case slices.ContainsFunc(n.storageChats, func(chat int64) bool { return !hasCopy(p, n, gr.files, chat) }):
+	case slices.ContainsFunc(p.set.storageChats, func(chat int64) bool { return !hasCopy(p, gr.files, chat) }):
 		return 0
 	}
 	if r.removeBad(ctx, g.ID, gr.files) {
@@ -170,20 +169,20 @@ func (r *Replicator) repair(ctx context.Context, g repo.Group) time.Duration {
 }
 
 // hasCopy reports whether the chat holds a readable file of the group.
-func hasCopy(p *placement, n *namespace, files []repo.StoredFile, chatID int64) bool {
-	// INV BLB-20: only a readable file in a chat of the namespace counts as a copy.
+func hasCopy(p *placement, files []repo.StoredFile, chatID int64) bool {
+	// INV BLB-20: only a readable file in a chat of the placement counts as a copy.
 	return slices.ContainsFunc(files, func(f repo.StoredFile) bool {
-		return f.State == repo.FileOK && f.Location.ChatID == chatID && p.readable(n, f.Location)
+		return f.State == repo.FileOK && f.Location.ChatID == chatID && p.readable(f.Location)
 	})
 }
 
-// sources lists the files a copy can be forwarded from, best first: the ok files in chats of the namespace that
+// sources lists the files a copy can be forwarded from, best first: the ok files in chats of the placement that
 // are not dead, those with a readable bot before those without, each in source order. A file whose bot cannot be
 // used is still a source, because another bot can forward it.
-func sources(p *placement, n *namespace, files []repo.StoredFile) []repo.StoredFile {
+func sources(p *placement, files []repo.StoredFile) []repo.StoredFile {
 	var out []repo.StoredFile
 	for _, f := range files {
-		if f.State == repo.FileOK && n.has(f.Location.ChatID) && p.chatReadable(f.Location.ChatID) {
+		if f.State == repo.FileOK && p.set.has(f.Location.ChatID) && p.chatReadable(f.Location.ChatID) {
 			out = append(out, f)
 		}
 	}
@@ -195,15 +194,15 @@ func sources(p *placement, n *namespace, files []repo.StoredFile) []repo.StoredF
 	}
 	slices.SortFunc(out, func(a, b repo.StoredFile) int {
 		return cmp.Or(cmp.Compare(unreadableBot(a), unreadableBot(b)),
-			n.compareSources(a.Location.ChatID, a.ID, b.Location.ChatID, b.ID))
+			p.set.compareSources(a.Location.ChatID, a.ID, b.Location.ChatID, b.ID))
 	})
 	return out
 }
 
-// copyInto forwards the group into the target chat with a copy bot of the namespace and records the outcome in
+// copyInto forwards the group into the target chat with a copy bot of the placement and records the outcome in
 // gr. Each source chat is asked once.
-func (r *Replicator) copyInto(ctx context.Context, p *placement, n *namespace, gr *groupRepair, target int64) {
-	if gr.noFile || gr.gone || ctx.Err() != nil || len(n.copyBots) == 0 {
+func (r *Replicator) copyInto(ctx context.Context, p *placement, gr *groupRepair, target int64) {
+	if gr.noFile || gr.gone || ctx.Err() != nil || len(p.set.copyBots) == 0 {
 		return
 	}
 	g := gr.group
@@ -213,7 +212,7 @@ func (r *Replicator) copyInto(ctx context.Context, p *placement, n *namespace, g
 		return
 	}
 	tried := make(map[int64]bool)
-	for _, src := range sources(p, n, gr.files) {
+	for _, src := range sources(p, gr.files) {
 		chat := src.Location.ChatID
 		if tried[chat] {
 			continue
@@ -222,7 +221,7 @@ func (r *Replicator) copyInto(ctx context.Context, p *placement, n *namespace, g
 		// INV BLB-9: a copy is made by forwarding only; tgpool checks its file unique id, the size is checked here.
 		// INV BLB-24: the target is a storage chat; nothing is forwarded into an inbox chat.
 		stored, err := r.tg.Copy(ctx, tgpool.CopyRequest{
-			Source: toTG(src.Location), Size: g.Size, BotIDs: n.copyBots, TargetChatIDs: []int64{target},
+			Source: toTG(src.Location), Size: g.Size, BotIDs: p.set.copyBots, TargetChatIDs: []int64{target},
 		})
 		var limit *tgpool.LimitError
 		switch {
@@ -253,7 +252,7 @@ func (r *Replicator) copyInto(ctx context.Context, p *placement, n *namespace, g
 		}
 		return
 	}
-	r.log.WarnContext(ctx, "no source for a copy until the pool or the namespace changes", "group_id", g.ID, "target_chat_id", target)
+	r.log.WarnContext(ctx, "no source for a copy until the pool or the placement changes", "group_id", g.ID, "target_chat_id", target)
 }
 
 // record adds a forwarded file to the group, or drops it when it cannot be a copy.

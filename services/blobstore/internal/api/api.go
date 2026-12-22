@@ -17,14 +17,14 @@ import (
 )
 
 type handler struct {
-	svc        *service.Service
-	namespaces *service.PoolHealth
-	pingWait   time.Duration
+	svc       *service.Service
+	placement *service.PoolHealth
+	pingWait  time.Duration
 }
 
 // New builds the blobstore HTTP handler.
-func New(svc *service.Service, namespaces *service.PoolHealth) http.Handler {
-	a := &handler{svc: svc, namespaces: namespaces, pingWait: 3 * time.Second}
+func New(svc *service.Service, placement *service.PoolHealth) http.Handler {
+	a := &handler{svc: svc, placement: placement, pingWait: 3 * time.Second}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", httpx.Handle(a.healthz))
 	mux.HandleFunc("PUT /internal/v1/blobs/{id}", httpx.Handle(a.putBlob))
@@ -32,13 +32,9 @@ func New(svc *service.Service, namespaces *service.PoolHealth) http.Handler {
 	mux.HandleFunc("DELETE /internal/v1/blobs/{id}", httpx.Handle(a.deleteBlob))
 	mux.HandleFunc("GET /internal/v1/capacity", httpx.Handle(a.capacity))
 	mux.HandleFunc("GET /internal/v1/blob-states", httpx.Handle(a.blobStates))
-	mux.HandleFunc("GET /ctl/v1/storage/namespaces", httpx.Handle(a.listNamespaces))
+	mux.HandleFunc("GET /ctl/v1/storage/placement", httpx.Handle(a.getPlacement))
+	mux.HandleFunc("PUT /ctl/v1/storage/placement", httpx.Handle(a.putPlacement))
 	mux.HandleFunc("GET /ctl/v1/storage/warnings", httpx.Handle(a.listWarnings))
-	mux.HandleFunc("GET /ctl/v1/storage/namespaces/default", httpx.Handle(a.getNamespace))
-	mux.HandleFunc("PUT /ctl/v1/storage/namespaces/default", httpx.Handle(a.putNamespace))
-	mux.HandleFunc("GET /ctl/v1/storage/namespaces/buckets/{bucket}", httpx.Handle(a.getNamespace))
-	mux.HandleFunc("PUT /ctl/v1/storage/namespaces/buckets/{bucket}", httpx.Handle(a.putNamespace))
-	mux.HandleFunc("DELETE /ctl/v1/storage/namespaces/buckets/{bucket}", httpx.Handle(a.deleteNamespace))
 	a.storageRoutes(mux)
 	mux.Handle("/", httpx.NotFoundHandler())
 	return mux
@@ -67,20 +63,8 @@ type capacityResponse struct {
 	RetryAfterMS int64 `json:"retry_after_ms"`
 }
 
-// queryBucket reads the required query parameter bucket.
-func queryBucket(r *http.Request) (string, error) {
-	var problems httpx.Problems
-	bucket := r.URL.Query().Get("bucket")
-	service.ValidateBucket(&problems, "bucket", bucket)
-	return bucket, problems.Err()
-}
-
 func (a *handler) capacity(w http.ResponseWriter, r *http.Request) error {
-	bucket, err := queryBucket(r)
-	if err != nil {
-		return err
-	}
-	wait, err := a.svc.Capacity(r.Context(), bucket)
+	wait, err := a.svc.Capacity(r.Context())
 	if err != nil {
 		return err
 	}
@@ -94,11 +78,7 @@ func (a *handler) putBlob(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	bucket, err := queryBucket(r)
-	if err != nil {
-		return err
-	}
-	res, err := a.svc.Write(r.Context(), bucket, id, r.Body)
+	res, err := a.svc.Write(r.Context(), id, r.Body)
 	if err != nil {
 		return err
 	}

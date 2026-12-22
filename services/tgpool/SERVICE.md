@@ -19,7 +19,7 @@ Files are stored only in Telegram, through the cloud Bot API; there is no other 
 - Owns: the registry of bots, chats and links with its database, the sealing of bot tokens, send limits, target selection, health and link checks, forwarding, retries, the download cache, temporary files.
 - Owns the format of a location: bot id, chat id, message id, file id, file unique id. Callers store it and hand it back.
 - Knows the type of a chat, but not which bots and chats a send may use: the caller names them.
-- Does not know: namespaces, copies, blobs, chunks, encryption, buckets, what a file contains, which blob a file belongs to, or who the caller is.
+- Does not know: copies, blobs, chunks, encryption, buckets, what a file contains, which blob a file belongs to, or who the caller is.
 - Does not decide what to delete or when; it deletes the file it is told to, after it accepted the request.
 - State lives in Postgres (the registry, the queue of accepted deletions and the outbox of pool events), in memory (send limits) and in the data directory (cache, temporary files).
 

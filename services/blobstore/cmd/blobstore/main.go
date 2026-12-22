@@ -81,7 +81,6 @@ func run() error {
 	availability := service.NewAvailability(store, poolHealth, relay.Signal, wake.New(rdb, "blobstore:wake:availability", logger), logger)
 	store.OnDirty(availability.Signal)
 	poolHealth.OnRead(availability.Signal)
-	poolHealth.OnErase(relay.Signal)
 	svc := service.New(store, wrapper, tg, poolHealth, service.Options{
 		ChunkSize:           cfg.ChunkSize,
 		MaxConcurrentWrites: cfg.MaxConcurrentWrites,

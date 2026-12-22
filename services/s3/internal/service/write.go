@@ -72,7 +72,7 @@ func (s *Service) PutObject(ctx context.Context, p PutParams) (PutResult, error)
 		return PutResult{}, err
 	}
 	if p.Size != 0 {
-		if err := s.admit(ctx, p.Bucket); err != nil {
+		if err := s.admit(ctx); err != nil {
 			return PutResult{}, err
 		}
 	}
@@ -89,7 +89,7 @@ func (s *Service) PutObject(ctx context.Context, p PutParams) (PutResult, error)
 		d = emptyDigests
 	} else {
 		var err error
-		if blobID, d, err = s.upload(ctx, p.Bucket, p.Body); err != nil {
+		if blobID, d, err = s.upload(ctx, p.Body); err != nil {
 			return PutResult{}, err
 		}
 	}
@@ -112,12 +112,6 @@ func (s *Service) PutObject(ctx context.Context, p PutParams) (PutResult, error)
 		b, err := tx.LockBucket(ctx, p.Bucket, false)
 		if err != nil {
 			return err
-		}
-		if blobID != uuid.Nil {
-			// INV OBJ-21: a blob that blobstore erased before the commit is never referenced.
-			if err := checkNotErased(ctx, tx, blobID); err != nil {
-				return err
-			}
 		}
 		// INV OBJ-3: the manifest swap, the reference counts, the outbox rows and the intent removal are one transaction.
 		if _, err := tx.LockObject(ctx, b.ID, p.Key); err != nil && !errors.Is(err, repo.ErrObjectNotFound) {
@@ -160,10 +154,10 @@ func (s *Service) PutObject(ctx context.Context, p PutParams) (PutResult, error)
 	return PutResult{ETag: etag}, nil
 }
 
-// admit refuses an upload into a bucket, before its body is read and before an intent is written, when blobstore
+// admit refuses an upload, before its body is read and before an intent is written, when blobstore
 // cannot take it soon.
-func (s *Service) admit(ctx context.Context, bucket string) error {
-	wait, err := s.blobs.Capacity(ctx, bucket)
+func (s *Service) admit(ctx context.Context) error {
+	wait, err := s.blobs.Capacity(ctx)
 	if err != nil {
 		return limitFailure(err)
 	}
@@ -173,18 +167,8 @@ func (s *Service) admit(ctx context.Context, bucket string) error {
 	return nil
 }
 
-// checkNotErased fails with a temporary error when blobstore erased one of the new blobs before the commit.
-func checkNotErased(ctx context.Context, tx *repo.Tx, blobs ...uuid.UUID) error {
-	err := tx.CheckNotErased(ctx, blobs)
-	if errors.Is(err, repo.ErrBlobErased) {
-		return s3err.UnavailableAfter(temporaryRetryAfter)
-	}
-	return err
-}
-
 // limitFailure turns a send limit or a missing target of blobstore into the S3 error; any other error is kept.
-// A write that blobstore refuses because its blob is no longer being written is temporary too: the data was erased
-// while it flowed.
+// A write that blobstore refuses with a conflict is temporary too: its blob can be deleted while a slow upload flows.
 func limitFailure(err error) error {
 	var limit *blobstore.LimitError
 	var none *blobstore.NoTargetError
@@ -200,9 +184,9 @@ func limitFailure(err error) error {
 }
 
 // upload records an intent for a new blob id, streams the body to blobstore
-// under it, labelled with the bucket, and returns the id with the digests of what was stored. An empty
+// under it, and returns the id with the digests of what was stored. An empty
 // stream is not an error: it returns empty digests and the id of the spent intent.
-func (s *Service) upload(ctx context.Context, bucket string, body io.Reader) (uuid.UUID, Digests, error) {
+func (s *Service) upload(ctx context.Context, body io.Reader) (uuid.UUID, Digests, error) {
 	id := uuid.New()
 	// INV OBJ-2: the intent is committed before the first byte is sent to blobstore.
 	if err := s.repo.InsertIntent(ctx, id); err != nil {
@@ -210,7 +194,7 @@ func (s *Service) upload(ctx context.Context, bucket string, body io.Reader) (uu
 	}
 	// INV OBJ-5: the body is streamed and its size is bounded while it flows.
 	src := &trackingReader{r: &cappedReader{r: body, left: s.opts.MaxObjectBytes}}
-	stored, err := s.blobs.Put(ctx, bucket, id, src)
+	stored, err := s.blobs.Put(ctx, id, src)
 	switch {
 	case src.err != nil:
 		return id, Digests{}, bodyError(src.err)

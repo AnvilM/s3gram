@@ -68,10 +68,6 @@
       "retry": "Retry",
       "addBot": "Add bot"
     },
-    "scope": {
-      "default": "the default set",
-      "bucket": "the set of bucket “{bucket}”"
-    },
     "level": {
       "info": "For information",
       "warning": "Attention",
@@ -194,11 +190,11 @@
       },
       "noUploadBot": {
         "title": "Upload is unavailable: no upload bot",
-        "text": "Assign an upload bot in {scope}."
+        "text": "Assign an upload bot in the placement."
       },
       "noInboxChat": {
         "title": "Upload is unavailable: no inbox chat",
-        "text": "Add an inbox chat to {scope}."
+        "text": "Add an inbox chat to the placement."
       },
       "inboxWithoutBot": {
         "title": "Inbox chat without a working upload bot",
@@ -206,11 +202,11 @@
       },
       "noStorageChat": {
         "title": "Copies are not made: no storage chat",
-        "text": "Add at least one storage chat to {scope}."
+        "text": "Add at least one storage chat to the placement."
       },
       "noCopyBot": {
         "title": "Copies are not made: no copy bot",
-        "text": "Assign a copy bot in {scope}."
+        "text": "Assign a copy bot in the placement."
       },
       "storageWithoutBot": {
         "title": "Storage chat without a working copy bot",

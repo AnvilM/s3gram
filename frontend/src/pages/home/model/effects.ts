@@ -65,8 +65,7 @@ export function buildEffects(notices: Notice[]): Slots {
         break
       case 'noStorageChat':
       case 'noCopyBot':
-        // The metric speaks of the default namespace only.
-        if (!params.bucket) fill('copies', { value: '0%', note: t(`home.metric.${id}`) })
+        fill('copies', { value: '0%', note: t(`home.metric.${id}`) })
         break
       case 'objectsUnavailable':
         fill('objects', { note: plural('home.metric.unavailable', count) })

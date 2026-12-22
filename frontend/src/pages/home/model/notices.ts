@@ -1,4 +1,3 @@
-import { i18n } from '@/shared/i18n'
 import { bytes, duration, number } from '@/shared/lib/format'
 import type { PlacementWarning, WarningCode } from '../api/types'
 import { botName, chatName } from './names'
@@ -84,8 +83,7 @@ const PLACEMENT: [WarningCode, NoticeId, NoticeSeverity, NoticeAction][] = [
   ['copy_source_unreachable', 'copySourceUnreachable', 'warning', 'openLinks'],
 ]
 
-const byWarning = (a: PlacementWarning, b: PlacementWarning) =>
-  (a.bucket ?? '').localeCompare(b.bucket ?? '') || (a.chat_id ?? 0) - (b.chat_id ?? 0)
+const byWarning = (a: PlacementWarning, b: PlacementWarning) => (a.chat_id ?? 0) - (b.chat_id ?? 0)
 
 /**
  * The notices of the page: errors, then warnings, then information. The data of a service that is down is
@@ -165,17 +163,11 @@ export function buildNotices(data: StatusData, now: number): Notice[] {
     const warnings = [...(data.warnings ?? [])].sort(byWarning)
     for (const [code, id, severity, action] of PLACEMENT) {
       for (const warning of warnings.filter((w) => w.code === code)) {
-        const bucket = warning.bucket ?? ''
-        const params: Notice['params'] = {
-          bucket,
-          scope: bucket
-            ? i18n.global.t('home.scope.bucket', { bucket })
-            : i18n.global.t('home.scope.default'),
-        }
+        const params: Notice['params'] = {}
         if (warning.chat_id !== null) {
           params.chat = chatName(chatById.get(warning.chat_id), warning.chat_id)
         }
-        add(id, severity, action, params, `${bucket}:${warning.chat_id ?? ''}`)
+        add(id, severity, action, params, String(warning.chat_id ?? ''))
       }
     }
   }

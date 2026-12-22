@@ -17,27 +17,26 @@ import (
 // writeSlotWait is the least wait that Capacity reports while every write slot is taken.
 const writeSlotWait = time.Second
 
-// noTargetRetryAfter is the wait that a write asks for when its namespace names nothing to upload through.
+// noTargetRetryAfter is the wait that a write asks for when the placement names nothing to upload through.
 const noTargetRetryAfter = 30 * time.Second
 
-// uploadTargets returns the upload bots and inbox chats of the namespace of the bucket.
-func (s *Service) uploadTargets(bucket string) (tgpool.Lists, error) {
+// uploadTargets returns the upload bots and inbox chats of the placement.
+func (s *Service) uploadTargets() (tgpool.Lists, error) {
 	p, ok := s.health.current()
 	if !ok {
 		return tgpool.Lists{}, errPlacementUnknown()
 	}
-	n := p.namespaceOf(bucket)
-	if len(n.uploadBots) == 0 || len(n.inboxChats) == 0 {
+	if len(p.set.uploadBots) == 0 || len(p.set.inboxChats) == 0 {
 		return tgpool.Lists{}, httpx.NoTarget(noTargetRetryAfter)
 	}
-	return tgpool.Lists{BotIDs: n.uploadBots, ChatIDs: n.inboxChats}, nil
+	return tgpool.Lists{BotIDs: p.set.uploadBots, ChatIDs: p.set.inboxChats}, nil
 }
 
 // putFile uploads a stored file, waiting out the send limits.
-func (s *Service) putFile(ctx context.Context, bucket string, file []byte) (tgpool.Location, error) {
+func (s *Service) putFile(ctx context.Context, file []byte) (tgpool.Location, error) {
 	var waited time.Duration
 	for {
-		loc, err := s.sendFile(ctx, bucket, file)
+		loc, err := s.sendFile(ctx, file)
 		var limit *tgpool.LimitError
 		if !errors.As(err, &limit) {
 			return loc, err
@@ -66,10 +65,10 @@ func (s *Service) waitLimit(ctx context.Context, waited *time.Duration, limit *t
 	}
 }
 
-// Capacity returns the wait until a new write of the bucket can be sent, 0 when it can be sent now. It reserves
+// Capacity returns the wait until a new write can be sent, 0 when it can be sent now. It reserves
 // nothing.
-func (s *Service) Capacity(ctx context.Context, bucket string) (time.Duration, error) {
-	to, err := s.uploadTargets(bucket)
+func (s *Service) Capacity(ctx context.Context) (time.Duration, error) {
+	to, err := s.uploadTargets()
 	if err != nil {
 		return 0, err
 	}
@@ -94,8 +93,8 @@ func uploadError(err error) error {
 
 // sendFile uploads a stored file to tgpool once. It is the only copy a write makes; every further copy comes
 // from the replicator.
-func (s *Service) sendFile(ctx context.Context, bucket string, file []byte) (tgpool.Location, error) {
-	to, err := s.uploadTargets(bucket)
+func (s *Service) sendFile(ctx context.Context, file []byte) (tgpool.Location, error) {
+	to, err := s.uploadTargets()
 	if err != nil {
 		return tgpool.Location{}, err
 	}
@@ -118,8 +117,8 @@ func (s *Service) dropFile(ctx context.Context, loc tgpool.Location, size int64)
 }
 
 // newGroup builds the group of a stored file that sendFile uploaded.
-func (s *Service) newGroup(bucket string, size int64, loc tgpool.Location, chunks []repo.NewChunk) repo.NewGroup {
-	return repo.NewGroup{Bucket: bucket, Size: size, Files: []repo.Location{fromTG(loc)}, Chunks: chunks}
+func (s *Service) newGroup(size int64, loc tgpool.Location, chunks []repo.NewChunk) repo.NewGroup {
+	return repo.NewGroup{Size: size, Files: []repo.Location{fromTG(loc)}, Chunks: chunks}
 }
 
 // fromTG converts the location tgpool gave into the row of the catalog.
