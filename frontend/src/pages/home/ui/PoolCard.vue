@@ -1,12 +1,12 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { botName, chatName } from '@/entities/pool'
 import { Bot, MessageSquare } from '@/shared/icons'
 import { UiBadge } from '@/shared/ui/badge'
 import { UiCard } from '@/shared/ui/card'
 import { ListRow } from '@/shared/ui/list-row'
 import type { Slot, Slots } from '../model/effects'
-import { botName, chatName } from '../model/names'
 import { counted } from '../model/text'
 import type { StatusData } from '../model/useStatusData'
 
@@ -24,6 +24,7 @@ const rows = computed(() => {
     .map((bot) => ({
       key: `bot:${bot.id}`,
       icon: Bot,
+      hue: 'violet' as const,
       title: botName(bot, bot.id),
       subtitle: t('home.pool.bot', {
         chats: counted('chats', (props.data.links ?? []).filter((link) => link.bot_id === bot.id).length),
@@ -35,6 +36,7 @@ const rows = computed(() => {
     .map((chat) => ({
       key: `chat:${chat.id}`,
       icon: MessageSquare,
+      hue: 'teal' as const,
       title: chatName(chat, chat.id),
       subtitle: t(`home.pool.${chat.type}`),
       badge: badge(props.slots[`chat:${chat.id}`] ?? props.slots['chat:*'], 'available'),
@@ -51,6 +53,7 @@ const rows = computed(() => {
         v-for="row in rows"
         :key="row.key"
         :icon="row.icon"
+        :hue="row.hue"
         :title="row.title"
         :subtitle="row.subtitle"
       >

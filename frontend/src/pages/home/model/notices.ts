@@ -1,6 +1,6 @@
+import type { PlacementWarning, WarningCode } from '@/entities/placement'
+import { botName, chatName } from '@/entities/pool'
 import { bytes, duration, number } from '@/shared/lib/format'
-import type { PlacementWarning, WarningCode } from '../api/types'
-import { botName, chatName } from './names'
 import { counted } from './text'
 import type { StatusData } from './useStatusData'
 
@@ -51,12 +51,11 @@ export type NoticeAction =
   | 'openChat'
   | 'openLinks'
   | 'checkPool'
-  | 'configurePlacement'
+  | 'openSettings'
   | 'openStorage'
   | 'showErrors'
   | 'openPool'
   | 'openLimits'
-  | 'openBuckets'
   | 'retry'
   | 'openKeys'
 
@@ -67,18 +66,18 @@ export interface Notice {
   severity: NoticeSeverity
   params: Record<string, string | number>
   count?: number
-  action: NoticeAction
+  action?: NoticeAction
 }
 
 const RANK: Record<NoticeSeverity, number> = { error: 0, warning: 1, info: 2 }
 
 /** The rules of the placement warnings, in the order of the list. */
 const PLACEMENT: [WarningCode, NoticeId, NoticeSeverity, NoticeAction][] = [
-  ['no_upload_bot', 'noUploadBot', 'error', 'configurePlacement'],
-  ['no_inbox_chat', 'noInboxChat', 'error', 'configurePlacement'],
+  ['no_upload_bot', 'noUploadBot', 'error', 'openSettings'],
+  ['no_inbox_chat', 'noInboxChat', 'error', 'openSettings'],
   ['inbox_without_upload_bot', 'inboxWithoutBot', 'error', 'openLinks'],
-  ['no_storage_chat', 'noStorageChat', 'warning', 'configurePlacement'],
-  ['no_copy_bot', 'noCopyBot', 'warning', 'configurePlacement'],
+  ['no_storage_chat', 'noStorageChat', 'warning', 'openSettings'],
+  ['no_copy_bot', 'noCopyBot', 'warning', 'openSettings'],
   ['storage_without_copy_bot', 'storageWithoutBot', 'warning', 'openLinks'],
   ['copy_source_unreachable', 'copySourceUnreachable', 'warning', 'openLinks'],
 ]
@@ -96,7 +95,7 @@ export function buildNotices(data: StatusData, now: number): Notice[] {
   function add(
     id: NoticeId,
     severity: NoticeSeverity,
-    action: NoticeAction,
+    action?: NoticeAction,
     params: Notice['params'] = {},
     entity: string | number = '',
     count?: number,
@@ -183,7 +182,7 @@ export function buildNotices(data: StatusData, now: number): Notice[] {
     if (availability.hidden_objects > 0) {
       const count = availability.hidden_objects
       const params = { n: number(count), blocks: counted('blocks', availability.hidden_blobs) }
-      add('objectsHidden', 'error', 'configurePlacement', params, '', count)
+      add('objectsHidden', 'error', 'openSettings', params, '', count)
     }
   }
 
@@ -245,7 +244,7 @@ export function buildNotices(data: StatusData, now: number): Notice[] {
         size: bytes(multipart.bytes),
         age: duration(multipart.oldest_age_seconds ?? 0),
       }
-      add('unfinishedUploads', 'info', 'openBuckets', params, '', multipart.uploads)
+      add('unfinishedUploads', 'info', undefined, params, '', multipart.uploads)
     }
     const age = intents?.oldest_age_seconds ?? 0
     if (intents && intents.rows > 0 && age >= INTENT_AGE_S) {

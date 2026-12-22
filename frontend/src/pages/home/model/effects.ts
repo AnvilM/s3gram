@@ -35,7 +35,7 @@ export function buildEffects(notices: Notice[]): Slots {
     slots[name] ??= slot
   }
   const badge = (name: SlotName, key: string, level: Severity, params: Record<string, unknown> = {}) =>
-    fill(name, { value: t(`home.badge.${key}`, params), level })
+    fill(name, { value: t(key, params), level })
   const noData = () => ({ value: '—', note: t('home.metric.noData') })
 
   for (const { id, params, count = 0 } of notices) {
@@ -43,25 +43,25 @@ export function buildEffects(notices: Notice[]): Slots {
     const chat = `chat:${Number(params.chatId)}` as const
     switch (id) {
       case 'botTokenRejected':
-        badge(bot, 'tokenRejected', 'error')
+        badge(bot, 'pool.badge.tokenRejected', 'error')
         break
       case 'botForbidden':
-        badge(bot, 'forbidden', 'error')
+        badge(bot, 'home.badge.forbidden', 'error')
         break
       case 'chatNotFound':
-        badge(chat, 'notFound', 'error')
+        badge(chat, 'pool.badge.notFound', 'error')
         break
       case 'botNotAdmin':
-        badge(bot, 'noChatRights', 'warning')
+        badge(bot, 'pool.badge.noChatRights', 'warning')
         break
       case 'botCannotPost':
-        badge(bot, 'noPostRight', 'warning')
+        badge(bot, 'home.badge.noPostRight', 'warning')
         break
       case 'botCannotDelete':
-        badge(bot, 'noDeleteRight', 'warning')
+        badge(bot, 'home.badge.noDeleteRight', 'warning')
         break
       case 'linkUnchecked':
-        badge(chat, 'unchecked', 'warning')
+        badge(chat, 'pool.badge.unchecked', 'warning')
         break
       case 'noStorageChat':
       case 'noCopyBot':
@@ -91,7 +91,7 @@ export function buildEffects(notices: Notice[]): Slots {
         fill('delete', { value: plural('home.task.queued', Number(params.queued)), level: 'warning' })
         break
       case 'botRateLimited':
-        badge(bot, 'paused', 'warning', { duration: params.duration })
+        badge(bot, 'home.badge.paused', 'warning', { duration: params.duration })
         break
       case 'unfinishedUploads':
         fill('write', { value: plural('home.task.uploads', count), level: 'info' })
@@ -105,8 +105,8 @@ export function buildEffects(notices: Notice[]): Slots {
         fill('chart', { value: '—' })
         break
       case 'tgpoolDown':
-        badge('bot:*', 'unknown', 'warning')
-        badge('chat:*', 'unknown', 'warning')
+        badge('bot:*', 'home.badge.unknown', 'warning')
+        badge('chat:*', 'home.badge.unknown', 'warning')
         break
       case 's3Down':
         fill('objects', noData())

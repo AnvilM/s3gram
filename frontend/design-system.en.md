@@ -450,7 +450,7 @@ Avatar 44 or 64 px, round; without a photo, initials on a decorative tint (`.ava
 ```html
 <span class="tile hue-violet" aria-hidden="true"><svg class="icon icon-md">…</svg></span>
 ```
-The category MUST also be readable as text nearby. Without `.hue-*` the tile is neutral.
+The category MUST also be readable as text nearby. Without `.hue-*` the tile is neutral. Bots use `.hue-violet`, chats use `.hue-teal`.
 
 ```ts
 type Hue = 'violet' | 'pink' | 'teal';
@@ -494,6 +494,7 @@ main (.container)
 | `PATTERN-detail` | content | back → h1 + badge → primary → 1–3 cards → `Disclosure` for technical data |
 | `PATTERN-dashboard` | wide | h1 → ≤ 4 `Metric` → one main chart or list → "All events". A status dashboard: h1 → status hero → notification list → ≤ 4 `Metric` → two rows of two cards |
 | `PATTERN-settings` | narrow | a card per topic; `Switch` saves immediately, forms save with a button in the card |
+| `PATTERN-route` | wide | h1 + one sentence → one section per route (h2, one sentence, a badge only on problems) → two cards joined by an arrow → a card of unused entities |
 | `PATTERN-wizard` | narrow | "Step 2 of 3" + progress → ≤ 5 fields → "Back" / "Next" |
 | `PATTERN-error-page` | narrow | `.state` + "Go to home page" |
 

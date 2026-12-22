@@ -26,7 +26,7 @@ const { t } = useI18n()
       >
         <template #end>
           <UiBadge :tone="notice.severity">{{ t(`home.level.${notice.severity}`) }}</UiBadge>
-          <UiButton variant="ghost" @click="$emit('act', notice.action)">
+          <UiButton v-if="notice.action" variant="ghost" @click="$emit('act', notice.action)">
             {{ t(`home.action.${notice.action}`) }}
           </UiButton>
         </template>

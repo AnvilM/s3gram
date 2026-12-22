@@ -31,9 +31,8 @@ const ROUTES: Record<Exclude<NoticeAction, 'checkPool' | 'retry'>, string> = {
   openPool: '/pool',
   openLimits: '/pool',
   showErrors: '/pool',
-  configurePlacement: '/storage',
+  openSettings: '/settings',
   openStorage: '/storage',
-  openBuckets: '/buckets',
   openKeys: '/keys',
 }
 

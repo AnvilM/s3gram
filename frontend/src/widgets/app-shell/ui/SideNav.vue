@@ -3,7 +3,7 @@ import { useQueryClient } from '@tanstack/vue-query'
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
 import { token } from '@/shared/auth'
-import { Archive, KeyRound, Layers, LayoutDashboard, LogOut, PanelLeft, Send } from '@/shared/icons'
+import { KeyRound, Layers, LayoutDashboard, LogOut, PanelLeft, Send, Settings } from '@/shared/icons'
 import { AppBrand } from '@/shared/ui/brand'
 import { UiButton } from '@/shared/ui/button'
 import { useSidebarFold } from '../model/useSidebarFold'
@@ -13,7 +13,7 @@ import ThemeSwitcher from './ThemeSwitcher.vue'
 // The bottom bar shows the first four.
 const SECTIONS = [
   { to: '/', key: 'overview', icon: LayoutDashboard },
-  { to: '/buckets', key: 'buckets', icon: Archive },
+  { to: '/settings', key: 'settings', icon: Settings },
   { to: '/keys', key: 'keys', icon: KeyRound },
   { to: '/pool', key: 'pool', icon: Send },
   { to: '/storage', key: 'storage', icon: Layers },

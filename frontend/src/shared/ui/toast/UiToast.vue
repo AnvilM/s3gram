@@ -2,19 +2,26 @@
 import { useElementHover, useFocusWithin } from '@vueuse/core'
 import { computed, useTemplateRef, watch } from 'vue'
 import { CircleAlert, CircleCheck } from '@/shared/icons'
+import { UiButton } from '@/shared/ui/button'
 
 const LIFETIME_MS = 5000
+const ACTION_LIFETIME_MS = 8000
 
-defineProps<{ tone: 'success' | 'error'; message: string }>()
-const emit = defineEmits<{ close: [] }>()
+const props = defineProps<{
+  tone: 'success' | 'error'
+  message: string
+  actionLabel?: string
+  actionLoading?: boolean
+}>()
+const emit = defineEmits<{ close: []; action: [] }>()
 
 const root = useTemplateRef<HTMLElement>('root')
 const hovered = useElementHover(root)
 const { focused } = useFocusWithin(root)
-const paused = computed(() => hovered.value || focused.value)
+const paused = computed(() => hovered.value || focused.value || !!props.actionLoading)
 
 // The time under the pointer or in focus does not count.
-let remaining = LIFETIME_MS
+let remaining = props.actionLabel ? ACTION_LIFETIME_MS : LIFETIME_MS
 watch(
   paused,
   (isPaused, _previous, onCleanup) => {
@@ -34,6 +41,16 @@ watch(
   <div ref="root" class="toast" :class="`is-${tone}`" role="status" tabindex="0">
     <component :is="tone === 'error' ? CircleAlert : CircleCheck" class="icon" aria-hidden="true" />
     <span>{{ message }}</span>
+    <UiButton
+      v-if="actionLabel"
+      variant="ghost"
+      size="sm"
+      :loading="actionLoading"
+      :loading-label="actionLabel"
+      @click="emit('action')"
+    >
+      {{ actionLabel }}
+    </UiButton>
   </div>
 </template>
 

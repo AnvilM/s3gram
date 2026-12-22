@@ -1,4 +1,6 @@
 import { useQuery } from '@tanstack/vue-query'
+import type { PlacementWarning } from '@/entities/placement'
+import type { Bot, Chat, Link } from '@/entities/pool'
 import { api } from '@/shared/api'
 import type * as T from './types'
 
@@ -38,15 +40,15 @@ async function writtenHistory() {
 
 export function useStatusQueries() {
   return {
-    bots: list<T.Bot>('bots', '/pool/bots'),
-    chats: list<T.Chat>('chats', '/pool/chats'),
-    links: list<T.Link>('links', '/pool/links'),
+    bots: list<Bot>('bots', '/pool/bots'),
+    chats: list<Chat>('chats', '/pool/chats'),
+    links: list<Link>('links', '/pool/links'),
     botLimits: list<T.BotLimit>('botLimits', '/pool/limits/bots'),
     pairLimits: list<T.PairLimit>('pairLimits', '/pool/limits/pairs'),
     deleteCounts: list<T.DeleteCount>('deleteCounts', '/pool/deletes/counts'),
     deleteQueue: get<T.DeleteQueue>('deleteQueue', '/pool/deletes/queue'),
     poolOutbox: get<T.EventOutbox>('poolOutbox', '/pool/outbox'),
-    warnings: list<T.PlacementWarning>('warnings', '/storage/warnings'),
+    warnings: list<PlacementWarning>('warnings', '/storage/warnings'),
     bytes: get<T.ByteTotals>('bytes', '/storage/bytes'),
     copies: list<T.CopyCount>('copies', '/storage/replication/copies'),
     missing: get<T.MissingCopies>('missing', '/storage/replication/missing'),

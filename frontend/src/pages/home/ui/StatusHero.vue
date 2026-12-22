@@ -24,7 +24,7 @@ const severity = computed(() => props.notice?.severity ?? 'success')
       <h2>{{ notice ? noticeTitle(notice) : t('home.ok.title') }}</h2>
       <p>{{ notice ? noticeText(notice) : t('home.ok.text') }}</p>
     </div>
-    <UiButton v-if="notice" variant="primary" @click="$emit('act', notice.action)">
+    <UiButton v-if="notice?.action" variant="primary" @click="$emit('act', notice.action)">
       {{ t(`home.action.${notice.action}`) }}
     </UiButton>
   </UiCard>

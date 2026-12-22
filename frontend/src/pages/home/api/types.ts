@@ -1,33 +1,9 @@
 /** Answers of the management routes the status page reads. */
 
+import type { Link } from '@/entities/pool'
+
 export interface List<T> {
   items: T[]
-}
-
-export type Health = 'pending' | 'ok' | 'dead'
-
-export interface Bot {
-  id: number
-  label: string
-  username: string
-  health: Health
-  health_reason: string
-}
-
-export interface Chat {
-  id: number
-  label: string
-  type: 'inbox' | 'storage'
-  health: Health
-  health_reason: string
-}
-
-export interface Link {
-  bot_id: number
-  chat_id: number
-  health: Health
-  health_reason: string
-  can_delete: boolean
 }
 
 export interface BotLimit {
@@ -59,20 +35,6 @@ export interface EventOutbox {
 export interface PoolCheck {
   checked: boolean
   links: Link[]
-}
-
-export type WarningCode =
-  | 'no_upload_bot'
-  | 'no_inbox_chat'
-  | 'no_storage_chat'
-  | 'no_copy_bot'
-  | 'inbox_without_upload_bot'
-  | 'storage_without_copy_bot'
-  | 'copy_source_unreachable'
-
-export interface PlacementWarning {
-  code: WarningCode
-  chat_id: number | null
 }
 
 export interface ByteTotals {
@@ -145,9 +107,4 @@ export interface S3Outbox {
 
 export interface AccessKey {
   status: string
-}
-
-export interface PoolCheck {
-  checked: boolean
-  links: Link[]
 }

@@ -111,4 +111,4 @@ go get <module>@<version> && go mod tidy
 Commit both `go.mod` and `go.sum` afterwards.
 ## Frontend
 
-Vue admin UI in `frontend/`, started by its own `frontend/docker-compose.dev.yml` or `frontend/docker-compose.prod.yml`, which joins the network of the backend stack: start the backend first, and stop the frontend before `down` of the backend. It is served on `FRONTEND_HOST_PORT` (default 3000) and proxies `/ctl` to `FRONTEND_API_UPSTREAM` (both in `frontend/.env.dev` or `frontend/.env.prod`, copied from `frontend/.env.example`). It has only the sign-in page, which takes `IAM_MASTER_TOKEN`.
+Vue admin UI in `frontend/`, started by its own `frontend/docker-compose.dev.yml` or `frontend/docker-compose.prod.yml`, which joins the network of the backend stack: start the backend first, and stop the frontend before `down` of the backend. It is served on `FRONTEND_HOST_PORT` (default 3000) and proxies `/ctl` to `FRONTEND_API_UPSTREAM` (both in `frontend/.env.dev` or `frontend/.env.prod`, copied from `frontend/.env.example`). It is the management UI and signs in with `IAM_MASTER_TOKEN`.

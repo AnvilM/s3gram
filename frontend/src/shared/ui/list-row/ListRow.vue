@@ -2,12 +2,12 @@
 import type { Component } from 'vue'
 import { IconTile } from '@/shared/ui/icon-tile'
 
-defineProps<{ icon: Component; title: string; subtitle: string }>()
+defineProps<{ icon: Component; title: string; subtitle: string; hue?: 'violet' | 'teal' }>()
 </script>
 
 <template>
   <div class="row">
-    <IconTile><component :is="icon" class="icon icon-md" /></IconTile>
+    <IconTile :hue="hue"><component :is="icon" class="icon icon-md" /></IconTile>
     <div class="row-main">
       <p class="row-title">{{ title }}</p>
       <p class="t-meta">{{ subtitle }}</p>

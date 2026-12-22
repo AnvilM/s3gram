@@ -1,5 +1,6 @@
 export {
   Archive,
+  ArrowRight,
   Bot,
   Check,
   ChevronDown,
@@ -20,13 +21,16 @@ export {
   Monitor,
   Moon,
   PanelLeft,
+  Plus,
   RefreshCw,
   Send,
   ServerOff,
+  Settings,
   Sun,
   SunMoon,
   Trash2,
   TriangleAlert,
   Upload,
   Wrench,
+  X,
 } from '@lucide/vue'
