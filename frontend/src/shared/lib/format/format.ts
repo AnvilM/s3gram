@@ -36,6 +36,27 @@ export function duration(seconds: number): string {
   )
 }
 
+/** Day, month and year. */
+export function date(value: string | number | Date): string {
+  const parts = new Intl.DateTimeFormat(locale(), {
+    day: 'numeric',
+    month: 'long',
+    year: 'numeric',
+  }).formatToParts(new Date(value))
+  // The Russian "г." after the year would double the full stop of a sentence.
+  if (parts.at(-1)?.type === 'literal') parts.pop()
+  return parts.map((part) => part.value).join('')
+}
+
+export function dateTime(value: string | number | Date): string {
+  return new Intl.DateTimeFormat(locale(), {
+    day: 'numeric',
+    month: 'long',
+    hour: '2-digit',
+    minute: '2-digit',
+  }).format(new Date(value))
+}
+
 /** The distance from `now` to a date, such as "5 minutes ago". */
 export function relative(date: Date | number, now: number = Date.now()): string {
   const seconds = (Number(date) - now) / 1000

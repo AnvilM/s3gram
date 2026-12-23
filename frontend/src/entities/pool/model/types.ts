@@ -6,6 +6,8 @@ export interface Bot {
   username: string
   health: Health
   health_reason: string
+  health_since: string
+  created_at: string
 }
 
 export interface Chat {
@@ -14,6 +16,8 @@ export interface Chat {
   type: 'inbox' | 'storage'
   health: Health
   health_reason: string
+  health_since: string
+  created_at: string
 }
 
 export interface Link {
@@ -21,5 +25,7 @@ export interface Link {
   chat_id: number
   health: Health
   health_reason: string
+  can_post: boolean
   can_delete: boolean
+  checked_at: string | null
 }

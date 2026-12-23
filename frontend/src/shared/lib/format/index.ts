@@ -1,1 +1,1 @@
-export { bytes, duration, number, relative } from './format'
+export { bytes, date, dateTime, duration, number, relative } from './format'

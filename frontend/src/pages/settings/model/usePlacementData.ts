@@ -1,8 +1,8 @@
-import { useTimeoutFn } from '@vueuse/core'
-import { computed, shallowRef, watch } from 'vue'
+import { computed, shallowRef } from 'vue'
 import type { Placement, PlacementWarning } from '@/entities/placement'
 import type { Bot, Chat, Link } from '@/entities/pool'
 import { errorStatus } from '@/shared/api'
+import { useDelayedFlag } from '@/shared/lib/delayed'
 import { useSettingsQueries } from '../api/queries'
 
 const SKELETON_DELAY_MS = 200
@@ -45,23 +45,7 @@ export function usePlacementData() {
       : undefined,
   )
 
-  const showSkeleton = shallowRef(false)
-  const { start, stop } = useTimeoutFn(
-    () => {
-      showSkeleton.value = true
-    },
-    SKELETON_DELAY_MS,
-    { immediate: false },
-  )
-  watch(
-    () => mode.value === 'load',
-    (loading) => {
-      showSkeleton.value = false
-      if (loading) start()
-      else stop()
-    },
-    { immediate: true },
-  )
+  const showSkeleton = useDelayedFlag(() => mode.value === 'load', SKELETON_DELAY_MS)
 
   function retry() {
     unread.value = false

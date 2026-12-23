@@ -1,6 +1,6 @@
 ---
 title: "Clearway Design System"
-version: 1.5.0
+version: 1.6.0
 status: authoritative
 language: en (identifiers and code — en)
 audience: [LLM coding agents, frontend engineers, designers]
@@ -10,7 +10,7 @@ themes: [light, dark]
 compliance: "WCAG 2.2 AA"
 ---
 
-# Clearway Design System — v1.5
+# Clearway Design System — v1.6
 
 > **In one line.** A precise, mostly neutral interface in the spirit of Vercel with a few deliberate spots of color, spacious, large and softly rounded: there are few elements on screen, and each one is easy to see and press.
 
@@ -385,7 +385,7 @@ A native 24 px input inside `<label class="choice">`; the whole row is clickable
 `<input type="checkbox" role="switch">`. Only for settings applied instantly. The label describes the "on" state.
 
 ### 6.8 SegmentedControl — `.segmented`
-2–4 short options built on radio inputs. If the labels do not fit at 320 px, replace with `select`.
+2–4 short options built on radio inputs. It MAY switch the sections of a page: below 440 px it then takes the free width. Below 440 px the labels shrink to `--text-meta` with 8 px inline padding. If the labels still do not fit at 320 px, replace with `select`; a section switch scrolls inside its own box instead.
 
 ### 6.9 Chip — `.chip`
 A filter: `<button aria-pressed>`, height 44; selected — checkmark + inverted fill. No more than 5 in a row.
@@ -403,8 +403,10 @@ Radius 24, padding 24/32, `--border-subtle` border, no shadow. A clickable card 
 ### 6.12 ListRow — `.row`
 Height ≥ 76: [24 icon, 44 `IconTile` or 44 avatar] · title 17/500 + description 15 · on the right a badge **or** a value **or** an action. Rows are combined into a `.list` inside a card, with a divider above every row but the first. Below 640 a row wraps.
 
+A row MAY be a full-width `<button>` with a trailing 20 `chevron-right`; its title underlines on hover. Below 640 its badge moves under the title.
+
 ### 6.13 Tabs
-2–5 sections, height 52, 3 px indicator. `role="tablist"`, arrow keys switch tabs. No counters on every tab.
+2–5 sections, height 52, 3 px indicator. `role="tablist"`, arrow keys switch tabs. No counters on every tab. With 2–4 sections, a `SegmentedControl` MAY switch them instead (§6.8).
 
 ### 6.14 Disclosure
 Native `<details>/<summary>`, summary ≥ 52 px with a 24 chevron.
@@ -412,12 +414,17 @@ Native `<details>/<summary>`, summary ≥ 52 px with a 24 chevron.
 ### 6.15 Dialog and Sheet — `.dialog`
 `<dialog>` + `showModal()`. Desktop — centered, width ≤ 520; < 640 — pinned to the bottom. Radius 32. A title, 1–2 sentences, ≤ 2 buttons, a 44 close button. `Esc` closes, focus returns. A modal on top of a modal is forbidden.
 
+**Entity dialog** — `.dialog.is-tall`: the card of one object.
+- Constant height: `min(40rem, 92dvh)`; below 640 `92dvh`. Opening a `Disclosure` does not change it.
+- The header and the action row never move; only the body scrolls, with `scrollbar-gutter: stable`.
+- The action row holds up to 3 actions on one line: destructive ghost (`--error-fg`), secondary ghost, primary. The line never wraps; a button label MAY wrap on a narrow phone.
+
 ### 6.16 Menu
 Items 48 px, 20 icon optional, ≤ 7 items. The destructive action goes last, `--error-fg`. WAI-ARIA Menu Button pattern.
 
 ### 6.17 Toast and Banner
 - **Toast** `.toast`: a brief result, 5 s, pauses on hover and focus, no more than 1 at a time. Centered above the bottom edge (`--space-9`); the error toast is tinted `--error-bg`. `role="status"`. With an "Undo" action — 8 s; the action is also available another way.
-- **Banner** `.banner`: a persistent message in the page flow; icon + text + ≤ 1 action.
+- **Banner** `.banner`: a persistent message in the page flow; icon + text + ≤ 1 action. Tones: error, success, warning. The action stands on the right; below 640 it takes its own full-width line.
 - Do not show errors that require action in a toast.
 
 ### 6.18 Tooltip
@@ -425,6 +432,8 @@ Supplementary explanation only, 15 px text. Important information in a tooltip i
 
 ### 6.19 Skeleton, Spinner, Progress
 `.skeleton` matches the height of the real content. `.spinner` 24 px — only inside buttons and small areas. `<progress>` 12 px high with a label.
+
+**Meter** `.meter`: a compact `<progress>` for an amount against its limit inside a row or a card. 6 px high, neutral fill; a meter of a limit takes the `--warning-fg` fill when the value reaches the limit. It has an `aria-label`, and the value is written in words next to it.
 
 ### 6.20 EmptyState and ErrorState — `.state`
 32 icon → h3 title → one sentence → one button, centered in a card. Empty says what to do; Error says what happened and offers "Retry"; loading shows skeletons in place of the button.
@@ -493,6 +502,7 @@ main (.container)
 | `PATTERN-list` | content | h1 + "Create" → search + ≤ 5 chips → `.list` (tiles by category) → "Show more" |
 | `PATTERN-detail` | content | back → h1 + badge → primary → 1–3 cards → `Disclosure` for technical data |
 | `PATTERN-dashboard` | wide | h1 → ≤ 4 `Metric` → one main chart or list → "All events". A status dashboard: h1 → status hero → notification list → ≤ 4 `Metric` → two rows of two cards |
+| `PATTERN-sections` | wide | h1 + one sentence → `Banner` (only on a problem) → section switch (`SegmentedControl`) + add button → cards of rows → dialogs |
 | `PATTERN-settings` | narrow | a card per topic; `Switch` saves immediately, forms save with a button in the card |
 | `PATTERN-route` | wide | h1 + one sentence → one section per route (h2, one sentence, a badge only on problems) → two cards joined by an arrow → a card of unused entities |
 | `PATTERN-wizard` | narrow | "Step 2 of 3" + progress → ≤ 5 fields → "Back" / "Next" |
@@ -737,6 +747,10 @@ textarea.input { min-block-size:8rem; resize:vertical; }
   font-size:var(--text-label); font-weight:500; }
 .segmented input:checked + span { background:var(--bg-surface); border-color:var(--text-primary); }
 .segmented input:focus-visible + span { outline:3px solid var(--accent); outline-offset:2px; }
+@media (max-width:439px) {
+  .segmented { max-inline-size:100%; overflow-x:auto; }
+  .segmented span { padding-inline:var(--space-2); font-size:var(--text-meta); white-space:nowrap; }
+}
 
 .chip { display:inline-flex; align-items:center; gap:var(--space-2); min-block-size:var(--control-sm);
   padding-inline:var(--space-4); border:1px solid var(--border-control);
@@ -779,6 +793,10 @@ textarea.input { min-block-size:8rem; resize:vertical; }
   padding-block:var(--space-2); }
 .row + .row { border-block-start:1px solid var(--border-subtle); }
 .row-main { flex:1; min-inline-size:0; line-height:1.4; overflow-wrap:anywhere; }
+.row-button { display:grid; grid-template-columns:auto minmax(0,1fr) auto auto; flex:1; align-items:center;
+  column-gap:var(--space-4); row-gap:var(--space-2); min-inline-size:0; min-block-size:4.25rem; padding:0;
+  border:0; background:none; text-align:start; cursor:pointer; }
+@media (hover:hover) { .row-button:hover .row-title { text-decoration:underline; text-underline-offset:.2em; } }
 @media (max-width:639px) { .row { flex-wrap:wrap; } }
 
 .table { inline-size:100%; border-collapse:collapse; font-size:var(--text-label); }
@@ -798,6 +816,12 @@ textarea.input { min-block-size:8rem; resize:vertical; }
     padding-block-end:calc(var(--space-5) + env(safe-area-inset-bottom)); }
   .dialog[open] { animation:sheet var(--dur-slow) var(--ease-out); }
 }
+.dialog.is-tall { block-size:min(40rem,92dvh); overflow:hidden; }
+.dialog.is-tall[open] { display:flex; flex-direction:column; }
+.dialog-head { flex:none; }
+.dialog-body { flex:1; min-block-size:0; overflow-y:auto; scrollbar-gutter:stable; }
+.dialog-actions { display:flex; flex:none; flex-wrap:nowrap; justify-content:flex-end; gap:var(--space-2); }
+@media (max-width:639px) { .dialog.is-tall { block-size:92dvh; } }
 
 .toast { position:fixed; z-index:var(--z-toast); inset-inline:var(--space-4);
   inset-block-end:var(--space-9); inline-size:fit-content; max-inline-size:90vw; margin-inline:auto;
@@ -805,8 +829,12 @@ textarea.input { min-block-size:8rem; resize:vertical; }
   background:var(--bg-surface); border-radius:var(--radius-lg);
   box-shadow:var(--shadow-float); animation:toast var(--dur-base) var(--ease-out); }
 .toast.is-error { background:var(--error-bg); color:var(--error-fg); }
-.banner { display:grid; grid-template-columns:auto 1fr; align-items:start; gap:var(--space-3);
+.banner { display:grid; grid-template-columns:auto 1fr auto; align-items:center; gap:var(--space-3);
   padding:var(--space-4); border-radius:var(--radius-lg); }
+@media (max-width:639px) {
+  .banner { grid-template-columns:auto 1fr; }
+  .banner .btn { grid-column:1 / -1; }
+}
 
 .state { display:flex; flex-direction:column; align-items:center; gap:var(--space-4);
   text-align:center; }
@@ -815,6 +843,13 @@ textarea.input { min-block-size:8rem; resize:vertical; }
 .skeleton::after { content:""; position:absolute; inset:0; transform:translateX(-100%);
   background:linear-gradient(90deg,transparent,var(--bg-hover),transparent);
   animation:shimmer 1.4s infinite; }
+.meter { display:block; appearance:none; inline-size:100%; block-size:6px; overflow:hidden; border:0;
+  border-radius:var(--radius-full); background:var(--bg-subtle); }
+.meter::-webkit-progress-bar { background:var(--bg-subtle); }
+.meter::-webkit-progress-value { background:var(--text-secondary); }
+.meter::-moz-progress-bar { background:var(--text-secondary); }
+.meter.is-full::-webkit-progress-value { background:var(--warning-fg); }
+.meter.is-full::-moz-progress-bar { background:var(--warning-fg); }
 .spinner { inline-size:24px; block-size:24px; border-radius:50%;
   border:3px solid currentColor; border-inline-end-color:transparent;
   animation:spin .8s linear infinite; }
@@ -923,12 +958,3 @@ textarea.input { min-block-size:8rem; resize:vertical; }
 1. Check whether an existing component already solves the task.
 2. Describe the new one: purpose, anatomy, states, tokens, a11y. Then the code.
 3. Add a new token only for a new meaning; add it to both themes and check the contrast.
-4. Update the version (semver).
-
-### 15.4 Changelog
-- **1.5.0** — status dashboard: status hero, rows inside cards, centered toast, `ThemeControl`; the Sidebar starts at 640 px and collapses.
-- **1.4.0** — component styles live in the component itself (§11.1); only tokens and base styles are global. `components.css` and `app.css` are gone.
-- **1.3.0** — any property may be animated; focus is defined per element (§3.7); fields color their own border on focus with a 70 ms transition (`MO-field-focus`, `--dur-focus`); the error border no longer shifts the content; a button inside a field has an inward focus ring.
-- **1.2.0** — §11 follows Feature-Sliced Design. Tokens and classes are unchanged.
-- **1.1.0** — decorative color layer: hues violet, pink, teal; chart tokens; `IconTile`; tinted `Card`; colored avatar fallback; color budget. Existing tokens and classes are unchanged.
-- **1.0.0** — first version.

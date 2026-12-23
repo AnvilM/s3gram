@@ -165,6 +165,7 @@ export function buildNotices(data: StatusData, now: number): Notice[] {
         const params: Notice['params'] = {}
         if (warning.chat_id !== null) {
           params.chat = chatName(chatById.get(warning.chat_id), warning.chat_id)
+          params.chatId = warning.chat_id
         }
         add(id, severity, action, params, String(warning.chat_id ?? ''))
       }
