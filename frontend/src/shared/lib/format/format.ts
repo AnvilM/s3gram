@@ -1,4 +1,4 @@
-import { i18n } from '@/shared/i18n'
+import { i18n, plural } from '@/shared/i18n'
 
 const BYTE_UNITS = ['b', 'kb', 'mb', 'gb', 'tb'] as const
 
@@ -18,15 +18,32 @@ export function number(value: number): string {
   return new Intl.NumberFormat(locale()).format(value)
 }
 
-export function bytes(value: number): string {
-  let amount = value
-  let unit = 0
-  while (amount >= 1024 && unit < BYTE_UNITS.length - 1) {
-    amount /= 1024
-    unit += 1
+/** The largest unit in which a number of bytes is at least one, and its size in bytes. */
+function byteUnit(value: number) {
+  let index = 0
+  let size = 1
+  while (value / size >= 1024 && index < BYTE_UNITS.length - 1) {
+    size *= 1024
+    index += 1
   }
-  const digits = new Intl.NumberFormat(locale(), { maximumFractionDigits: 1 }).format(amount)
-  return `${digits}\u00a0${i18n.global.t(`unit.${BYTE_UNITS[unit]}`)}`
+  return { unit: BYTE_UNITS[index], size }
+}
+
+const byteAmount = (value: number) =>
+  new Intl.NumberFormat(locale(), { maximumFractionDigits: 1 }).format(value)
+
+const withByteUnit = (amount: string, unit: (typeof BYTE_UNITS)[number]) =>
+  `${amount}\u00a0${i18n.global.t(`unit.${unit}`)}`
+
+export function bytes(value: number): string {
+  const { unit, size } = byteUnit(value)
+  return withByteUnit(byteAmount(value / size), unit)
+}
+
+/** A part and its total in the unit of the total; only the total carries the unit. */
+export function bytesOf(part: number, total: number): { part: string; total: string } {
+  const { unit, size } = byteUnit(total)
+  return { part: byteAmount(part / size), total: withByteUnit(byteAmount(total / size), unit) }
 }
 
 export function duration(seconds: number): string {
@@ -34,6 +51,17 @@ export function duration(seconds: number): string {
   return new Intl.NumberFormat(locale(), { style: 'unit', unit, unitDisplay: 'long' }).format(
     Math.floor(seconds / size),
   )
+}
+
+/** The duration as the object of "waits", which Russian puts in the accusative case. */
+export function waitFor(seconds: number): string {
+  const [unit, size] = largestUnit(seconds)
+  return plural(`wait.${unit}`, Math.floor(seconds / size))
+}
+
+/** Hours and minutes. */
+export function time(value: string | number | Date): string {
+  return new Intl.DateTimeFormat(locale(), { hour: '2-digit', minute: '2-digit' }).format(new Date(value))
 }
 
 /** Day, month and year. */

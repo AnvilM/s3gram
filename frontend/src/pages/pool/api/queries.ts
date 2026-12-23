@@ -1,10 +1,10 @@
 import { useInfiniteQuery } from '@tanstack/vue-query'
 import { computed, type MaybeRefOrGetter, toValue } from 'vue'
 import type { Placement, PlacementWarning } from '@/entities/placement'
-import type { Bot, Chat, Link } from '@/entities/pool'
+import type { Bot, Chat, DeleteCount, Link } from '@/entities/pool'
 import { api, usePolledQuery } from '@/shared/api'
 import type { Section } from '../model/hash'
-import type { BotLimit, CacheUsage, DeleteCount, DeleteError, DeleteQueue, DeleteState, DeleteTaskPage, PairLimit } from './types'
+import type { BotLimit, CacheUsage, DeleteError, DeleteQueue, DeleteState, DeleteTaskPage, PairLimit } from './types'
 
 interface ReadOptions {
   stopOnUnavailable?: boolean

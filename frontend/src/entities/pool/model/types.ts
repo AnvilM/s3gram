@@ -29,3 +29,8 @@ export interface Link {
   can_delete: boolean
   checked_at: string | null
 }
+
+export interface DeleteCount {
+  state: 'pending' | 'parked' | 'failed'
+  count: number
+}

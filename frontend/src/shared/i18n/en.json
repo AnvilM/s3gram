@@ -27,6 +27,27 @@
     "gb": "GB",
     "tb": "TB"
   },
+  "count": {
+    "objects": "{n} object|{n} objects",
+    "blocks": "{n} block|{n} blocks",
+    "files": "{n} file|{n} files",
+    "groups": "{n} group|{n} groups",
+    "chats": "{n} chat|{n} chats",
+    "links": "{n} link|{n} links",
+    "records": "{n} record|{n} records",
+    "events": "{n} event|{n} events",
+    "messages": "{n} message|{n} messages"
+  },
+  "wait": {
+    "day": "{n} day|{n} days",
+    "hour": "{n} hour|{n} hours",
+    "minute": "{n} minute|{n} minutes",
+    "second": "{n} second|{n} seconds"
+  },
+  "chart": {
+    "title": "Written in 7 days, GB",
+    "label": "Written per day, GB: {values}"
+  },
   "nav": {
     "overview": "Overview",
     "settings": "Settings",
@@ -44,9 +65,6 @@
     "light": "Light",
     "dark": "Dark",
     "device": "Device"
-  },
-  "section": {
-    "notBuilt": "This section is not built yet"
   },
   "home": {
     "title": "Storage status",
@@ -87,16 +105,6 @@
       "paused": "Pause {duration}",
       "hasUnavailable": "Has unavailable"
     },
-    "count": {
-      "objects": "{n} object|{n} objects",
-      "blocks": "{n} block|{n} blocks",
-      "files": "{n} file|{n} files",
-      "groups": "{n} group|{n} groups",
-      "chats": "{n} chat|{n} chats",
-      "links": "{n} link|{n} links",
-      "records": "{n} record|{n} records",
-      "events": "{n} event|{n} events"
-    },
     "metric": {
       "data": "Data",
       "objects": "Objects",
@@ -132,10 +140,6 @@
       "failed": "{n} failed|{n} failed",
       "queued": "{n} queued|{n} queued",
       "uploads": "{n} upload|{n} uploads"
-    },
-    "chart": {
-      "title": "Written in 7 days, GB",
-      "label": "Written per day, GB: {values}"
     },
     "buckets": {
       "title": "Buckets",
@@ -669,6 +673,73 @@
       "inboxWithoutBot": "No upload bot can write to “{chat}”.",
       "storageWithoutBot": "No copy bot can write to “{chat}”.",
       "sourceUnreachable": "Copy bots cannot forward files to “{chat}”: they have no access to a source."
+    }
+  },
+  "storage": {
+    "title": "Storage",
+    "lead": "The path of your data from a bucket to Telegram chats.",
+    "updated": "Data as of {time}",
+    "path": {
+      "title": "Where the space goes",
+      "objects": "Objects in buckets",
+      "objectsNote": "What clients uploaded",
+      "unique": "After deduplication",
+      "uniqueNote": "Repeats are stored once",
+      "uniqueSaved": "Repeats are stored once: minus {size}",
+      "encrypted": "Encrypted",
+      "encryptedNote": "Encrypted before sending",
+      "encryptedAdded": "Encryption added {size}",
+      "telegram": "Stored in Telegram",
+      "telegramNote": "All copies in all chats"
+    },
+    "protection": {
+      "title": "Protection by copies",
+      "text": "{safe} of {n} file group has two copies or more.|{safe} of {n} file groups have two copies or more.",
+      "none": "No file groups yet",
+      "meter": "Groups with two copies: {percent}",
+      "chat": "Storage chat, {size}",
+      "missing": "Missing {n}",
+      "noChats": "No storage chats in the placement"
+    },
+    "queue": {
+      "title": "In the queue",
+      "repair": "Restoring copies",
+      "repairNone": "Nothing is waiting",
+      "repairOldest": "The oldest has waited {duration}",
+      "repairScheduled": "A retry is scheduled",
+      "repairParked": "Waiting for a change in the pool",
+      "delete": "Deletion from Telegram",
+      "deleteNotAccepted": "Not accepted for deletion: {groups}",
+      "deleteRefused": "Telegram refused to delete: {messages}",
+      "deleteQueued": "Queued for Telegram: {messages}",
+      "deleteOk": "No errors",
+      "uploads": "Unfinished uploads",
+      "uploadsNone": "None",
+      "uploadsNote": "{size}, the oldest started {time}"
+    },
+    "buckets": {
+      "title": "Largest buckets",
+      "more": "{n} more bucket|{n} more buckets",
+      "share": "Share of {name}",
+      "empty": "No buckets yet"
+    },
+    "packing": {
+      "title": "Packing of small objects",
+      "text": "Small objects are put into a shared file to send fewer messages.",
+      "files": "Shared files",
+      "parts": "Parts inside",
+      "useful": "Useful volume",
+      "usefulValue": "{live} of {total}",
+      "meter": "Useful share of packing: {share}%"
+    },
+    "state": {
+      "loading": "Loading the storage",
+      "emptyTitle": "Nothing is stored yet",
+      "emptyText": "Create a bucket and upload a file with any S3 client. Connecting needs an access key.",
+      "openKeys": "Open keys",
+      "errorTitle": "Couldn't load the data",
+      "errorText": "Check that the services are running and try again.",
+      "retry": "Try again"
     }
   }
 }

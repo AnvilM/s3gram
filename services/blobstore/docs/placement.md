@@ -32,6 +32,7 @@ Each warning is a code and, when it concerns one chat, that chat:
 - A file is readable when it is present, its chat is not dead and its bot is registered and not dead (BLB-20).
 - Every file group has a readable file in every storage chat of the placement.
 - Inbox chats require nothing; nothing is forwarded into them (BLB-24).
+- A copy, as counted for the owner, is a chat of the placement with a usable file of the group, inbox chats included; before the pool health is read, health is not considered (BLB-20).
 - Bot lists decide who uploads and who forwards, chat lists decide what data exists: a read may use the file of any healthy registered bot.
 
 ## Pool health watcher

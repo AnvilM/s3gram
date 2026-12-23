@@ -1,6 +1,6 @@
 ---
 title: "Clearway Design System"
-version: 1.6.0
+version: 1.7.0
 status: authoritative
 language: en (identifiers and code — en)
 audience: [LLM coding agents, frontend engineers, designers]
@@ -10,7 +10,7 @@ themes: [light, dark]
 compliance: "WCAG 2.2 AA"
 ---
 
-# Clearway Design System — v1.6
+# Clearway Design System — v1.7
 
 > **In one line.** A precise, mostly neutral interface in the spirit of Vercel with a few deliberate spots of color, spacious, large and softly rounded: there are few elements on screen, and each one is easy to see and press.
 
@@ -115,7 +115,7 @@ The project domain is not specified, so the system is **universal**: web apps, d
 ### 1.4 Density budget (MUST)
 - One `primary` button per screen or dialog.
 - No more than **3** visible actions per group; the rest go into a "More" menu.
-- No more than **3** content blocks on the first screen. A status dashboard is the exception: it MAY show the status hero, the notification list, the metric row and two rows of two cards.
+- No more than **3** content blocks on the first screen. A status dashboard is the exception: it MAY show the status hero, the notification list, the metric row and two rows of two cards. The storage page (`PATTERN-storage`) is the same kind of exception.
 - Navigation: no more than **5** items on desktop and **4** on mobile.
 - List row: a title, one line of description, at most **1** badge and **1** action.
 - Table: no more than **5** columns; the rest goes on the detail page.
@@ -407,13 +407,15 @@ Radius 24, padding 24/32, `--border-subtle` border, no shadow. A clickable card 
 ### 6.12 ListRow — `.row`
 Height ≥ 76: [24 icon, 44 `IconTile` or 44 avatar] · title 17/500 + description 15 · on the right a badge **or** a value **or** an action. Rows are combined into a `.list` inside a card, with a divider above every row but the first. Below 640 a row wraps.
 
+A row MAY hold a meter below its description.
+
 A row MAY be a full-width `<button>` with a trailing 20 `chevron-right`; its title underlines on hover. Below 640 its badge moves under the title.
 
 ### 6.13 Tabs
 2–5 sections, height 52, 3 px indicator. `role="tablist"`, arrow keys switch tabs. No counters on every tab. With 2–4 sections, a `SegmentedControl` MAY switch them instead (§6.8).
 
 ### 6.14 Disclosure
-Native `<details>/<summary>`, summary ≥ 52 px with a 24 chevron.
+Native `<details>/<summary>`, summary ≥ 52 px with a 24 chevron. The title MAY be a card heading; such a disclosure has no divider.
 
 ### 6.15 Dialog and Sheet — `.dialog`
 `<dialog>` + `showModal()`. Desktop — centered, width ≤ 520; < 640 — pinned to the bottom. Radius 32. A title, 1–2 sentences, ≤ 2 buttons (the entity dialog below has its own content and actions), a 44 close button. `Esc` closes, focus returns. A modal on top of a modal is forbidden.
@@ -522,6 +524,7 @@ main (.container)
 | `PATTERN-detail` | content | back → h1 + badge → primary → 1–3 cards → `Disclosure` for technical data |
 | `PATTERN-dashboard` | wide | h1 → ≤ 4 `Metric` → one main chart or list → "All events". A status dashboard: h1 → status hero → notification list → ≤ 4 `Metric` → two rows of two cards |
 | `PATTERN-sections` | wide | h1 + one sentence → `Banner` (only on a problem) → section switch (`SegmentedControl`) + add button → cards of rows → dialogs |
+| `PATTERN-storage` | wide | h1 + one sentence + data time → data path card (four stages, each a tile, label, size and a 12 px `--accent` track relative to the largest stage) → two rows of two cards → a collapsed card of technical figures |
 | `PATTERN-settings` | narrow | a card per topic; `Switch` saves immediately, forms save with a button in the card |
 | `PATTERN-route` | wide | h1 + one sentence → one section per route (h2, one sentence, a badge only on problems) → two cards joined by an arrow → a card of unused entities |
 | `PATTERN-wizard` | narrow | "Step 2 of 3" + progress → ≤ 5 fields → "Back" / "Next" |

@@ -2,12 +2,12 @@
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { botName, chatName } from '@/entities/pool'
+import { counted } from '@/shared/i18n'
 import { Bot, MessageSquare } from '@/shared/icons'
 import { UiBadge } from '@/shared/ui/badge'
 import { UiCard } from '@/shared/ui/card'
 import { ListRow } from '@/shared/ui/list-row'
 import type { Slot, Slots } from '../model/effects'
-import { counted } from '../model/text'
 import type { StatusData } from '../model/useStatusData'
 
 const props = defineProps<{ data: StatusData; slots: Slots }>()

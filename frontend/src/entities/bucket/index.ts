@@ -1,1 +1,1 @@
-export type { Bucket } from './model/types'
+export type { Bucket, Dedup, Multipart } from './model/types'

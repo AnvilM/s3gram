@@ -2,8 +2,8 @@ import { useMutation } from '@tanstack/vue-query'
 import { shallowRef } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { api } from '@/shared/api'
+import { counted } from '@/shared/i18n'
 import type { PoolCheck } from '../api/types'
-import { counted } from './text'
 
 /** A check asks Telegram about every link, which takes longer than a read. */
 const CHECK_TIMEOUT_MS = 60_000

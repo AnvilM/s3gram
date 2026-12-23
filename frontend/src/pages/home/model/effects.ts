@@ -1,7 +1,6 @@
-import { i18n } from '@/shared/i18n'
+import { counted, i18n, plural } from '@/shared/i18n'
 import type { Severity } from '@/shared/ui/badge'
 import type { Notice } from './notices'
-import { counted, plural } from './text'
 
 /** What a notice changes in one place of the dashboard. */
 export interface Slot {

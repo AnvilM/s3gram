@@ -71,7 +71,7 @@ docker compose --env-file frontend/.env.prod -f frontend/docker-compose.prod.yml
 
 Management API entry points on the main gateway port, all with the master token:
 - `/ctl/v1/pool`: bots, chats, links, warnings, the deletion queue, send limits and the cache of `tgpool`.
-- `/ctl/v1/storage`: the placement and its warnings, stored files, replication, repair and blob history of `blobstore`.
+- `/ctl/v1/storage`: the placement and its warnings, stored files, replication, copies per storage chat and packing, repair and blob history of `blobstore`.
 - `/ctl/v1/s3`: buckets, objects and queues of `s3`.
 - `/ctl/v1/iam`: S3 access keys.
 

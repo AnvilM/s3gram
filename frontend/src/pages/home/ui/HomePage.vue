@@ -9,6 +9,7 @@ import { UiSkeleton } from '@/shared/ui/skeleton'
 import { StatusState } from '@/shared/ui/status-state'
 import { UiToast } from '@/shared/ui/toast'
 import { AppShell } from '@/widgets/app-shell'
+import { WrittenChart } from '@/widgets/written-chart'
 import { buildEffects } from '../model/effects'
 import { buildNotices, type Notice } from '../model/notices'
 import { pageMode } from '../model/pageMode'
@@ -22,7 +23,6 @@ import PageHead from './PageHead.vue'
 import PoolCard from './PoolCard.vue'
 import StatusHero from './StatusHero.vue'
 import TasksCard from './TasksCard.vue'
-import WrittenChart from './WrittenChart.vue'
 
 const router = useRouter()
 const { t } = useI18n()
@@ -84,7 +84,7 @@ function act(notice: Notice) {
         <TasksCard :data="data" :slots="slots" />
       </div>
       <div class="cols">
-        <WrittenChart :data="data" :slots="slots" :now="now.getTime()" />
+        <WrittenChart :points="data.history" :now="now.getTime()" :unknown="slots.chart?.value" />
         <BucketsCard :data="data" :slots="slots" />
       </div>
     </template>

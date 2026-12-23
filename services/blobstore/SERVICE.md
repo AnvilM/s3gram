@@ -108,7 +108,7 @@ One placement says which bots upload and forward and which chats hold the data.
 - Database unavailable at start -> the service does not start; while it runs, `/healthz` answers `503` when the database fails.
 - A master key that is not 32 bytes of base64, a chunk size outside 1 MiB..19 MiB, `chunk size + header + tags` above the stored file limit, a pack limit above the chunk size or `BLOBSTORE_IDLE_TIMEOUT` not above `BLOBSTORE_MAX_LIMIT_WAIT` -> the service does not start.
 - `CHANGE_ME` in the master key or the database URL -> the service does not start.
-- Before the pool health was read, the groups that miss a copy and the parked groups are answered as `null`.
+- Before the pool health was read, the groups that miss a copy and the parked groups are answered as `null`, and the figures per storage chat answer `503`.
 - A history with an unknown metric or step, an empty range or more than 1500 points -> `422 validation_failed`.
 - Database unavailable while a management route is read -> `500 internal`.
 

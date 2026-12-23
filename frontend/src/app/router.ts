@@ -3,8 +3,8 @@ import { HomePage } from '@/pages/home'
 import { KeysPage } from '@/pages/keys'
 import { LoginPage } from '@/pages/login'
 import { PoolPage } from '@/pages/pool'
-import { SectionPage } from '@/pages/section'
 import { SettingsPage } from '@/pages/settings'
+import { StoragePage } from '@/pages/storage'
 import { token } from '@/shared/auth'
 
 declare module 'vue-router' {
@@ -21,7 +21,7 @@ export const router = createRouter({
     { path: '/settings', component: SettingsPage, meta: { titleKey: 'nav.settings' } },
     { path: '/keys', component: KeysPage, meta: { titleKey: 'nav.keys' } },
     { path: '/pool', component: PoolPage, meta: { titleKey: 'nav.pool' } },
-    { path: '/storage', component: SectionPage, meta: { titleKey: 'nav.storage' } },
+    { path: '/storage', component: StoragePage, meta: { titleKey: 'nav.storage' } },
     { path: '/login', component: LoginPage, meta: { titleKey: 'login.title' } },
     { path: '/:path(.*)*', redirect: '/' },
   ],

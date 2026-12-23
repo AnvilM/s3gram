@@ -1,10 +1,11 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
+import type { DeleteCount } from '@/entities/pool'
 import { duration, number } from '@/shared/lib/format'
 import { UiBadge } from '@/shared/ui/badge'
 import { UiButton } from '@/shared/ui/button'
-import type { DeleteCount, DeleteError, DeleteQueue, DeleteState } from '../api/types'
+import type { DeleteError, DeleteQueue, DeleteState } from '../api/types'
 import { reasonCounts } from '../model/deletes'
 import type { Part } from '../model/part'
 import FigureRow from './FigureRow.vue'

@@ -26,9 +26,18 @@ type FileCount struct {
 	Bytes int64
 }
 
-// CopyCounts counts the groups that a chunk refers to by their number of ok files.
+// CopyCounts counts the groups that a live blob refers to by the number of chats that hold a usable file of them.
 type CopyCounts struct {
 	Zero, One, Two, More int64
+}
+
+// ChatCopies describes what one storage chat of the placement holds and misses.
+type ChatCopies struct {
+	ChatID int64
+	// Bytes is the sum of the sizes of the groups with an ok file in the chat.
+	Bytes int64
+	// MissingGroups counts the groups of live blobs without a usable file in the chat.
+	MissingGroups int64
 }
 
 // RepairCounts describes the repair schedule of the groups that a chunk refers to.
@@ -118,21 +127,49 @@ WHERE ($1::bigint IS NULL OR s.bot_id = $1) AND ($2::bigint IS NULL OR s.chat_id
 GROUP BY s.bot_id, s.chat_id, s.state ORDER BY s.bot_id, s.chat_id, s.state`, f.BotID, f.ChatID, f.State)
 }
 
-// CopyCounts counts the groups that a chunk refers to by their number of ok files.
-func (r *Repo) CopyCounts(ctx context.Context) (CopyCounts, error) {
+// CopyCounts counts the groups that a live blob refers to by the number of chats that hold a usable file of them.
+// A nil need means the pool health is not known: every ok file in a chat of the placement is usable.
+func (r *Repo) CopyCounts(ctx context.Context, need *Requirements) (CopyCounts, error) {
+	var bots, chats []int64
+	if need != nil {
+		bots, chats = need.LiveBots, need.LiveChats
+	}
 	var c CopyCounts
+	// INV BLB-20
 	err := r.pool.QueryRow(ctx, `
 SELECT count(*) FILTER (WHERE copies = 0), count(*) FILTER (WHERE copies = 1),
        count(*) FILTER (WHERE copies = 2), count(*) FILTER (WHERE copies >= 3)
 FROM (
-    SELECT (SELECT count(*) FROM stored_files s WHERE s.group_id = g.id AND s.state = 'ok') AS copies
+    SELECT (SELECT count(DISTINCT s.chat_id) FROM stored_files s
+            WHERE s.group_id = g.id AND s.state = 'ok'
+              AND s.chat_id IN (SELECT chat_id FROM placement_chats)
+              AND ($1::bigint[] IS NULL OR s.bot_id = ANY($1))
+              AND ($2::bigint[] IS NULL OR s.chat_id = ANY($2))) AS copies
     FROM file_groups g
-    WHERE EXISTS (SELECT 1 FROM chunks c WHERE c.group_id = g.id)
-) counted`).Scan(&c.Zero, &c.One, &c.Two, &c.More)
+    WHERE `+liveGroup+`
+) counted`, bots, chats).Scan(&c.Zero, &c.One, &c.Two, &c.More)
 	if err != nil {
 		return CopyCounts{}, fmt.Errorf("count copies of groups: %w", err)
 	}
 	return c, nil
+}
+
+// ChatCopies sums up every storage chat of need, ordered by chat id.
+func (r *Repo) ChatCopies(ctx context.Context, need Requirements) ([]ChatCopies, error) {
+	return collect(ctx, r, "chat copies", func(rows pgx.Rows, c *ChatCopies) error {
+		return rows.Scan(&c.ChatID, &c.Bytes, &c.MissingGroups)
+	}, `
+WITH live AS (SELECT g.id FROM file_groups g WHERE `+liveGroup+`)
+SELECT pc.chat_id,
+       (SELECT COALESCE(sum(g.size), 0)::bigint FROM file_groups g
+        WHERE EXISTS (SELECT 1 FROM stored_files s
+                      WHERE s.group_id = g.id AND s.chat_id = pc.chat_id AND s.state = 'ok')),
+       (SELECT count(*) FROM live l
+        WHERE NOT EXISTS (SELECT 1 FROM stored_files s
+                          WHERE s.group_id = l.id AND s.chat_id = pc.chat_id AND s.state = 'ok'
+                            AND s.bot_id = ANY($2::bigint[]) AND s.chat_id = ANY($3::bigint[])))
+FROM unnest($1::bigint[]) AS pc(chat_id)
+ORDER BY pc.chat_id`, need.args()...)
 }
 
 // MissingGroups counts the groups that a live blob refers to and that miss a requirement of need: all of them, and

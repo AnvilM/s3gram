@@ -18,11 +18,6 @@ export interface PairLimit {
   limit_per_minute: number
 }
 
-export interface DeleteCount {
-  state: 'pending' | 'parked' | 'failed'
-  count: number
-}
-
 export interface DeleteQueue {
   oldest_age_seconds: number | null
 }
@@ -37,54 +32,11 @@ export interface PoolCheck {
   links: Link[]
 }
 
-export interface ByteTotals {
-  plaintext: number
-  physical: number
-}
-
-export interface CopyCount {
-  copies: string
-  groups: number
-}
-
-export interface MissingCopies {
-  groups_missing_copy: number | null
-}
-
-export interface Repair {
-  due_now: number
-  parked: number | null
-}
-
-export interface Purge {
-  failed_groups: number
-}
-
-export interface HistoryPoint {
-  ts: string
-  value: number
-}
-
-export interface History {
-  points: HistoryPoint[]
-}
-
-export interface Dedup {
-  saved_bytes: number
-}
-
 export interface Availability {
   unavailable_blobs: number
   hidden_blobs: number
   unavailable_objects: number
   hidden_objects: number
-}
-
-export interface Multipart {
-  uploads: number
-  parts: number
-  bytes: number
-  oldest_age_seconds: number | null
 }
 
 export interface Intents {

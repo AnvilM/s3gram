@@ -1,10 +1,10 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { plural } from '@/shared/i18n'
 import { bytes, number } from '@/shared/lib/format'
 import { UiCard } from '@/shared/ui/card'
 import type { Slot, Slots } from '../model/effects'
-import { plural } from '../model/text'
 import type { StatusData } from '../model/useStatusData'
 
 const props = defineProps<{ data: StatusData; slots: Slots }>()

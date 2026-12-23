@@ -20,11 +20,6 @@ export interface CacheUsage {
 
 export type DeleteState = 'pending' | 'parked' | 'failed'
 
-export interface DeleteCount {
-  state: DeleteState
-  count: number
-}
-
 export interface DeleteError {
   error: string
   count: number

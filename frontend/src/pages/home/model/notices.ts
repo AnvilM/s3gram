@@ -1,7 +1,7 @@
 import type { PlacementWarning, WarningCode } from '@/entities/placement'
 import { botName, chatName } from '@/entities/pool'
+import { counted } from '@/shared/i18n'
 import { bytes, duration, number } from '@/shared/lib/format'
-import { counted } from './text'
 import type { StatusData } from './useStatusData'
 
 const DELETE_QUEUE_AGE_S = 3600
