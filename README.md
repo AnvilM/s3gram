@@ -1,114 +1,251 @@
-# Backend
+<div align="center">
+    <h1 align="center">
+        <br>
+        <img src="frontend/public/favicon.svg" width=128 alt="logo">
+        <br>
+        S3Gram
+    </h1>
+    <p>Self-hosted <b>S3-compatible</b> object storage that keeps your data in <b>Telegram</b></p>
 
-Independent Go services (including the `nginx` `gateway`) `postgres` and `redis`.
+![go-shield]
+[![][github-release-shield]][github-release-link]
 
-Each service is a separate Go module with its own database and database role, its own env file, and its own Dockerfiles. There is no shared code. Services communicate over HTTP and Redis streams ([docs/shared.md](docs/shared.md#events)).
+![s3-shield]
+[![license-shield]][license-link]
+[![ai-written-shield]][ai-written-link]
 
-Only the `gateway` is exposed externally: `:8080` for the management routes and `:8090` for the S3 endpoint (`GATEWAY_HOST_PORT`, `GATEWAY_S3_HOST_PORT`).
+</div>
 
-Project: a self-hosted S3-compatible storage system that physically stores data in Telegram (via the standard cloud Bot API, without a local server). Its purpose, service architecture and data flows are described in [docs/project.md](docs/project.md).
+> [!IMPORTANT]
+> **This project was written by an AI.** A human has reviewed parts of it, but **not all of it**. Review the code
+> carefully before relying on it, and please open an issue if you spot a bug or a design flaw.
 
-Status: all services exist; the list is in [AGENTS.md](AGENTS.md#services).
+> [!WARNING]
+> Telegram does not guarantee that files are kept, and using a messenger as bulk storage can conflict with its terms of
+> service. Treat it as a large, cheap, **not fully trusted** disk, and do not keep the only copy of important data here.
 
-The list of services, ports and dependencies, documentation structure, and coding guidelines are defined in [AGENTS.md](AGENTS.md).
+## Overview
 
-```text
-env/dev.example/                 compose.env, postgres.env, <service>.env for dev; the working env/dev/ directory is not committed
-env/prod.example/                the same files for prod, with CHANGE_ME placeholders; the working env/prod/ directory is not committed
-services/<name>/                 service source code, Dockerfile.dev / Dockerfile.prod, .air.toml
-services/postgres/               init-databases.sh: creates a role and database for each service
-docker-compose.dev.yml           dev: hot reload via air, source code mounted at /app
-docker-compose.prod.yml          prod: distroless, nonroot
-docs/                            shared conventions, document templates, decisions
-tools/docscheck.py               documentation validation
+**S3Gram** speaks the Amazon S3 API, so `aws` CLI, boto3, AWS SDKs, rclone, restic and s3fs work with it. Objects are
+split into encrypted chunks and stored as files in Telegram chats by your own bots, through the regular cloud
+[Bot API](https://core.telegram.org/bots/api). No local Bot API server, `api_id` or `api_hash` is needed.
+
+Postgres keeps the index of what is stored where; Telegram keeps the bytes.
+
+It is designed for one owner or a small trusted group, on a single host. The priority is correctness and durability,
+not speed: throughput is bounded by Telegram's rate limits.
+
+## Features
+
+- **S3 API**: buckets, objects, `Range` and conditional requests, multipart uploads, server-side copy, batch delete,
+  presigned URLs and SigV4 authentication.
+- **Encryption before upload**: data is always encrypted on your host, with a random key per blob wrapped by a master
+  key. Only ciphertext reaches Telegram.
+- **Replication**: copies are kept in as many storage chats as you choose. They are made by forwarding, so no bytes
+  pass through your host a second time, and missing copies are restored in the background.
+- **Several bots and chats**: uploads rotate between them, within the send limits of each.
+- **Packing**: small objects share a stored file, which saves messages.
+- **Cheap copies**: `CopyObject` and multipart completion move no data.
+- **Access keys**: each S3 key has its own mode and bucket scope.
+- **Web UI**: overview, settings, access keys, pool of bots and chats, and storage figures. Available in English and
+  Russian, with light and dark themes.
+
+## How It Works
+
+```mermaid
+flowchart LR
+    client[S3 client] -->|:8090| gateway
+    ui[Web UI] -->|:8080| gateway
+    gateway --> iam
+    gateway --> s3
+    s3 --> blobstore
+    blobstore --> tgpool
+    tgpool -->|Bot API| telegram[(Telegram)]
 ```
 
-Documentation validation (rules are defined in AGENTS.md):
+| Service     | Role                                                                     |
+|-------------|--------------------------------------------------------------------------|
+| `gateway`   | The only published service: nginx, S3 endpoint and management routes     |
+| `iam`       | Access keys, SigV4 verification, master token                            |
+| `s3`        | S3 protocol and the catalog of buckets and objects                       |
+| `blobstore` | Chunking, encryption, placement, replication and packing                 |
+| `tgpool`    | The only service that talks to Telegram; registry of bots and chats      |
 
-```sh
-python3 tools/docscheck.py
-```
+The services are independent Go modules that communicate over HTTP and Redis streams. Each one that has a database has
+its own database and role. The full design is described in [docs/project.md](docs/project.md).
 
-List of documents affected by a change:
+### Chats and placement
 
-```sh
-python3 tools/docscheck.py affected
-```
+- An **inbox** chat receives uploads.
+- A **storage** chat receives forwarded copies. All storage chats of the placement hold the same data.
+- The **placement** says which bots upload and copy, and which chats hold the data. A file in a chat outside the
+  placement does not count.
 
-## Running
+## Requirements
 
-```sh
-# dev: first copy env/dev.example to env/dev; after the stack is up register a test bot and a test chat through the management API (below)
+- Docker with Docker Compose
+- At least one Telegram bot, created with [@BotFather](https://t.me/BotFather)
+- A private channel or group for the inbox, and at least one more for copies
+- Outbound HTTPS access to `api.telegram.org`
+
+## Quick Start
+
+The steps below run the **development** stack. For a server, see [Production](#production).
+
+### 1. Prepare Telegram
+
+1. Create a bot and save its token.
+2. Create two private chats: one for the inbox, one for storage.
+3. Add the bot to both as an administrator with the rights to post and delete messages.
+4. Find the ID of each chat.
+
+### 2. Start the stack
+
+```bash
 cp -r env/dev.example env/dev
 cp frontend/.env.example frontend/.env.dev
-docker compose --env-file env/dev/compose.env -f docker-compose.dev.yml up --build
-# then the frontend (for dev without -d, run it in a second terminal)
-docker compose --env-file frontend/.env.dev -f frontend/docker-compose.dev.yml up --build
 
-# prod: first copy env/prod.example to env/prod and replace all CHANGE_ME placeholders in env/prod/*.env
+# Backend
+docker compose --env-file env/dev/compose.env -f docker-compose.dev.yml up -d --build
+
+# Web UI (start it after the backend)
+docker compose --env-file frontend/.env.dev -f frontend/docker-compose.dev.yml up -d --build
+```
+
+The web UI is at <http://localhost:3000>. Sign in with the master token (`dev-master-token` in development).
+
+### 3. Register the bot and chats
+
+This can be done in the web UI or with the management API:
+
+```bash
+API=http://localhost:8080/ctl/v1
+AUTH="Authorization: Bearer dev-master-token"
+
+# Add the bot
+curl -X POST "$API/pool/bots" -H "$AUTH" -H 'Content-Type: application/json' \
+  -d '{"token": "<BOT_TOKEN>", "label": "main"}'
+
+# Add the chats
+curl -X POST "$API/pool/chats" -H "$AUTH" -H 'Content-Type: application/json' \
+  -d '{"id": <INBOX_CHAT_ID>, "type": "inbox", "label": "inbox"}'
+curl -X POST "$API/pool/chats" -H "$AUTH" -H 'Content-Type: application/json' \
+  -d '{"id": <STORAGE_CHAT_ID>, "type": "storage", "label": "storage"}'
+
+# Fill the placement (the bot ID is the number before ":" in its token)
+curl -X PUT "$API/storage/placement" -H "$AUTH" -H 'Content-Type: application/json' \
+  -d '{
+    "upload_bot_ids": [<BOT_ID>],
+    "inbox_chat_ids": [<INBOX_CHAT_ID>],
+    "copy_bot_ids": [<BOT_ID>],
+    "storage_chat_ids": [<STORAGE_CHAT_ID>]
+  }'
+```
+
+> [!NOTE]
+> Uploads answer `503` until the placement names an upload bot and an inbox chat.
+
+### 4. Store a file
+
+```bash
+export AWS_ACCESS_KEY_ID=TGSDEVROOTKEY0000001
+export AWS_SECRET_ACCESS_KEY=devRootSecretAccessKey0123456789abcdefgh
+export AWS_DEFAULT_REGION=us-east-1
+
+aws --endpoint-url http://localhost:8090 s3 mb s3://demo
+aws --endpoint-url http://localhost:8090 s3 cp ./photo.jpg s3://demo/
+aws --endpoint-url http://localhost:8090 s3 ls s3://demo
+```
+
+## Production
+
+```bash
 cp -r env/prod.example env/prod
 cp frontend/.env.example frontend/.env.prod
+```
+
+Replace every `CHANGE_ME` in `env/prod/*.env`; a service refuses to start while a secret still contains it.
+
+- `BLOBSTORE_MASTER_KEY`, `TGPOOL_MASTER_KEY` and `IAM_MASTER_KEY` must hold the **same** value. Generate it with
+  `openssl rand -base64 32`.
+- The password in each `*_DATABASE_URL` must match the matching `DB_PASSWORD_*` in `postgres.env`.
+- Set `GATEWAY_CORS_ALLOWED_ORIGINS_REGEX` to your own origin.
+- Use bots and chats that the development stack does not use.
+
+Then start the stack and register the bots and chats as in the [Quick Start](#3-register-the-bot-and-chats), with your
+own master token.
+
+```bash
 docker compose --env-file env/prod/compose.env -f docker-compose.prod.yml up -d --build
-# then the frontend
 docker compose --env-file frontend/.env.prod -f frontend/docker-compose.prod.yml up -d --build
 ```
 
-- Only `tgpool` has internet access: outbound HTTPS requests to `api.telegram.org`. No incoming ports are exposed except for the `gateway`.
-- Dev and prod run the same code on the same storage: Telegram. There is no local storage mode, so dev needs a test bot and two private test chats, an inbox chat and a storage chat, that the bot is an administrator of; never point dev at the chats of prod.
-- Registration goes through the management API, in this order: add bots (`POST /ctl/v1/pool/bots`), add chats with a type, `inbox` or `storage` (`POST /ctl/v1/pool/chats`), the links are checked on registration and can be checked again at any time (`POST /ctl/v1/pool/check`), fill the placement (`PUT /ctl/v1/storage/placement`). Until the placement names an upload bot and an inbox chat, uploads answer `503`.
-- Every upload bot is an administrator of its inbox chats; every copy bot is an administrator of its storage chats and of the inbox chats it forwards from.
-- Each service keeps one migration, `0001_init.sql`, which is edited in place, so a database is never migrated: after a change of the schema recreate the database volumes with `docker compose --env-file env/dev/compose.env -f docker-compose.dev.yml down -v` (use the prod files and env for prod) and register the bots and chats and fill the placement again.
-- Named volumes: `pg_data` (Postgres), `redis_data` (Redis) and `tgpool_data`.
-- `tgpool` keeps its cache and temporary files in the named volume `tgpool_data`, mounted at `/data` (`cache/`, `tmp/`); no other service uses it.
-- `tgpool` keeps the bots, chats and links in its own database `tgpool`, and the owner manages them through the management routes under `/ctl/v1/pool` on the main gateway port with the master token. There are no bot token variables: bot tokens are stored sealed with `TGPOOL_MASTER_KEY`, the same value as `BLOBSTORE_MASTER_KEY`. Details: [services/tgpool/SERVICE.md](services/tgpool/SERVICE.md).
-- `blobstore` encrypts every chunk with keys wrapped by a master key: `BLOBSTORE_MASTER_KEY` is 32 random bytes in standard base64 (`openssl rand -base64 32`). Keep a copy outside the system; without it no blob can be read. `env/dev.example` carries a fixed key for local use only. `blobstore` also keeps the placement, keeps copies of stored files and packs small blobs into shared stored files; the settings are in `env/<env>/blobstore.env`, the behavior in [services/blobstore/SERVICE.md](services/blobstore/SERVICE.md).
-- `s3` serves the S3 protocol on port 8084 inside the compose network; S3 clients reach it through the gateway on port 8090 with an access key. Its management routes are served on a separate port, 8086 (`S3_CTL_LISTEN_ADDR`), reached through the main gateway port. Details: [services/s3/SERVICE.md](services/s3/SERVICE.md).
-- `iam` verifies the signatures of S3 requests and keeps the access keys; the secrets of the keys are encrypted with `IAM_MASTER_KEY`, the same value as `BLOBSTORE_MASTER_KEY`. A root access key and the master token of the management routes are set in `env/<env>/iam.env`; further keys are created on the Keys page of the frontend or through the management route, see [services/iam/SERVICE.md](services/iam/SERVICE.md).
-- Each service reads only its own env file (`env_file:` in Compose). `compose.env` contains only host ports used for Compose variable interpolation.
-- `env/dev.example` and `env/prod.example` hold the same variables with the same comments; only values differ (log level and format, secrets, CORS origins, the Postgres host port).
-- A service refuses to start if a secret contains `CHANGE_ME`, in every environment. The password in each `*_DATABASE_URL` must match the corresponding `DB_PASSWORD_*` in `postgres.env`.
-- `POSTGRES_SERVICES` in `postgres.env` lists the services that get a role and a database; `tgpool` is one of them. The Postgres initialization script runs only when the `pg_data` volume is empty. When changing the set of databases, recreate the volume (`docker compose --env-file env/dev/compose.env -f docker-compose.dev.yml down -v`) or create the role and database manually.
+> [!CAUTION]
+> **Back up the master key and the Postgres database.** Without the key no data can be decrypted. Without the database
+> the files stay in Telegram but cannot be found. There is no recovery for either.
 
-Management API entry points on the main gateway port, all with the master token:
-- `/ctl/v1/pool`: bots, chats, links, warnings, the deletion queue, send limits and the cache of `tgpool`.
-- `/ctl/v1/storage`: the placement and its warnings, stored files, replication, copies per storage chat and packing, repair and blob history of `blobstore`.
-- `/ctl/v1/s3`: buckets, objects and queues of `s3`.
-- `/ctl/v1/iam`: S3 access keys.
+Stop the frontend before running `down` on the backend: it is attached to the backend's network.
 
-## Checks
+## Configuration
 
-From `backend/`:
+Each service reads only its own file in `env/<env>/`. Every variable is described by a comment in the file itself.
 
-```sh
-python3 tools/docscheck.py
-```
+| File            | Contents                                                             |
+|-----------------|----------------------------------------------------------------------|
+| `compose.env`   | Published host ports                                                 |
+| `postgres.env`  | Superuser, service roles and their passwords                         |
+| `gateway.env`   | Proxy timeout and CORS                                               |
+| `iam.env`       | Region, master token, root access key                                |
+| `s3.env`        | Maximum object size, lifetime of unfinished uploads                  |
+| `blobstore.env` | Master key, chunk size, packing, replication                         |
+| `tgpool.env`    | Send limits, retries, download cache                                 |
 
-Documentation validation.
+The web UI is configured in `frontend/.env.dev` or `frontend/.env.prod`.
 
-Go checks for a service, if Go is not installed locally:
+| Port | What is served        |
+|------|-----------------------|
+| 8090 | S3 endpoint           |
+| 8080 | Management API        |
+| 3000 | Web UI                |
 
-```sh
-docker run --rm -v "$PWD/services/<name>":/app -w /app -e GOTOOLCHAIN=local -e CGO_ENABLED=0 golang:1.25-alpine \
-  sh -c 'test -z "$(gofmt -l .)" && go vet ./... && go test ./...'
-```
+## Management API
 
-## Building a Single Service
+All routes are on port `8080` and require the master token.
 
-```sh
-docker build -f services/<name>/Dockerfile.prod -t <project>-<name> services/<name>
-```
+| Prefix            | Manages                                                  |
+|-------------------|----------------------------------------------------------|
+| `/ctl/v1/pool`    | Bots, chats, links, send limits, deletion queue, cache   |
+| `/ctl/v1/storage` | Placement, stored files, replication, packing, history   |
+| `/ctl/v1/s3`      | Buckets, objects, queues                                 |
+| `/ctl/v1/iam`     | S3 access keys                                           |
 
-`go.sum` is committed to the repository. Images are built as-is.
+## Limitations
 
-## Updating Dependencies
+- One replica of each service; no high availability.
+- No multi-tenancy, billing or quotas.
+- No versioning, lifecycle rules, object lock, events, website hosting, bucket policies or ACLs.
+- `UploadPartCopy` and tagging are not implemented.
+- S3 server-side encryption headers are accepted and ignored: the system always encrypts data itself.
+- Addressing is path-style by default; virtual-host style needs `S3_BASE_DOMAIN` and `IAM_BASE_DOMAIN`.
 
-From the directory of the relevant service:
+## License
 
-```sh
-go get <module>@<version> && go mod tidy
-```
+The project is distributed under the MIT License. For details, refer to the [LICENSE][license-link] file.
 
-Commit both `go.mod` and `go.sum` afterwards.
-## Frontend
+<!-- LINKS -->
 
-Vue admin UI in `frontend/`, started by its own `frontend/docker-compose.dev.yml` or `frontend/docker-compose.prod.yml`, which joins the network of the backend stack: start the backend first, and stop the frontend before `down` of the backend. It is served on `FRONTEND_HOST_PORT` (default 3000) and proxies `/ctl` to `FRONTEND_API_UPSTREAM` (both in `frontend/.env.dev` or `frontend/.env.prod`, copied from `frontend/.env.example`). It is the management UI and signs in with `IAM_MASTER_TOKEN`.
+[go-shield]: https://img.shields.io/badge/Go-1.25-blue?logo=go&logoColor=white&labelColor=black&style=flat-square
+
+[s3-shield]: https://img.shields.io/badge/API-S3%20compatible-brightgreen?labelColor=black&style=flat-square
+
+[github-release-link]: https://github.com/anvilm/s3gram/releases
+
+[github-release-shield]: https://img.shields.io/github/v/release/anvilm/s3gram?style=flat-square&sort=semver&logo=github&labelColor=black&color=brightgreen
+
+[license-link]: LICENSE
+
+[license-shield]: https://img.shields.io/badge/license-MIT-white?labelColor=black&style=flat-square
+
+[ai-written-link]: #overview
+
+[ai-written-shield]: https://img.shields.io/badge/written%20by-AI-9146FF?labelColor=black&style=flat-square
