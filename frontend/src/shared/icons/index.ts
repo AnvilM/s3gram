@@ -9,7 +9,6 @@ export {
   CircleAlert,
   CircleCheck,
   Copy,
-  Database,
   Download,
   Eye,
   EyeOff,

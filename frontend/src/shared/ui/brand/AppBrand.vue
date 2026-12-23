@@ -1,11 +1,11 @@
 <script setup lang="ts">
-import { Database } from '@/shared/icons'
 import { IconTile } from '@/shared/ui/icon-tile'
+import AppLogo from './AppLogo.vue'
 </script>
 
 <template>
   <div class="brand">
-    <IconTile><Database class="icon icon-md" /></IconTile>
+    <IconTile><AppLogo class="icon icon-md" /></IconTile>
     S3Gram
   </div>
 </template>
