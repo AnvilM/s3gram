@@ -14,7 +14,7 @@ const router = useRouter()
 
 useLocale()
 useTheme()
-useTitle(computed(() => (route.meta.titleKey ? `${t(route.meta.titleKey)} — s3gram` : 's3gram')))
+useTitle(computed(() => (route.meta.titleKey ? `${t(route.meta.titleKey)} — S3Gram` : 'S3Gram')))
 watchEffect(() => {
   document.documentElement.lang = locale.value
 })
