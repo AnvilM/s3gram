@@ -1,5 +1,5 @@
-import { computed, shallowRef, watch } from 'vue'
-import { errorStatus } from '@/shared/api'
+import { computed } from 'vue'
+import { useLastFailure } from '@/shared/api'
 import { type StatusKey, type StatusQueries, useStatusQueries } from '../api/queries'
 
 export type Service = 'tgpool' | 'blobstore' | 's3' | 'iam'
@@ -38,31 +38,12 @@ export type StatusData = StatusValues & { down: Record<Service, boolean> }
 /** No answer, or an answer of a server that cannot serve. */
 const isConnectionFailure = (status: number | undefined) => status === undefined || status >= 500
 
-/**
- * The status of the latest failed request of a query, until it succeeds. The query itself drops the error of
- * a route that never answered as soon as it asks again.
- */
-function trackFailure(query: StatusQueries[StatusKey]) {
-  const failure = shallowRef<{ status: number | undefined }>()
-  watch(
-    query.errorUpdatedAt,
-    () => {
-      if (query.error.value) failure.value = { status: errorStatus(query.error.value) }
-    },
-    { immediate: true },
-  )
-  watch(query.dataUpdatedAt, () => {
-    failure.value = undefined
-  })
-  return failure
-}
-
 export function useStatusData() {
   const queries = useStatusQueries()
   const keys = Object.keys(queries) as StatusKey[]
-  const failures = Object.fromEntries(keys.map((key) => [key, trackFailure(queries[key])])) as Record<
+  const failures = Object.fromEntries(keys.map((key) => [key, useLastFailure(queries[key])])) as Record<
     StatusKey,
-    ReturnType<typeof trackFailure>
+    ReturnType<typeof useLastFailure>
   >
 
   // The warnings answer 503 while blobstore has not read the pool health yet; the service is up.

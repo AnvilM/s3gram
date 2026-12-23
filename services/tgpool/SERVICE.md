@@ -26,7 +26,7 @@ Files are stored only in Telegram, through the cloud Bot API; there is no other 
 ## Interfaces
 - Published through the gateway: the management routes under `/ctl/v1/pool`, in `internal/api/ctl.go`, for the `master` caller kind only; one list or one set of figures each ([route rules](../../docs/shared.md#management-routes)).
 - `POST /ctl/v1/pool/check` checks links at once, all or those of the named bots and chats.
-- The deletion queue is listed by state, page by page; its counts, top errors and age have their own routes.
+- The deletion queue is listed by state, page by page; its counts, the top errors of failed deletions and its age have their own routes.
 - Management reads change nothing: they create no send-limit state and do not ask Telegram.
 - Internal (`/internal/v1/*`), routes in `internal/api/api.go`: data files (put, forward-copy, read a range, accept a delete), the pool health (bots, chats and links with their health) and the upload capacity, called by `blobstore`.
 - Publishes the stream `pool.events` through an outbox: every change of the registry or of health is announced to `blobstore`.

@@ -30,7 +30,7 @@ type PendingGroups struct {
 	PendingGroups int64 `json:"pending_groups"`
 }
 
-// CopyCount counts the file groups that a chunk refers to and that have a number of ok files.
+// CopyCount counts the file groups that a live blob refers to and that a number of chats hold a usable file of.
 type CopyCount struct {
 	// Copies is "0", "1", "2" or "3+".
 	Copies string `json:"copies"`
@@ -41,6 +41,15 @@ type CopyCount struct {
 type MissingCopies struct {
 	// GroupsMissingCopy is null before the pool health was read, when nothing is required yet.
 	GroupsMissingCopy *int64 `json:"groups_missing_copy"`
+}
+
+// ChatCopies describes what one storage chat of the placement holds and misses.
+type ChatCopies struct {
+	ChatID int64 `json:"chat_id"`
+	// Bytes is the sum of the sizes of the file groups with an ok file in the chat.
+	Bytes int64 `json:"bytes"`
+	// MissingGroups counts the file groups of live blobs without a usable file in the chat.
+	MissingGroups int64 `json:"missing_groups"`
 }
 
 // Repair describes the repair schedule.
@@ -61,11 +70,11 @@ type Purge struct {
 
 // Packing describes the live packs.
 type Packing struct {
-	Packs         int64   `json:"packs"`
-	ChunksPerPack float64 `json:"chunks_per_pack"`
-	// Fill is the mean size of a pack relative to the largest one allowed.
-	Fill      float64 `json:"fill"`
-	DeadBytes int64   `json:"dead_bytes"`
+	Packs  int64 `json:"packs"`
+	Chunks int64 `json:"chunks"`
+	// Bytes is the sum of the sizes of the packs, LiveBytes the part that chunks of blobs not deleted take.
+	Bytes     int64 `json:"bytes"`
+	LiveBytes int64 `json:"live_bytes"`
 }
 
 // Bytes are the sizes of the data that is kept.
@@ -124,13 +133,34 @@ func (s *Service) PendingGroups(ctx context.Context) ([]PendingGroups, error) {
 	return out, nil
 }
 
-// CopyCounts counts the groups by their number of ok files.
+// CopyCounts counts the groups by the number of chats that hold a usable file of them.
 func (s *Service) CopyCounts(ctx context.Context) ([]CopyCount, error) {
-	c, err := s.repo.CopyCounts(ctx)
+	var filter *repo.Requirements
+	if need, known := s.health.Requirements(); known {
+		filter = &need
+	}
+	c, err := s.repo.CopyCounts(ctx, filter)
 	if err != nil {
 		return nil, err
 	}
 	return []CopyCount{{"0", c.Zero}, {"1", c.One}, {"2", c.Two}, {"3+", c.More}}, nil
+}
+
+// ChatCopies sums up every storage chat of the placement. It is refused before the pool health was read.
+func (s *Service) ChatCopies(ctx context.Context) ([]ChatCopies, error) {
+	need, known := s.health.Requirements()
+	if !known {
+		return nil, errPlacementUnknown()
+	}
+	rows, err := s.repo.ChatCopies(ctx, need)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]ChatCopies, 0, len(rows))
+	for _, c := range rows {
+		out = append(out, ChatCopies{ChatID: c.ChatID, Bytes: c.Bytes, MissingGroups: c.MissingGroups})
+	}
+	return out, nil
 }
 
 // MissingCopies counts the groups that miss a required copy.
@@ -178,12 +208,7 @@ func (s *Service) Packing(ctx context.Context) (Packing, error) {
 	if err != nil {
 		return Packing{}, err
 	}
-	out := Packing{Packs: c.Packs, DeadBytes: c.Bytes - c.LiveBytes}
-	if c.Packs > 0 {
-		out.ChunksPerPack = float64(c.Chunks) / float64(c.Packs)
-		out.Fill = float64(c.Bytes) / (float64(c.Packs) * float64(s.packer.maxBytes))
-	}
-	return out, nil
+	return Packing{Packs: c.Packs, Chunks: c.Chunks, Bytes: c.Bytes, LiveBytes: c.LiveBytes}, nil
 }
 
 // Bytes sums up the sizes of the data that is kept.

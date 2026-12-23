@@ -6,10 +6,13 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
+	"net"
 	"regexp"
 	"slices"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"project/iam/internal/platform/httpx"
 	"project/iam/internal/repo"
@@ -26,7 +29,14 @@ const (
 	idAttempts     = 5
 )
 
+// The naming rules s3 applies when it creates a bucket.
 var bucketName = regexp.MustCompile(`^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$`)
+
+const reservedBucket = "healthz"
+
+func validBucketName(b string) bool {
+	return bucketName.MatchString(b) && b != reservedBucket && net.ParseIP(b) == nil
+}
 
 // KeyView is an access key as the management routes show it. It never holds the secret.
 type KeyView struct {
@@ -92,10 +102,15 @@ func (s *Service) EnsureRootKey(ctx context.Context) (created bool, err error) {
 	})
 }
 
-func validateName(p *httpx.Problems, name string) {
-	if strings.TrimSpace(name) == "" || len(name) > maxNameLength {
+// validateName checks a key name and returns it without surrounding spaces.
+func validateName(p *httpx.Problems, name string) string {
+	name = strings.TrimSpace(name)
+	if n := utf8.RuneCountInString(name); n == 0 || n > maxNameLength {
 		p.Addf("name", "must be 1 to %d characters", maxNameLength)
+	} else if strings.ContainsFunc(name, unicode.IsControl) {
+		p.Add("name", "must not contain control characters")
 	}
+	return name
 }
 
 func validateMode(p *httpx.Problems, mode string) {
@@ -120,7 +135,7 @@ func normalizeScope(p *httpx.Problems, all bool, buckets []string) []string {
 	slices.Sort(out)
 	out = slices.Compact(out)
 	for _, b := range out {
-		if !bucketName.MatchString(b) {
+		if !validBucketName(b) {
 			p.Addf("buckets", "%q is not a valid bucket name", b)
 		}
 	}
@@ -131,7 +146,7 @@ func normalizeScope(p *httpx.Problems, all bool, buckets []string) []string {
 // returned only here.
 func (s *Service) CreateKey(ctx context.Context, in CreateParams) (KeyView, string, error) {
 	var p httpx.Problems
-	validateName(&p, in.Name)
+	name := validateName(&p, in.Name)
 	validateMode(&p, in.Mode)
 	buckets := normalizeScope(&p, in.AllBuckets, in.Buckets)
 	if err := p.Err(); err != nil {
@@ -151,7 +166,7 @@ func (s *Service) CreateKey(ctx context.Context, in CreateParams) (KeyView, stri
 		if err != nil {
 			return KeyView{}, "", err
 		}
-		k := repo.Key{ID: id, Name: in.Name, SecretEnc: sealed, Status: repo.StatusActive,
+		k := repo.Key{ID: id, Name: name, SecretEnc: sealed, Status: repo.StatusActive,
 			Mode: in.Mode, AllBuckets: in.AllBuckets, Buckets: buckets}
 		if err := s.repo.InsertKey(ctx, k); errors.Is(err, repo.ErrExists) {
 			continue
@@ -198,8 +213,8 @@ func (s *Service) PatchKey(ctx context.Context, id string, in PatchParams) (KeyV
 	var p httpx.Problems
 	u := repo.Update{}
 	if in.Name != nil {
-		validateName(&p, *in.Name)
-		u.Name = in.Name
+		name := validateName(&p, *in.Name)
+		u.Name = &name
 	}
 	if in.Status != nil {
 		if *in.Status != repo.StatusActive && *in.Status != repo.StatusDisabled {

@@ -46,6 +46,7 @@ func (a *handler) storageRoutes(mux *http.ServeMux) {
 	route("/files/pending-groups", serveList(a.svc.PendingGroups))
 	route("/blobs/counts", serveList(a.svc.BlobCounts))
 	route("/replication/copies", serveList(a.svc.CopyCounts))
+	route("/replication/chats", serveList(a.svc.ChatCopies))
 	route("/replication/missing", serveObject(a.svc.MissingCopies))
 	route("/repair", serveObject(a.svc.Repair))
 	route("/purge", serveObject(a.svc.Purge))

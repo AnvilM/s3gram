@@ -1,15 +1,19 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
+import type { HistoryPoint } from '@/entities/storage'
 import { UiCard } from '@/shared/ui/card'
-import type { Slots } from '../model/effects'
-import type { StatusData } from '../model/useStatusData'
 
 const DAYS = 7
 const DAY_MS = 86_400_000
 const GB = 1024 ** 3
 
-const props = defineProps<{ data: StatusData; slots: Slots; now: number }>()
+const props = defineProps<{
+  points?: HistoryPoint[]
+  now: number
+  /** Shown instead of every value when the history cannot be trusted. */
+  unknown?: string
+}>()
 const { t, locale } = useI18n()
 
 /** Without an answer the chart still shows its week. */
@@ -20,27 +24,23 @@ const emptyWeek = () =>
   }))
 
 const columns = computed(() => {
-  const unknown = props.slots.chart?.value
-  const points = props.data.history ?? emptyWeek()
+  const points = props.points ?? emptyWeek()
   const largest = Math.max(0, ...points.map((point) => point.value))
-  const gigabytes = new Intl.NumberFormat(locale.value, {
-    minimumFractionDigits: 1,
-    maximumFractionDigits: 1,
-  })
+  const gigabytes = new Intl.NumberFormat(locale.value, { maximumFractionDigits: 1 })
   const weekday = new Intl.DateTimeFormat(locale.value, { weekday: 'short', timeZone: 'UTC' })
   return points.map((point) => {
-    const value = unknown ? 0 : point.value
+    const value = props.unknown ? 0 : point.value
     return {
       key: point.ts,
       day: weekday.format(new Date(point.ts)),
-      label: value ? gigabytes.format(value / GB) : (unknown ?? '—'),
+      label: value ? gigabytes.format(value / GB) : (props.unknown ?? '—'),
       share: value && largest ? value / largest : 0,
     }
   })
 })
 
 const summary = computed(() =>
-  t('home.chart.label', {
+  t('chart.label', {
     values: columns.value.map((column) => `${column.day} ${column.label}`).join('; '),
   }),
 )
@@ -48,7 +48,7 @@ const summary = computed(() =>
 
 <template>
   <UiCard as="section">
-    <h2>{{ t('home.chart.title') }}</h2>
+    <h2>{{ t('chart.title') }}</h2>
     <div class="bars" role="img" :aria-label="summary">
       <div v-for="column in columns" :key="column.key" class="column">
         <div class="track">

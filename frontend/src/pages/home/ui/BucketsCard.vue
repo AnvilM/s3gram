@@ -1,13 +1,13 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { counted } from '@/shared/i18n'
 import { Archive } from '@/shared/icons'
 import { bytes } from '@/shared/lib/format'
 import { UiBadge } from '@/shared/ui/badge'
 import { UiCard } from '@/shared/ui/card'
 import { ListRow } from '@/shared/ui/list-row'
 import type { Slots } from '../model/effects'
-import { counted } from '../model/text'
 import type { StatusData } from '../model/useStatusData'
 
 const SHOWN = 5

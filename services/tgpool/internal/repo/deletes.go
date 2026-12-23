@@ -151,7 +151,7 @@ type DeleteRow struct {
 	CreatedAt     time.Time
 }
 
-// ErrorCount is how many rows of the deletion queue carry one last error.
+// ErrorCount is how many failed rows of the deletion queue carry one last error.
 type ErrorCount struct {
 	Error string
 	Count int64
@@ -182,10 +182,10 @@ func (r *Repo) CountDeletes(ctx context.Context) (map[string]int64, error) {
 	return out, nil
 }
 
-// TopDeleteErrors returns the most frequent last errors, the most frequent first.
+// TopDeleteErrors returns the most frequent last errors of failed rows, the most frequent first.
 func (r *Repo) TopDeleteErrors(ctx context.Context) ([]ErrorCount, error) {
 	rows, err := r.db.Query(ctx, `
-SELECT last_error, count(*) FROM pending_deletes WHERE last_error <> ''
+SELECT last_error, count(*) FROM pending_deletes WHERE state = 'failed' AND last_error <> ''
 GROUP BY last_error ORDER BY count(*) DESC, last_error LIMIT $1`, topErrorsLimit)
 	if err != nil {
 		return nil, fmt.Errorf("count last errors of pending deletes: %w", err)

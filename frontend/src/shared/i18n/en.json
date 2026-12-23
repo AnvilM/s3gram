@@ -14,12 +14,39 @@
     "serverDown": "The server is not responding. Check that the service is running.",
     "retry": "Retry"
   },
+  "copy": {
+    "action": "Copy",
+    "named": "Copy: {name}",
+    "done": "Copied",
+    "failed": "Couldn't copy"
+  },
   "unit": {
     "b": "B",
     "kb": "KB",
     "mb": "MB",
     "gb": "GB",
     "tb": "TB"
+  },
+  "count": {
+    "objects": "{n} object|{n} objects",
+    "blocks": "{n} block|{n} blocks",
+    "files": "{n} file|{n} files",
+    "groups": "{n} group|{n} groups",
+    "chats": "{n} chat|{n} chats",
+    "links": "{n} link|{n} links",
+    "records": "{n} record|{n} records",
+    "events": "{n} event|{n} events",
+    "messages": "{n} message|{n} messages"
+  },
+  "wait": {
+    "day": "{n} day|{n} days",
+    "hour": "{n} hour|{n} hours",
+    "minute": "{n} minute|{n} minutes",
+    "second": "{n} second|{n} seconds"
+  },
+  "chart": {
+    "title": "Written in 7 days, GB",
+    "label": "Written per day, GB: {values}"
   },
   "nav": {
     "overview": "Overview",
@@ -34,13 +61,12 @@
   },
   "theme": {
     "change": "Change theme",
-    "options": "Theme options",
     "light": "Light",
     "dark": "Dark",
     "device": "Device"
   },
-  "section": {
-    "notBuilt": "This section is not built yet"
+  "language": {
+    "change": "Language"
   },
   "home": {
     "title": "Storage status",
@@ -64,8 +90,7 @@
       "openPool": "Open pool",
       "openLimits": "Open limits",
       "openKeys": "Open keys",
-      "retry": "Retry",
-      "addBot": "Add bot"
+      "retry": "Retry"
     },
     "level": {
       "info": "For information",
@@ -81,16 +106,6 @@
       "unknown": "Unknown",
       "paused": "Pause {duration}",
       "hasUnavailable": "Has unavailable"
-    },
-    "count": {
-      "objects": "{n} object|{n} objects",
-      "blocks": "{n} block|{n} blocks",
-      "files": "{n} file|{n} files",
-      "groups": "{n} group|{n} groups",
-      "chats": "{n} chat|{n} chats",
-      "links": "{n} link|{n} links",
-      "records": "{n} record|{n} records",
-      "events": "{n} event|{n} events"
     },
     "metric": {
       "data": "Data",
@@ -127,10 +142,6 @@
       "failed": "{n} failed|{n} failed",
       "queued": "{n} queued|{n} queued",
       "uploads": "{n} upload|{n} uploads"
-    },
-    "chart": {
-      "title": "Written in 7 days, GB",
-      "label": "Written per day, GB: {values}"
     },
     "buckets": {
       "title": "Buckets",
@@ -289,12 +300,279 @@
       }
     }
   },
+  "keys": {
+    "title": "Keys",
+    "sub": "Applications connect to S3 with these keys.",
+    "create": "Create key",
+    "filter": {
+      "label": "Filter by status",
+      "all": "All",
+      "active": "Active",
+      "disabled": "Disabled"
+    },
+    "search": {
+      "label": "Search by name or ID",
+      "placeholder": "Key name or ID"
+    },
+    "mode": {
+      "readWrite": "Read and write",
+      "readOnly": "Read only"
+    },
+    "allBuckets": "all buckets",
+    "disabled": "Disabled",
+    "loading": "Loading keys",
+    "empty": {
+      "title": "No keys yet",
+      "text": "Create a key to connect your first application."
+    },
+    "noMatch": {
+      "title": "Nothing found",
+      "text": "Change the search or the filter.",
+      "reset": "Reset"
+    },
+    "error": {
+      "title": "Couldn't load the keys",
+      "text": "Check that the server is running and retry.",
+      "retry": "Retry"
+    },
+    "dialog": {
+      "close": "Close",
+      "cancel": "Cancel"
+    },
+    "form": {
+      "name": "Name",
+      "nameHint": "For example, the name of the application that will connect",
+      "nameRequired": "Enter a name.",
+      "nameInvalid": "Up to 100 characters, no control characters.",
+      "access": "Permissions",
+      "buckets": "Buckets",
+      "scopeAll": "All",
+      "scopeSelected": "Selected only",
+      "scopeAllHint": "Including buckets created later.",
+      "newBucket": "A bucket that doesn't exist yet",
+      "bucketName": "Bucket name",
+      "addBucket": "Add",
+      "bucketInvalid": "3 to 63 characters: lowercase Latin letters, digits, dots and hyphens.",
+      "bucketRequired": "Select at least one bucket.",
+      "bucketLimit": "No more than 100 buckets.",
+      "bucketsFailed": "Couldn't load the bucket list.",
+      "saveFailed": "Couldn't save. Check your connection and try again.",
+      "createFailed": "Couldn't create the key. If it appeared in the list, delete it and create a new one: its secret is lost."
+    },
+    "card": {
+      "id": "Key ID",
+      "enabled": "Key enabled",
+      "technical": "Technical details",
+      "dates": "Created {created} · changed {updated}",
+      "delete": "Delete",
+      "save": "Save"
+    },
+    "createDialog": {
+      "title": "New key"
+    },
+    "secret": {
+      "title": "Save the secret key",
+      "warning": "The secret is shown once. It can't be viewed or restored later.",
+      "label": "Secret key",
+      "show": "Show secret",
+      "hide": "Hide secret",
+      "hidden": "Secret is hidden",
+      "copy": "Copy secret",
+      "download": "Download key file",
+      "done": "I saved the secret"
+    },
+    "remove": {
+      "title": "Delete the key “{name}”?",
+      "text": "Applications using this key lose access immediately. The key can't be restored. To block access for a while, disable it.",
+      "submit": "Delete"
+    },
+    "toast": {
+      "saved": "Saved",
+      "enabled": "Key enabled",
+      "disabled": "Key disabled",
+      "removed": "Key deleted",
+      "toggleFailed": "Couldn't change the key",
+      "removeFailed": "Couldn't delete the key",
+      "gone": "This key no longer exists"
+    }
+  },
   "pool": {
+    "copy": {
+      "botId": "Bot ID",
+      "chatId": "Chat ID",
+      "username": "Username",
+      "messageId": "Message ID"
+    },
     "badge": {
       "tokenRejected": "Token rejected",
       "notFound": "Not found",
       "noChatRights": "No chat rights",
-      "unchecked": "Not checked"
+      "unchecked": "Not checked",
+      "problems": "Has problems",
+      "chatNotFound": "Chat not found",
+      "noPostRight": "Can't post",
+      "noDeleteRight": "Can't delete",
+      "notInChat": "Not in chat",
+      "inScheme": "Used in settings"
+    },
+    "title": "Pool",
+    "sub": "Telegram bots and chats that hold your files.",
+    "loading": "Loading",
+    "error": {
+      "title": "Server not responding",
+      "text": "Couldn't load the pool. Check that the services are running.",
+      "retry": "Retry"
+    },
+    "empty": {
+      "title": "The pool is empty",
+      "text": "Start with a bot, then add a chat where it is an administrator."
+    },
+    "tabs": {
+      "label": "Section",
+      "bots": "Bots",
+      "chats": "Chats",
+      "deletes": "Deletion",
+      "load": "Load"
+    },
+    "addBot": "Add bot",
+    "addChat": "Add chat",
+    "bots": {
+      "title": "Bots",
+      "hint": "Select a bot to see its rights and change it.",
+      "none": "No bots yet."
+    },
+    "chats": {
+      "inbox": "Inbox chats",
+      "inboxHint": "Receive new files",
+      "storage": "Storage chats",
+      "storageHint": "Keep copies",
+      "none": "No chats yet."
+    },
+    "banner": {
+      "tokenRejected": "Bot “{name}” isn't working: its token was rejected.",
+      "noCopies": "Copies aren't being made.",
+      "noUploads": "File uploads aren't working.",
+      "chatNotFound": "Chat “{name}” wasn't found.",
+      "noInbox": "New files don't arrive in it.",
+      "noStorage": "Copies aren't made in it.",
+      "noRights": "Bot “{bot}” lacks the rights it needs in chat “{chat}”.",
+      "sourceUnreachable": "Copy bots can't see the source chat, so no copies are made in chat “{chat}”.",
+      "uncheckedBot": "Bot “{name}” hasn't been checked yet.",
+      "uncheckedChat": "Chat “{name}” hasn't been checked yet.",
+      "uncheckedLink": "The link between bot “{bot}” and chat “{chat}” hasn't been checked yet.",
+      "replaceToken": "Replace token",
+      "openBot": "Open bot",
+      "openChat": "Open chat",
+      "check": "Check"
+    },
+    "entity": {
+      "id": "ID",
+      "close": "Close",
+      "botRights": "Rights in chats",
+      "chatBots": "Bots in this chat",
+      "schemeFailed": "Couldn't load the scheme",
+      "technical": "Technical details",
+      "since": "Added {added}. State unchanged since {since}.",
+      "sends": "Sends in the last minute: {sends} of {limit}.",
+      "delete": "Delete",
+      "check": "Check",
+      "replaceToken": "Replace token"
+    },
+    "partError": "Couldn't load",
+    "load": {
+      "sends": "Sends to Telegram",
+      "sendsHint": "How much each bot sent to each chat in the last minute. The count starts over when the service restarts.",
+      "toChat": "To chat “{chat}”",
+      "perMinute": "{sends} of {limit} per minute",
+      "meter": "{bot}, chat “{chat}”: {sends} of {limit} sends per minute",
+      "in": "In {n} s",
+      "now": "Ready now",
+      "none": "Nothing was sent in the last minute.",
+      "cache": "Disk cache",
+      "cacheHint": "Recently downloaded files, so Telegram isn't asked for them again.",
+      "cacheUsed": "{used} of {max}",
+      "cacheMeter": "Cache used",
+      "cacheFiles": "Files in cache",
+      "cacheDownloads": "Downloading now"
+    },
+    "deletes": {
+      "title": "Deletion queue",
+      "hint": "Messages the pool has to erase in Telegram.",
+      "oldest": "Oldest has waited: {age}.",
+      "pending": "Queued",
+      "pendingHint": "Retried automatically",
+      "parked": "Parked",
+      "parkedHint": "Waiting for a bot that can delete",
+      "failed": "Refused by Telegram",
+      "failedHint": "Not retried",
+      "reasons": "Why they were refused",
+      "noRight": "The bot has no right to delete messages",
+      "tooOld": "The message is too old to delete",
+      "show": "Show tasks",
+      "more": "Show more",
+      "none": "No tasks.",
+      "tasks": { "pending": "Queued tasks", "parked": "Parked tasks", "failed": "Refused tasks" },
+      "taskMeta": "{chat} · bot “{bot}” · attempts: {n}"
+    },
+    "pair": {
+      "ok": "The bot can post and delete messages in the chat.",
+      "noDelete": "The bot can post in the chat but can't delete messages. Turn on this right in Telegram.",
+      "tokenRejected": "Replace the bot's token.",
+      "chatDead": "Telegram can't find this chat.",
+      "unchecked": "The link hasn't been checked yet.",
+      "noPost": "The bot is an administrator without the right to post. Turn on this right in Telegram.",
+      "notAdmin": "The bot isn't an administrator of this chat. Make it one in Telegram.",
+      "notInChat": "The bot isn't in this chat. Add it as an administrator.",
+      "forbidden": "Telegram forbids the bot to act in this chat.",
+      "unseen": "The bot can't see this chat. Add it as an administrator."
+    },
+    "remove": {
+      "title": "Delete “{name}”?",
+      "botText": "The token and links of bot “{name}” will be erased. You'll need the token to bring the bot back. Files it uploaded stay in the chats.",
+      "chatText": "Files with no copy in other chats will be unavailable until you add the chat again. Messages stay in Telegram.",
+      "submit": "Delete"
+    },
+    "toast": {
+      "added": "Added. Links checked.",
+      "saved": "Changes saved",
+      "checked": "Check finished",
+      "removed": "Removed from the pool",
+      "partial": "Some links didn't answer. Try again later.",
+      "checkFailed": "Couldn't run the check.",
+      "removeFailed": "Couldn't delete. Try again later.",
+      "gone": "Already removed from the pool"
+    },
+    "form": {
+      "cancel": "Cancel",
+      "save": "Save",
+      "label": "Name",
+      "labelInvalid": "Up to 64 characters, no control characters.",
+      "saveFailed": "Couldn't save. Check your connection and try again.",
+      "retryAfter": "Try again in {n} s",
+      "telegramDown": "Telegram is unavailable, try again later",
+      "botExists": "This bot is already added",
+      "chatExists": "This chat is already added",
+      "tokenRejected": "Telegram didn't accept the token. Copy it from {'@'}BotFather again.",
+      "chatIdInvalid": "Enter the chat ID: a whole number other than zero.",
+      "labelOptional": "Optional, up to 64 characters.",
+      "addBotText": "Create a bot in {'@'}BotFather and paste its token.",
+      "token": "Token",
+      "newToken": "New token",
+      "tokenHint": "We check it with Telegram and store it encrypted.",
+      "tokenFormat": "Paste the whole token: digits, a colon and the key.",
+      "tokenOtherBot": "This token belongs to another bot.",
+      "showToken": "Show token",
+      "hideToken": "Hide token",
+      "replaceTitle": "Replace token",
+      "replaceText": "Use a new token of the same bot. Get it from {'@'}BotFather.",
+      "chatType": "Chat type",
+      "inbox": "Inbox",
+      "storage": "Storage",
+      "chatTypeHint": "An inbox chat receives new files, a storage chat keeps copies. The type can't be changed later.",
+      "chatId": "Chat ID",
+      "chatIdHint": "A negative number, usually starting with -100.",
+      "beforeTitle": "Before adding",
+      "beforeText": "Make the bot an administrator of the chat with the rights to post and delete messages."
     }
   },
   "settings": {
@@ -397,6 +675,73 @@
       "inboxWithoutBot": "No upload bot can write to “{chat}”.",
       "storageWithoutBot": "No copy bot can write to “{chat}”.",
       "sourceUnreachable": "Copy bots cannot forward files to “{chat}”: they have no access to a source."
+    }
+  },
+  "storage": {
+    "title": "Storage",
+    "lead": "The path of your data from a bucket to Telegram chats.",
+    "updated": "Data as of {time}",
+    "path": {
+      "title": "Where the space goes",
+      "objects": "Objects in buckets",
+      "objectsNote": "What clients uploaded",
+      "unique": "After deduplication",
+      "uniqueNote": "Repeats are stored once",
+      "uniqueSaved": "Repeats are stored once: minus {size}",
+      "encrypted": "Encrypted",
+      "encryptedNote": "Encrypted before sending",
+      "encryptedAdded": "Encryption added {size}",
+      "telegram": "Stored in Telegram",
+      "telegramNote": "All copies in all chats"
+    },
+    "protection": {
+      "title": "Protection by copies",
+      "text": "{safe} of {n} file group has two copies or more.|{safe} of {n} file groups have two copies or more.",
+      "none": "No file groups yet",
+      "meter": "Groups with two copies: {percent}",
+      "chat": "Storage chat, {size}",
+      "missing": "Missing {n}",
+      "noChats": "No storage chats in the placement"
+    },
+    "queue": {
+      "title": "In the queue",
+      "repair": "Restoring copies",
+      "repairNone": "Nothing is waiting",
+      "repairOldest": "The oldest has waited {duration}",
+      "repairScheduled": "A retry is scheduled",
+      "repairParked": "Waiting for a change in the pool",
+      "delete": "Deletion from Telegram",
+      "deleteNotAccepted": "Not accepted for deletion: {groups}",
+      "deleteRefused": "Telegram refused to delete: {messages}",
+      "deleteQueued": "Queued for Telegram: {messages}",
+      "deleteOk": "No errors",
+      "uploads": "Unfinished uploads",
+      "uploadsNone": "None",
+      "uploadsNote": "{size}, the oldest started {time}"
+    },
+    "buckets": {
+      "title": "Largest buckets",
+      "more": "{n} more bucket|{n} more buckets",
+      "share": "Share of {name}",
+      "empty": "No buckets yet"
+    },
+    "packing": {
+      "title": "Packing of small objects",
+      "text": "Small objects are put into a shared file to send fewer messages.",
+      "files": "Shared files",
+      "parts": "Parts inside",
+      "useful": "Useful volume",
+      "usefulValue": "{live} of {total}",
+      "meter": "Useful share of packing: {share}%"
+    },
+    "state": {
+      "loading": "Loading the storage",
+      "emptyTitle": "Nothing is stored yet",
+      "emptyText": "Create a bucket and upload a file with any S3 client. Connecting needs an access key.",
+      "openKeys": "Open keys",
+      "errorTitle": "Couldn't load the data",
+      "errorText": "Check that the services are running and try again.",
+      "retry": "Try again"
     }
   }
 }

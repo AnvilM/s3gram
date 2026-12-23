@@ -5,11 +5,11 @@ import { severityIcon } from '@/shared/ui/badge'
 import { UiButton } from '@/shared/ui/button'
 import { UiCard } from '@/shared/ui/card'
 import { IconTile } from '@/shared/ui/icon-tile'
-import type { Notice, NoticeAction } from '../model/notices'
+import type { Notice } from '../model/notices'
 import { noticeText, noticeTitle } from '../model/text'
 
 const props = defineProps<{ notice?: Notice }>()
-defineEmits<{ act: [action: NoticeAction] }>()
+defineEmits<{ act: [notice: Notice] }>()
 const { t } = useI18n()
 
 const severity = computed(() => props.notice?.severity ?? 'success')
@@ -24,7 +24,7 @@ const severity = computed(() => props.notice?.severity ?? 'success')
       <h2>{{ notice ? noticeTitle(notice) : t('home.ok.title') }}</h2>
       <p>{{ notice ? noticeText(notice) : t('home.ok.text') }}</p>
     </div>
-    <UiButton v-if="notice?.action" variant="primary" @click="$emit('act', notice.action)">
+    <UiButton v-if="notice?.action" variant="primary" @click="$emit('act', notice)">
       {{ t(`home.action.${notice.action}`) }}
     </UiButton>
   </UiCard>

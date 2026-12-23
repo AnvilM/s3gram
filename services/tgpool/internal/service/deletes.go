@@ -26,7 +26,7 @@ type DeleteCount struct {
 	Count int64  `json:"count"`
 }
 
-// DeleteError is how many rows of the deletion queue carry one last error.
+// DeleteError is how many failed rows of the deletion queue carry one last error.
 type DeleteError struct {
 	Error string `json:"error"`
 	Count int64  `json:"count"`
@@ -72,7 +72,7 @@ func (ctl *Control) DeleteCounts(ctx context.Context) ([]DeleteCount, error) {
 	return out, nil
 }
 
-// DeleteErrors returns the most frequent last errors of the deletion queue.
+// DeleteErrors returns the most frequent last errors of failed deletions.
 func (ctl *Control) DeleteErrors(ctx context.Context) ([]DeleteError, error) {
 	rows, err := ctl.repo.TopDeleteErrors(ctx)
 	if err != nil {

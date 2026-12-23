@@ -11,6 +11,7 @@ defineProps<{ icon: Component; title: string; subtitle: string; hue?: 'violet' |
     <div class="row-main">
       <p class="row-title">{{ title }}</p>
       <p class="t-meta">{{ subtitle }}</p>
+      <slot />
     </div>
     <slot name="end" />
   </div>

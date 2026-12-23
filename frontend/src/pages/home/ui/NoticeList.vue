@@ -4,12 +4,12 @@ import { severityIcon, UiBadge } from '@/shared/ui/badge'
 import { UiButton } from '@/shared/ui/button'
 import { UiCard } from '@/shared/ui/card'
 import { ListRow } from '@/shared/ui/list-row'
-import type { Notice, NoticeAction } from '../model/notices'
+import type { Notice } from '../model/notices'
 import { noticeText, noticeTitle } from '../model/text'
 
 /** The notices that follow the one of the hero. */
 defineProps<{ notices: Notice[] }>()
-defineEmits<{ act: [action: NoticeAction] }>()
+defineEmits<{ act: [notice: Notice] }>()
 const { t } = useI18n()
 </script>
 
@@ -26,7 +26,7 @@ const { t } = useI18n()
       >
         <template #end>
           <UiBadge :tone="notice.severity">{{ t(`home.level.${notice.severity}`) }}</UiBadge>
-          <UiButton v-if="notice.action" variant="ghost" @click="$emit('act', notice.action)">
+          <UiButton v-if="notice.action" variant="ghost" @click="$emit('act', notice)">
             {{ t(`home.action.${notice.action}`) }}
           </UiButton>
         </template>

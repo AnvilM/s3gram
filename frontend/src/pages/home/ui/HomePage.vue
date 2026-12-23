@@ -9,9 +9,11 @@ import { UiSkeleton } from '@/shared/ui/skeleton'
 import { StatusState } from '@/shared/ui/status-state'
 import { UiToast } from '@/shared/ui/toast'
 import { AppShell } from '@/widgets/app-shell'
+import { WrittenChart } from '@/widgets/written-chart'
 import { buildEffects } from '../model/effects'
-import { buildNotices, type NoticeAction } from '../model/notices'
+import { buildNotices, type Notice } from '../model/notices'
 import { pageMode } from '../model/pageMode'
+import { type LinkAction, target } from '../model/target'
 import { useCheckPool } from '../model/useCheckPool'
 import { useStatusData } from '../model/useStatusData'
 import BucketsCard from './BucketsCard.vue'
@@ -21,20 +23,6 @@ import PageHead from './PageHead.vue'
 import PoolCard from './PoolCard.vue'
 import StatusHero from './StatusHero.vue'
 import TasksCard from './TasksCard.vue'
-import WrittenChart from './WrittenChart.vue'
-
-const ROUTES: Record<Exclude<NoticeAction, 'checkPool' | 'retry'>, string> = {
-  replaceToken: '/pool',
-  openBot: '/pool',
-  openChat: '/pool',
-  openLinks: '/pool',
-  openPool: '/pool',
-  openLimits: '/pool',
-  showErrors: '/pool',
-  openSettings: '/settings',
-  openStorage: '/storage',
-  openKeys: '/keys',
-}
 
 const router = useRouter()
 const { t } = useI18n()
@@ -47,10 +35,12 @@ const now = useNow({ interval: 5000 })
 const notices = computed(() => buildNotices(data.value, now.value.getTime()))
 const slots = computed(() => buildEffects(notices.value))
 
-function act(action: NoticeAction) {
+function act(notice: Notice) {
+  const { action } = notice
+  if (!action) return
   if (action === 'retry') refetchAll()
   else if (action === 'checkPool') check()
-  else router.push(ROUTES[action])
+  else router.push(target({ ...notice, action: action satisfies LinkAction }))
 }
 </script>
 
@@ -82,7 +72,7 @@ function act(action: NoticeAction) {
       :text="t('home.mode.new.text')"
     >
       <UiButton variant="primary" @click="router.push('/pool')">
-        {{ t('home.action.addBot') }}
+        {{ t('home.action.openPool') }}
       </UiButton>
     </StatusState>
     <template v-else>
@@ -94,7 +84,7 @@ function act(action: NoticeAction) {
         <TasksCard :data="data" :slots="slots" />
       </div>
       <div class="cols">
-        <WrittenChart :data="data" :slots="slots" :now="now.getTime()" />
+        <WrittenChart :points="data.history" :now="now.getTime()" :unknown="slots.chart?.value" />
         <BucketsCard :data="data" :slots="slots" />
       </div>
     </template>
