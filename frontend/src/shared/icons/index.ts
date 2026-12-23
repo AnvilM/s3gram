@@ -15,6 +15,7 @@ export {
   EyeOff,
   Info,
   KeyRound,
+  Languages,
   Layers,
   LayoutDashboard,
   LoaderCircle,

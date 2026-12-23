@@ -451,7 +451,7 @@ Supplementary explanation only, 15 px text. Important information in a tooltip i
 
 ### 6.21 App chrome
 - **Header** 72 px: logo, ≤ 5 links, one action, profile menu.
-- **Sidebar** (apps only, ≥ 640): 264 px expanded, 84 px collapsed (icons only, each item keeps its name as `title`); 48 px items with a 24 icon, ≤ 7, no nested levels. It is collapsed by default from 640 to 1023. The foot holds the theme control and "Sign out".
+- **Sidebar** (apps only, ≥ 640): 264 px expanded, 84 px collapsed (icons only, each item keeps its name as `title`); 48 px items with a 24 icon, ≤ 7, no nested levels. It is collapsed by default from 640 to 1023. The foot holds the theme control, the language control (§6.26a) and "Sign out".
 - **BottomNav** (< 640): the first 4 items of the Sidebar, 24 icon + 15 label.
 - Use only one: Sidebar **or** links in the Header.
 
@@ -489,6 +489,15 @@ const categoryHue: Partial<Record<Category, Hue>> = { shop: 'violet', blog: 'pin
 - The list closes on a choice, `Esc` (focus returns to the arrow), a click outside or a second press of the arrow.
 - In the collapsed Sidebar the main button shows only its icon, the arrow stands below it at full width, and the options are icons with `aria-label` and `title`; the selected one has a fill and a border.
 - The height animation takes `--dur-base` and is off with reduced motion.
+
+### 6.26a LanguageControl
+**Purpose:** choose "Русский", "English" or "Device". It stands in the Sidebar foot under the theme control.
+**Anatomy:** one button (`languages` + "Language" + chevron) and a list of three options under it.
+
+- Without a saved choice the language is "Device": the first of Russian or English in the browser's list, English when neither is there.
+- A language is named in itself; its icon is its two-letter code. "Device" uses `monitor`.
+- The list opens, closes and marks the selected option as in §6.26.
+- In the collapsed Sidebar the button and the options show only their icons, with `aria-label` and `title`.
 
 ### 6.27 CopyField — `.copy`
 **Purpose:** a value the user takes elsewhere: an ID, a username, a key, a secret.

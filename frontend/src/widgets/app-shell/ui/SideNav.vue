@@ -7,6 +7,7 @@ import { KeyRound, Layers, LayoutDashboard, LogOut, PanelLeft, Send, Settings } 
 import { AppBrand } from '@/shared/ui/brand'
 import { UiButton } from '@/shared/ui/button'
 import { useSidebarFold } from '../model/useSidebarFold'
+import LanguageSwitcher from './LanguageSwitcher.vue'
 import NavItem from './NavItem.vue'
 import ThemeSwitcher from './ThemeSwitcher.vue'
 
@@ -58,6 +59,7 @@ function signOut() {
     </nav>
     <div class="foot">
       <ThemeSwitcher :collapsed="collapsed" />
+      <LanguageSwitcher :collapsed="collapsed" />
       <NavItem :icon="LogOut" :label="t('nav.signOut')" :collapsed="collapsed" @click="signOut" />
     </div>
   </aside>

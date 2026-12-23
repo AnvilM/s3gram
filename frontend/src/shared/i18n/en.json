@@ -61,10 +61,12 @@
   },
   "theme": {
     "change": "Change theme",
-    "options": "Theme options",
     "light": "Light",
     "dark": "Dark",
     "device": "Device"
+  },
+  "language": {
+    "change": "Language"
   },
   "home": {
     "title": "Storage status",

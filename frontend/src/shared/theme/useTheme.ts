@@ -7,16 +7,10 @@ export type ThemePreference = 'light' | 'dark' | 'auto'
 export const useTheme = createGlobalState(() => {
   const mode = useColorMode({ attribute: 'data-theme', storageKey: 'theme' })
   const preference = computed(() => mode.store.value as ThemePreference)
-  /** The theme on screen. */
-  const resolved = computed(() => mode.state.value as 'light' | 'dark')
 
   function set(next: ThemePreference) {
     mode.store.value = next
   }
 
-  function toggle() {
-    set(resolved.value === 'dark' ? 'light' : 'dark')
-  }
-
-  return { preference, resolved, set, toggle }
+  return { preference, set }
 })

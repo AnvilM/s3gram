@@ -1,5 +1,5 @@
 import { number } from '@/shared/lib/format'
-import { i18n } from './index'
+import { i18n } from './i18n'
 
 /** A message in one of its plural forms, with the grouped count as {n}. */
 export const plural = (key: string, count: number): string =>

@@ -4,7 +4,6 @@ import { ref, useId, useTemplateRef } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { Check, ChevronDown, ChevronUp, Monitor, Moon, Sun, SunMoon } from '@/shared/icons'
 import { type ThemePreference, useTheme } from '@/shared/theme'
-import { UiButton } from '@/shared/ui/button'
 import NavItem from './NavItem.vue'
 
 const OPTIONS = [
@@ -15,56 +14,52 @@ const OPTIONS = [
 
 defineProps<{ collapsed: boolean }>()
 const { t } = useI18n()
-const { preference, set, toggle } = useTheme()
+const { preference, set } = useTheme()
 
 const open = ref(false)
 const listId = useId()
 const root = useTemplateRef('root')
-const arrow = useTemplateRef('arrow')
+const button = useTemplateRef('button')
 
-/** Closes the list and hands the focus to the arrow, as the focused option goes away with the list. */
-function closeToArrow() {
+/** Closes the list and hands the focus to its button, as the focused option goes away with the list. */
+function closeToButton() {
   open.value = false
-  ;(arrow.value?.$el as HTMLElement | undefined)?.focus()
+  ;(button.value?.$el as HTMLElement | undefined)?.focus()
 }
 
 function choose(value: ThemePreference) {
   set(value)
-  closeToArrow()
+  closeToButton()
 }
 
 onClickOutside(root, () => {
   open.value = false
 })
 onKeyStroke('Escape', () => {
-  if (open.value) closeToArrow()
+  if (open.value) closeToButton()
 })
 </script>
 
 <template>
   <div ref="root" class="theme" :class="{ 'is-collapsed': collapsed }">
-    <div class="controls">
-      <NavItem
-        class="main-button"
-        :icon="SunMoon"
-        :label="t('theme.change')"
-        :collapsed="collapsed"
-        @click="toggle"
+    <NavItem
+      ref="button"
+      class="main-button"
+      :icon="SunMoon"
+      :label="t('theme.change')"
+      :collapsed="collapsed"
+      :aria-label="collapsed ? t('theme.change') : undefined"
+      :aria-expanded="open"
+      :aria-controls="listId"
+      @click="open = !open"
+    >
+      <component
+        :is="open ? ChevronUp : ChevronDown"
+        v-if="!collapsed"
+        class="icon icon-md chevron"
+        aria-hidden="true"
       />
-      <UiButton
-        ref="arrow"
-        class="arrow"
-        variant="ghost"
-        size="sm"
-        icon-only
-        :aria-expanded="open"
-        :aria-controls="listId"
-        :aria-label="t('theme.options')"
-        @click="open = !open"
-      >
-        <component :is="open ? ChevronUp : ChevronDown" class="icon icon-md" aria-hidden="true" />
-      </UiButton>
-    </div>
+    </NavItem>
     <div :id="listId" class="drawer" :class="{ 'is-open': open }" :inert="!open">
       <div class="clip">
         <div class="options">
@@ -88,16 +83,14 @@ onKeyStroke('Escape', () => {
 </template>
 
 <style scoped>
-.controls { display:flex; align-items:center; gap:var(--space-1); }
-.main-button { flex:1; }
+.theme { display:flex; flex-direction:column; }
+.main-button { flex:none; }
 .drawer { display:grid; grid-template-rows:0fr; transition:grid-template-rows var(--dur-base) var(--ease-out); }
 .drawer.is-open { grid-template-rows:1fr; }
 .clip { min-block-size:0; overflow:hidden; }
 .options { display:flex; flex-direction:column; gap:var(--space-1); padding-block-start:var(--space-1); }
 /* The list clips what leaves it, so the focus ring is drawn inside. */
 .option:focus-visible { outline-offset:-3px; }
-.check { margin-inline-start:auto; }
-.theme.is-collapsed .controls { flex-direction:column; align-items:stretch; }
-.theme.is-collapsed .arrow { inline-size:100%; }
+.chevron, .check { margin-inline-start:auto; }
 .theme.is-collapsed .check { display:none; }
 </style>
