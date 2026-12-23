@@ -363,6 +363,8 @@ A square 44 or 52 px area, round shape, 24 icon. `aria-label` is required. Combi
 ### 6.4 TextField — `.field`
 **Anatomy:** label → input → hint or error. Height 52, text 17 px, radius 14. Focus: §3.7.
 
+A value the user only reads and takes elsewhere is not a field: use [CopyField](#627-copyfield--copy).
+
 The label is only as wide as its text, so a click beside it does not focus the field. Pressing the label of a focused field MUST NOT blur it (cancel `mousedown` on the label).
 ```html
 <div class="field">
@@ -393,6 +395,8 @@ A filter: `<button aria-pressed>`, height 44; selected — checkmark + inverted 
 ### 6.10 Badge — `.badge`
 A status, not a button. Height **32**, text 15/500, an optional 20 status icon before the word. Variants `.is-success|warning|error|info`. Always contains a word: "Error", not just a red dot. Badges do not take decorative hues, so a colored badge always means a state.
 
+A badge without a variant is neutral and has no icon; it names a state that needs no severity (a disabled key).
+
 ### 6.11 Card — `.card`
 Radius 24, padding 24/32, `--border-subtle` border, no shadow. A clickable card is `<a class="card card-link">` with no nested buttons. A card inside a card is forbidden; only a `.panel` is allowed inside.
 
@@ -412,12 +416,17 @@ A row MAY be a full-width `<button>` with a trailing 20 `chevron-right`; its tit
 Native `<details>/<summary>`, summary ≥ 52 px with a 24 chevron.
 
 ### 6.15 Dialog and Sheet — `.dialog`
-`<dialog>` + `showModal()`. Desktop — centered, width ≤ 520; < 640 — pinned to the bottom. Radius 32. A title, 1–2 sentences, ≤ 2 buttons, a 44 close button. `Esc` closes, focus returns. A modal on top of a modal is forbidden.
+`<dialog>` + `showModal()`. Desktop — centered, width ≤ 520; < 640 — pinned to the bottom. Radius 32. A title, 1–2 sentences, ≤ 2 buttons (the entity dialog below has its own content and actions), a 44 close button. `Esc` closes, focus returns. A modal on top of a modal is forbidden.
 
 **Entity dialog** — `.dialog.is-tall`: the card of one object.
 - Constant height: `min(40rem, 92dvh)`; below 640 `92dvh`. Opening a `Disclosure` does not change it.
 - The header and the action row never move; only the body scrolls, with `scrollbar-gutter: stable`.
-- The action row holds up to 3 actions on one line: destructive ghost (`--error-fg`), secondary ghost, primary. The line never wraps; a button label MAY wrap on a narrow phone.
+- The name of the object is edited in a field of this dialog; there is no separate rename dialog.
+- The fixed bottom area holds the action row.
+- Operations on the object that keep the dialog open (a check, a token replacement) are in the "Technical details" `Disclosure`, together with its CopyFields: full-width `secondary` buttons with an icon, never `primary`.
+- The action row holds up to 3 actions on one line: destructive ghost (`--error-fg`) at the start; "Cancel" ghost (when the dialog has one) and `primary` "Save" at the end. The line never wraps; a button label MAY wrap on a narrow phone.
+
+**Scrollbars** are the thin ones of `base.css` everywhere; a component does not restyle them. Touch devices keep their own.
 
 ### 6.16 Menu
 Items 48 px, 20 icon optional, ≤ 7 items. The destructive action goes last, `--error-fg`. WAI-ARIA Menu Button pattern.
@@ -459,7 +468,7 @@ Avatar 44 or 64 px, round; without a photo, initials on a decorative tint (`.ava
 ```html
 <span class="tile hue-violet" aria-hidden="true"><svg class="icon icon-md">…</svg></span>
 ```
-The category MUST also be readable as text nearby. Without `.hue-*` the tile is neutral. Bots use `.hue-violet`, chats use `.hue-teal`.
+The category MUST also be readable as text nearby. Without `.hue-*` the tile is neutral. Bots use `.hue-violet`, chats use `.hue-teal`, access keys use `.hue-pink`.
 
 ```ts
 type Hue = 'violet' | 'pink' | 'teal';
@@ -478,6 +487,16 @@ const categoryHue: Partial<Record<Category, Hue>> = { shop: 'violet', blog: 'pin
 - The list closes on a choice, `Esc` (focus returns to the arrow), a click outside or a second press of the arrow.
 - In the collapsed Sidebar the main button shows only its icon, the arrow stands below it at full width, and the options are icons with `aria-label` and `title`; the selected one has a fill and a border.
 - The height animation takes `--dur-base` and is off with reduced motion.
+
+### 6.27 CopyField — `.copy`
+**Purpose:** a value the user takes elsewhere: an ID, a username, a key, a secret.
+**Anatomy:** a plate on `--bg-subtle`, radius 18 · a column with the caption (`.t-meta`) and the value (`--font-mono`, `--text-meta`, wraps anywhere) · ghost 44 px icon buttons at the end, each with an accessible name and `title`. The last one is Copy (`copy`); the result is a toast.
+
+**Secret variant:** the value starts masked with `•`, one for each character, every time the field appears. An eye button (`eye` / `eye-off`, `aria-pressed`) before Copy reveals and hides it. Copy works in both states. While masked, the dots are hidden from screen readers and a hidden text says that the value is hidden.
+
+- MUST: such a value is shown in a CopyField. MUST NOT: a read-only or disabled input, plain "ID: 123" text or a `code` element in a detail view or dialog.
+- Inside a clickable row, a list row or a checkbox label the value stays plain text (buttons are never nested); the CopyField is in the detail view of that entity.
+- An input is only for a value the user types.
 
 ---
 
@@ -669,6 +688,19 @@ button,input,select,textarea { font:inherit; color:inherit; }
 .container.is-narrow { max-inline-size:calc(var(--w-narrow) + 2 * var(--gutter)); }
 .container.is-wide { max-inline-size:calc(var(--w-wide) + 2 * var(--gutter)); }
 .stack { display:flex; flex-direction:column; gap:var(--space-5); }
+:root { --scrollbar-size:.5rem; --scrollbar-thumb:color-mix(in srgb, var(--text-tertiary) 35%, transparent); }
+/* Standard properties only where the pseudo-elements are unknown: they would override them. */
+@supports not selector(::-webkit-scrollbar) {
+  * { scrollbar-width:thin; scrollbar-color:var(--scrollbar-thumb) transparent; }
+}
+/* Touch devices keep their own overlay scrollbars. */
+@media (hover:hover) and (pointer:fine) {
+  ::-webkit-scrollbar { inline-size:var(--scrollbar-size); block-size:var(--scrollbar-size); }
+  ::-webkit-scrollbar-track,::-webkit-scrollbar-corner { background:transparent; }
+  ::-webkit-scrollbar-thumb { border:2px solid transparent; border-radius:var(--radius-full);
+    background:var(--scrollbar-thumb) padding-box; }
+  ::-webkit-scrollbar-thumb:hover { background-color:var(--text-tertiary); }
+}
 @media (prefers-reduced-motion:reduce) {
   *,*::before,*::after { animation:none !important; transition-duration:.01ms !important; }
 }
@@ -819,7 +851,13 @@ textarea.input { min-block-size:8rem; resize:vertical; }
 .dialog.is-tall { block-size:min(40rem,92dvh); overflow:hidden; }
 .dialog.is-tall[open] { display:flex; flex-direction:column; }
 .dialog-head { flex:none; }
-.dialog-body { flex:1; min-block-size:0; overflow-y:auto; scrollbar-gutter:stable; }
+.dialog-body { flex:1; min-block-size:0; overflow-y:auto; scrollbar-gutter:stable;
+  margin-inline:calc(-1 * var(--space-1)); padding-inline:var(--space-1); }
+@media (hover:hover) and (pointer:fine) {
+  .dialog::-webkit-scrollbar-track { margin-block:var(--radius-2xl); }
+  .dialog-body { margin-inline-end:calc(-1 * var(--space-3));
+    padding-inline-end:calc(var(--space-3) - var(--scrollbar-size)); }
+}
 .dialog-actions { display:flex; flex:none; flex-wrap:nowrap; justify-content:flex-end; gap:var(--space-2); }
 @media (max-width:639px) { .dialog.is-tall { block-size:92dvh; } }
 
@@ -838,6 +876,10 @@ textarea.input { min-block-size:8rem; resize:vertical; }
 
 .state { display:flex; flex-direction:column; align-items:center; gap:var(--space-4);
   text-align:center; }
+.copy { display:flex; align-items:center; gap:var(--space-3); padding:var(--space-3);
+  padding-inline-start:var(--space-4); background:var(--bg-subtle); border-radius:var(--radius-lg); }
+.copy-text { flex:1; min-inline-size:0; display:flex; flex-direction:column; }
+.copy-value { font-family:var(--font-mono); font-size:var(--text-meta); line-height:1.6; overflow-wrap:anywhere; }
 .skeleton { position:relative; overflow:hidden; inline-size:100%; block-size:6rem;
   background:var(--bg-subtle); border-radius:var(--radius-lg); }
 .skeleton::after { content:""; position:absolute; inset:0; transform:translateX(-100%);
@@ -898,6 +940,7 @@ textarea.input { min-block-size:8rem; resize:vertical; }
 12. Decorative gradients, grids, glows.
 13. Decorative hues on buttons, links, fields or statuses.
 14. More than two decorative hues on a screen (charts excepted), or colors assigned by list position.
+15. A value to copy in an input, plain text or `code` in a detail view or dialog.
 
 ### 13.2 ALWAYS
 1. One clear goal per screen.
@@ -906,6 +949,7 @@ textarea.input { min-block-size:8rem; resize:vertical; }
 4. A label for any non-obvious action.
 5. When in doubt, add air and remove an element.
 6. The same category, the same hue, everywhere.
+7. A value the user takes elsewhere in a CopyField.
 
 ---
 
@@ -913,6 +957,7 @@ textarea.input { min-block-size:8rem; resize:vertical; }
 - [ ] Density budget §1.4 is met
 - [ ] No text < 15 px, icons < 20 px or hit areas < 44 px
 - [ ] Only the system's tokens and components are used
+- [ ] Values to copy are shown in a CopyField (§6.27)
 - [ ] States from §6.0; loading, empty, error
 - [ ] Keyboard, visible focus, screen reader names
 - [ ] Light and dark themes
@@ -931,6 +976,7 @@ textarea.input { min-block-size:8rem; resize:vertical; }
 |---|---|
 | Action | `Button`, `IconButton`, `Menu` |
 | Input | `TextField`, `Select`, `Combobox` |
+| Value to copy | `CopyField` |
 | Selection | `Checkbox`, `Radio`, `Switch`, `SegmentedControl`, `Chip` |
 | Status | `Badge` |
 | Category, identity | `IconTile`, `Avatar` |

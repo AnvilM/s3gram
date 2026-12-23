@@ -1,20 +1,15 @@
 <script setup lang="ts">
 import type { Component } from 'vue'
-import { useI18n } from 'vue-i18n'
 import { ChevronRight } from '@/shared/icons'
-import { UiBadge } from '@/shared/ui/badge'
 import { IconTile } from '@/shared/ui/icon-tile'
-import type { BadgeView } from '../model/entityView'
 
 defineProps<{
   icon: Component
-  hue: 'violet' | 'teal'
+  hue?: 'violet' | 'teal' | 'pink'
   title: string
   meta: string
-  badge?: BadgeView
 }>()
 defineEmits<{ open: [] }>()
-const { t } = useI18n()
 </script>
 
 <template>
@@ -25,7 +20,7 @@ const { t } = useI18n()
         <span class="row-title">{{ title }}</span>
         <span class="t-meta">{{ meta }}</span>
       </span>
-      <UiBadge v-if="badge" class="state" :tone="badge.tone">{{ t(`pool.badge.${badge.key}`) }}</UiBadge>
+      <span v-if="$slots.badge" class="state"><slot name="badge" /></span>
       <ChevronRight class="icon chevron" aria-hidden="true" />
     </button>
   </li>

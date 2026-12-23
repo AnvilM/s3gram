@@ -69,13 +69,6 @@ export interface History {
   points: HistoryPoint[]
 }
 
-export interface Bucket {
-  bucket: string
-  objects: number
-  bytes: number
-  damaged_objects: number
-}
-
 export interface Dedup {
   saved_bytes: number
 }
@@ -103,8 +96,4 @@ export interface S3Outbox {
   rows: number
   attempts: number
   oldest_age_seconds: number | null
-}
-
-export interface AccessKey {
-  status: string
 }

@@ -1,10 +1,9 @@
 <script setup lang="ts">
 import { useI18n } from 'vue-i18n'
 import { UiButton } from '@/shared/ui/button'
-import { UiDialog } from '@/shared/ui/dialog'
+import { DialogActions, UiDialog } from '@/shared/ui/dialog'
 import { FieldMessage } from '@/shared/ui/text-field'
 import type { Problem } from '../model/failure'
-import DialogActions from './DialogActions.vue'
 
 defineProps<{ title: string; submitLabel: string; busy: boolean; problem?: Problem }>()
 const emit = defineEmits<{ close: []; submit: [] }>()

@@ -31,4 +31,4 @@ How `iam` turns a verified request into a verdict. Invariant: IAM-3 in [../SERVI
 - A key is `active` or `disabled`; a disabled key is `401` like an unknown one.
 - The mode and the scope can change at any time and apply from the next request.
 - The root key is created from the environment at start when its id does not exist; it is all buckets, read-write, and is never overwritten.
-- Bucket names in a scope are validated as names only; a bucket that does not exist yet can be in a scope.
+- Bucket names in a scope follow the bucket naming rules of `s3`; a bucket that does not exist yet can be in a scope.

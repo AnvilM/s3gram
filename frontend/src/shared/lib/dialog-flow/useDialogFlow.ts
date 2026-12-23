@@ -1,17 +1,9 @@
 import { useEventListener } from '@vueuse/core'
 import { nextTick, shallowRef } from 'vue'
-import type { DeleteState } from '../api/types'
 
-export type Target = 'bot' | 'chat'
-
-export type PoolDialog =
-  | { kind: 'entity' | 'rename' | 'delete' | 'token'; target: Target; id: number }
-  | { kind: 'addBot' | 'addChat' }
-  | { kind: 'tasks'; state: DeleteState }
-
-/** The single open dialog of the page. A flow may go through several dialogs, one after another. */
-export function usePoolDialogs() {
-  const dialog = shallowRef<PoolDialog | null>(null)
+/** The single open dialog of a page. A flow may go through several dialogs, one after another. */
+export function useDialogFlow<T>() {
+  const dialog = shallowRef<T | null>(null)
   /** Not every browser focuses a pressed button, so the press itself is remembered. */
   let pressed: HTMLElement | null = null
   let opener: HTMLElement | null = null
@@ -26,7 +18,7 @@ export function usePoolDialogs() {
   )
 
   /** `fromLink`: nothing on the page opened the flow. */
-  async function open(next: PoolDialog, { fromLink = false } = {}) {
+  async function open(next: T, { fromLink = false } = {}) {
     if (dialog.value) {
       dialog.value = null
       await nextTick()

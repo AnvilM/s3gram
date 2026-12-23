@@ -81,7 +81,8 @@ function close() {
 .dialog.is-tall { block-size:min(40rem,92dvh); overflow:hidden; }
 .dialog.is-tall[open] { display:flex; flex-direction:column; }
 .is-tall .head { flex:none; }
-.body { flex:1; min-block-size:0; overflow-y:auto; scrollbar-gutter:stable; padding-inline:var(--space-1); }
+.body { flex:1; min-block-size:0; overflow-y:auto; scrollbar-gutter:stable;
+  margin-inline:calc(-1 * var(--space-1)); padding-inline:var(--space-1); }
 .actions { display:flex; flex:none; flex-wrap:nowrap; justify-content:flex-end; gap:var(--space-2);
   margin-block-start:var(--space-4); }
 @media (max-width:639px) {
@@ -91,6 +92,12 @@ function close() {
   .dialog[open] { animation:sheet var(--dur-slow) var(--ease-out); }
   .dialog.is-tall { block-size:92dvh; padding-inline:var(--space-4); }
   .actions { gap:var(--space-1); }
+}
+/* The scrollbar lives in the dialog padding, clear of the rounded corners. */
+@media (hover:hover) and (pointer:fine) {
+  .dialog::-webkit-scrollbar-track { margin-block:var(--radius-2xl); }
+  .body { margin-inline-end:calc(-1 * var(--space-3));
+    padding-inline-end:calc(var(--space-3) - var(--scrollbar-size)); }
 }
 @keyframes pop { from { opacity:0; transform:scale(.96); } }
 @keyframes sheet { from { transform:translateY(100%); } }

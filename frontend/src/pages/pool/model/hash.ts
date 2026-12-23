@@ -1,6 +1,6 @@
 import { computed } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import type { PoolDialog, Target } from './usePoolDialogs'
+import type { PoolDialog, Target } from './dialogs'
 
 export const SECTIONS = ['bots', 'chats', 'deletes', 'load'] as const
 

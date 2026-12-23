@@ -1,19 +1,26 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, useId, useTemplateRef } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { botName, chatName } from '@/entities/pool'
-import { ChevronDown, RefreshCw } from '@/shared/icons'
+import { api } from '@/shared/api'
+import { KeyRound, RefreshCw } from '@/shared/icons'
 import { date, dateTime, number } from '@/shared/lib/format'
 import { UiBadge } from '@/shared/ui/badge'
 import { UiButton } from '@/shared/ui/button'
+import { UiCopyField } from '@/shared/ui/copy-field'
 import { UiDialog } from '@/shared/ui/dialog'
+import { UiDisclosure } from '@/shared/ui/disclosure'
 import { UiSkeleton } from '@/shared/ui/skeleton'
+import { FieldMessage, TextField } from '@/shared/ui/text-field'
 import type { PairLimit } from '../api/types'
 import { botBadge, chatBadge, linkOf, pairState } from '../model/entityView'
+import { labelRule, useField } from '../model/field'
 import type { Part } from '../model/part'
 import { botsOfChat, chatsOfBot, inScheme } from '../model/scheme'
+import { useForm } from '../model/useForm'
+import { CHANGE_TIMEOUT_MS, type PoolActions } from '../model/usePoolActions'
 import type { PoolData } from '../model/usePoolData'
-import type { Target } from '../model/usePoolDialogs'
+import type { Target } from '../model/dialogs'
 import FigureRow from './FigureRow.vue'
 
 const props = defineProps<{
@@ -24,8 +31,9 @@ const props = defineProps<{
   warnings: Part
   pairLimits: Part<PairLimit[]>
   checking: boolean
+  actions: PoolActions
 }>()
-const emit = defineEmits<{ close: []; check: []; rename: []; remove: []; token: [] }>()
+const emit = defineEmits<{ close: []; check: []; remove: []; token: []; copied: [ok: boolean] }>()
 const { t } = useI18n()
 
 const bot = computed(() =>
@@ -43,10 +51,6 @@ const badge = computed(() => {
   if (bot.value) return botBadge(bot.value, props.data)
   return chat.value && chatBadge(chat.value)
 })
-const needsToken = computed(
-  () => bot.value?.health === 'dead' && bot.value.health_reason === 'unauthorized',
-)
-
 const outside = computed(
   () => !!props.data.placement && !inScheme(props.data.placement, props.target, props.id),
 )
@@ -83,6 +87,29 @@ const sends = computed(() => {
   })
 })
 
+// Filled once: neither polling nor a check overwrites what is typed.
+const nameInput = useTemplateRef('nameInput')
+const label = useField(labelRule, entity.value?.label ?? '')
+const { send, busy: saving, problem } = useForm('rename', props.actions, { label }, () =>
+  nameInput.value?.focus(),
+)
+const { value: name, error: nameError } = label
+const formId = useId()
+const blocked = computed(() => props.checking || saving.value)
+
+function save() {
+  if (blocked.value) return
+  const next = name.value.trim()
+  if (next === entity.value?.label) return emit('close')
+  send(() =>
+    api(`/pool/${props.target}s/${props.id}`, {
+      method: 'PATCH',
+      body: { label: next },
+      timeout: CHANGE_TIMEOUT_MS,
+    }),
+  )
+}
+
 function retryScheme() {
   props.placement.refetch()
   props.warnings.refetch()
@@ -95,7 +122,7 @@ function retryScheme() {
     tall
     :title="title"
     :close-label="t('pool.entity.close')"
-    :busy="checking"
+    :busy="blocked"
     @update:open="(open) => !open && emit('close')"
   >
     <div v-if="entity" class="stack">
@@ -103,7 +130,18 @@ function retryScheme() {
         <UiBadge :tone="badge.tone">{{ t(`pool.badge.${badge.key}`) }}</UiBadge>
       </div>
 
-      <section>
+      <form :id="formId" novalidate @submit.prevent="save">
+        <TextField
+          ref="nameInput"
+          v-model="name"
+          :label="t('pool.form.label')"
+          :error="nameError && t(`pool.form.${nameError}`)"
+          autocomplete="off"
+          @blur="label.check()"
+        />
+      </form>
+
+      <section v-if="!data.placement || (!outside && pairs.length)">
         <p class="t-label">{{ t(bot ? 'pool.entity.botRights' : 'pool.entity.chatBots') }}</p>
         <template v-if="!data.placement">
           <div v-if="placement.error.value" class="note">
@@ -115,11 +153,6 @@ function retryScheme() {
           </div>
           <UiSkeleton v-else />
         </template>
-        <div v-else-if="outside || !pairs.length" class="note">
-          <p v-if="outside">{{ t(bot ? 'pool.entity.botOutside' : 'pool.entity.chatOutside') }}</p>
-          <p v-else>{{ t(bot ? 'pool.entity.botNoChats' : 'pool.entity.chatNoBots') }}</p>
-          <RouterLink class="settings" to="/settings">{{ t('pool.entity.openSettings') }}</RouterLink>
-        </div>
         <ul v-else class="list">
           <FigureRow
             v-for="pair in pairs"
@@ -134,49 +167,66 @@ function retryScheme() {
         </ul>
       </section>
 
-      <details class="more">
-        <summary>
-          <span class="t-label">{{ t('pool.entity.technical') }}</span>
-          <ChevronDown class="icon icon-md" aria-hidden="true" />
-        </summary>
-        <div class="technical">
-          <p>{{ t('pool.entity.id') }}: <code>{{ entity.id }}</code></p>
-          <div v-if="bot">
-            <UiButton size="sm" @click="emit('token')">{{ t('pool.entity.replaceToken') }}</UiButton>
-          </div>
-          <p class="t-meta">
-            {{
-              t('pool.entity.since', {
-                added: date(entity.created_at),
-                since: dateTime(entity.health_since),
-              })
-            }}
-            {{ sends }}
-          </p>
-        </div>
-      </details>
+      <UiDisclosure :title="t('pool.entity.technical')">
+        <UiCopyField
+          :caption="t(bot ? 'pool.copy.botId' : 'pool.copy.chatId')"
+          :value="String(entity.id)"
+          @copied="(ok) => emit('copied', ok)"
+        />
+        <UiCopyField
+          v-if="bot?.username"
+          :caption="t('pool.copy.username')"
+          :value="`@${bot.username}`"
+          @copied="(ok) => emit('copied', ok)"
+        />
+        <UiButton
+          block
+          :loading="checking"
+          :loading-label="t('pool.entity.check')"
+          @click="!blocked && emit('check')"
+        >
+          <RefreshCw class="icon" aria-hidden="true" />
+          {{ t('pool.entity.check') }}
+        </UiButton>
+        <UiButton v-if="bot" block @click="!blocked && emit('token')">
+          <KeyRound class="icon" aria-hidden="true" />
+          {{ t('pool.entity.replaceToken') }}
+        </UiButton>
+        <p class="t-meta">
+          {{
+            t('pool.entity.since', {
+              added: date(entity.created_at),
+              since: dateTime(entity.health_since),
+            })
+          }}
+          {{ sends }}
+        </p>
+      </UiDisclosure>
+
+      <FieldMessage
+        v-if="problem"
+        role="alert"
+        :error="t(`pool.form.${problem.key}`, problem.params ?? {})"
+      />
     </div>
     <slot />
 
     <template #actions>
-      <UiButton class="action danger" variant="ghost" @click="!checking && emit('remove')">
+      <UiButton class="action danger" variant="ghost" @click="!blocked && emit('remove')">
         {{ t('pool.entity.delete') }}
       </UiButton>
-      <UiButton class="action" variant="ghost" @click="!checking && emit('rename')">
-        {{ t('pool.entity.rename') }}
-      </UiButton>
-      <UiButton v-if="needsToken" class="action" variant="primary" @click="emit('token')">
-        {{ t('pool.entity.replaceToken') }}
+      <UiButton class="action" variant="ghost" @click="!blocked && emit('close')">
+        {{ t('pool.form.cancel') }}
       </UiButton>
       <UiButton
-        v-else
         class="action"
+        type="submit"
         variant="primary"
-        :loading="checking"
-        :loading-label="t('pool.entity.check')"
-        @click="emit('check')"
+        :form="formId"
+        :loading="saving"
+        :loading-label="t('pool.form.save')"
       >
-        {{ t('pool.entity.check') }}
+        {{ t('pool.form.save') }}
       </UiButton>
     </template>
   </UiDialog>
@@ -187,18 +237,9 @@ function retryScheme() {
 .list { list-style:none; margin:0; padding:0; }
 .note { display:flex; flex-direction:column; align-items:flex-start; gap:var(--space-3);
   padding-block-start:var(--space-2); }
-.settings { display:inline-flex; align-items:center; min-block-size:var(--control-sm); }
-.more { border-block-start:1px solid var(--border-subtle); }
-.more summary { display:flex; align-items:center; justify-content:space-between; gap:var(--space-3);
-  min-block-size:var(--control-md); cursor:pointer; list-style:none; }
-.more summary::-webkit-details-marker { display:none; }
-.more summary .icon { transition:transform var(--dur-base) var(--ease-out); }
-.more[open] summary .icon { transform:rotate(180deg); }
-.technical { display:flex; flex-direction:column; gap:var(--space-3); padding-block-end:var(--space-2); }
-code { font-family:var(--font-mono); font-size:var(--text-meta); }
 .action { min-inline-size:0; }
-.btn.danger { color:var(--error-fg); }
+.btn.danger { margin-inline-end:auto; color:var(--error-fg); }
 @media (max-width:639px) {
-  .btn.action { flex:1 1 auto; padding-inline:var(--space-2); font-size:var(--text-meta); }
+  .btn.action { padding-inline:var(--space-2); font-size:var(--text-meta); }
 }
 </style>

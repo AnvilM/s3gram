@@ -3,7 +3,7 @@ import { readonly, shallowRef } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { api, errorStatus } from '@/shared/api'
 import { type Failure, failureOf } from './failure'
-import type { Target } from './usePoolDialogs'
+import type { Target } from './dialogs'
 
 /** Registration, changes and checks ask Telegram about the links before they answer. */
 export const CHANGE_TIMEOUT_MS = 60_000
@@ -36,11 +36,15 @@ export function usePoolActions(closeDialog: () => Promise<void>) {
   })
 
   function show(tone: Toast['tone'], key: string) {
-    toast.value = { id: ++lastId, tone, message: t(`pool.toast.${key}`) }
+    toast.value = { id: ++lastId, tone, message: t(key) }
   }
 
   function closeToast() {
     toast.value = undefined
+  }
+
+  function copied(ok: boolean) {
+    show(ok ? 'success' : 'error', ok ? 'copy.done' : 'copy.failed')
   }
 
   async function refetch() {
@@ -74,7 +78,7 @@ export function usePoolActions(closeDialog: () => Promise<void>) {
     if (!result) return undefined
     if (result.ok) {
       await closeDialog()
-      show('success', done)
+      show('success', `pool.toast.${done}`)
       return undefined
     }
     const failure = failureOf(result.error)
@@ -82,7 +86,7 @@ export function usePoolActions(closeDialog: () => Promise<void>) {
     if (failure.status === 401) return undefined
     if (existing && failure.status === 404) {
       await closeDialog()
-      show('error', 'gone')
+      show('error', 'pool.toast.gone')
       void refetch()
       return undefined
     }
@@ -99,13 +103,13 @@ export function usePoolActions(closeDialog: () => Promise<void>) {
     )
     if (!result) return
     if (result.ok) {
-      if (result.value.checked) show('success', 'checked')
-      else show('error', 'partial')
+      if (result.value.checked) show('success', 'pool.toast.checked')
+      else show('error', 'pool.toast.partial')
       return
     }
     const status = errorStatus(result.error)
     if (status === 401) return
-    show('error', 'checkFailed')
+    show('error', 'pool.toast.checkFailed')
     if (status === 422) void refetch()
   }
 
@@ -116,7 +120,7 @@ export function usePoolActions(closeDialog: () => Promise<void>) {
     if (!result) return
     if (result.ok) {
       await closeDialog()
-      show('success', 'removed')
+      show('success', 'pool.toast.removed')
       return
     }
     const status = errorStatus(result.error)
@@ -125,11 +129,11 @@ export function usePoolActions(closeDialog: () => Promise<void>) {
       await closeDialog()
       void refetch()
     } else {
-      show('error', 'removeFailed')
+      show('error', 'pool.toast.removeFailed')
     }
   }
 
-  return { pending: readonly(pending), toast, closeToast, refetch, change, check, remove }
+  return { pending: readonly(pending), toast, closeToast, copied, refetch, change, check, remove }
 }
 
 export type PoolActions = ReturnType<typeof usePoolActions>

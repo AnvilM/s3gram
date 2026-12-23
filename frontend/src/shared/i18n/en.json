@@ -14,6 +14,12 @@
     "serverDown": "The server is not responding. Check that the service is running.",
     "retry": "Retry"
   },
+  "copy": {
+    "action": "Copy",
+    "named": "Copy: {name}",
+    "done": "Copied",
+    "failed": "Couldn't copy"
+  },
   "unit": {
     "b": "B",
     "kb": "KB",
@@ -288,7 +294,109 @@
       }
     }
   },
+  "keys": {
+    "title": "Keys",
+    "sub": "Applications connect to S3 with these keys.",
+    "create": "Create key",
+    "filter": {
+      "label": "Filter by status",
+      "all": "All",
+      "active": "Active",
+      "disabled": "Disabled"
+    },
+    "search": {
+      "label": "Search by name or ID",
+      "placeholder": "Key name or ID"
+    },
+    "mode": {
+      "readWrite": "Read and write",
+      "readOnly": "Read only"
+    },
+    "allBuckets": "all buckets",
+    "disabled": "Disabled",
+    "loading": "Loading keys",
+    "empty": {
+      "title": "No keys yet",
+      "text": "Create a key to connect your first application."
+    },
+    "noMatch": {
+      "title": "Nothing found",
+      "text": "Change the search or the filter.",
+      "reset": "Reset"
+    },
+    "error": {
+      "title": "Couldn't load the keys",
+      "text": "Check that the server is running and retry.",
+      "retry": "Retry"
+    },
+    "dialog": {
+      "close": "Close",
+      "cancel": "Cancel"
+    },
+    "form": {
+      "name": "Name",
+      "nameHint": "For example, the name of the application that will connect",
+      "nameRequired": "Enter a name.",
+      "nameInvalid": "Up to 100 characters, no control characters.",
+      "access": "Permissions",
+      "buckets": "Buckets",
+      "scopeAll": "All",
+      "scopeSelected": "Selected only",
+      "scopeAllHint": "Including buckets created later.",
+      "newBucket": "A bucket that doesn't exist yet",
+      "bucketName": "Bucket name",
+      "addBucket": "Add",
+      "bucketInvalid": "3 to 63 characters: lowercase Latin letters, digits, dots and hyphens.",
+      "bucketRequired": "Select at least one bucket.",
+      "bucketLimit": "No more than 100 buckets.",
+      "bucketsFailed": "Couldn't load the bucket list.",
+      "saveFailed": "Couldn't save. Check your connection and try again.",
+      "createFailed": "Couldn't create the key. If it appeared in the list, delete it and create a new one: its secret is lost."
+    },
+    "card": {
+      "id": "Key ID",
+      "enabled": "Key enabled",
+      "technical": "Technical details",
+      "dates": "Created {created} · changed {updated}",
+      "delete": "Delete",
+      "save": "Save"
+    },
+    "createDialog": {
+      "title": "New key"
+    },
+    "secret": {
+      "title": "Save the secret key",
+      "warning": "The secret is shown once. It can't be viewed or restored later.",
+      "label": "Secret key",
+      "show": "Show secret",
+      "hide": "Hide secret",
+      "hidden": "Secret is hidden",
+      "copy": "Copy secret",
+      "download": "Download key file",
+      "done": "I saved the secret"
+    },
+    "remove": {
+      "title": "Delete the key “{name}”?",
+      "text": "Applications using this key lose access immediately. The key can't be restored. To block access for a while, disable it.",
+      "submit": "Delete"
+    },
+    "toast": {
+      "saved": "Saved",
+      "enabled": "Key enabled",
+      "disabled": "Key disabled",
+      "removed": "Key deleted",
+      "toggleFailed": "Couldn't change the key",
+      "removeFailed": "Couldn't delete the key",
+      "gone": "This key no longer exists"
+    }
+  },
   "pool": {
+    "copy": {
+      "botId": "Bot ID",
+      "chatId": "Chat ID",
+      "username": "Username",
+      "messageId": "Message ID"
+    },
     "badge": {
       "tokenRejected": "Token rejected",
       "notFound": "Not found",
@@ -356,17 +464,11 @@
       "close": "Close",
       "botRights": "Rights in chats",
       "chatBots": "Bots in this chat",
-      "botOutside": "This bot takes no part in uploads or copying.",
-      "chatOutside": "This chat takes no part in uploads or copying.",
-      "botNoChats": "No chats are set for this bot.",
-      "chatNoBots": "No bots are set for this chat.",
-      "openSettings": "Open settings",
       "schemeFailed": "Couldn't load the scheme",
       "technical": "Technical details",
       "since": "Added {added}. State unchanged since {since}.",
       "sends": "Sends in the last minute: {sends} of {limit}.",
       "delete": "Delete",
-      "rename": "Rename",
       "check": "Check",
       "replaceToken": "Replace token"
     },
@@ -404,7 +506,6 @@
       "more": "Show more",
       "none": "No tasks.",
       "tasks": { "pending": "Queued tasks", "parked": "Parked tasks", "failed": "Refused tasks" },
-      "task": "Message {id}",
       "taskMeta": "{chat} · bot “{bot}” · attempts: {n}"
     },
     "pair": {
@@ -439,9 +540,6 @@
       "cancel": "Cancel",
       "save": "Save",
       "label": "Name",
-      "renameTitle": "Change name",
-      "renameBotHint": "Leave empty to show the Telegram name or ID.",
-      "renameChatHint": "Leave empty to show the ID.",
       "labelInvalid": "Up to 64 characters, no control characters.",
       "saveFailed": "Couldn't save. Check your connection and try again.",
       "retryAfter": "Try again in {n} s",

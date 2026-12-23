@@ -2,9 +2,8 @@
 import { useI18n } from 'vue-i18n'
 import { UiBadge } from '@/shared/ui/badge'
 import { UiButton } from '@/shared/ui/button'
-import { UiDialog } from '@/shared/ui/dialog'
-import type { Target } from '../model/usePoolDialogs'
-import DialogActions from './DialogActions.vue'
+import { DialogActions, UiDialog } from '@/shared/ui/dialog'
+import type { Target } from '../model/dialogs'
 
 defineProps<{
   target: Target

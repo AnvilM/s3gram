@@ -1,5 +1,6 @@
 import { createRouter, createWebHistory } from 'vue-router'
 import { HomePage } from '@/pages/home'
+import { KeysPage } from '@/pages/keys'
 import { LoginPage } from '@/pages/login'
 import { PoolPage } from '@/pages/pool'
 import { SectionPage } from '@/pages/section'
@@ -18,7 +19,7 @@ export const router = createRouter({
   routes: [
     { path: '/', component: HomePage, meta: { titleKey: 'nav.overview' } },
     { path: '/settings', component: SettingsPage, meta: { titleKey: 'nav.settings' } },
-    { path: '/keys', component: SectionPage, meta: { titleKey: 'nav.keys' } },
+    { path: '/keys', component: KeysPage, meta: { titleKey: 'nav.keys' } },
     { path: '/pool', component: PoolPage, meta: { titleKey: 'nav.pool' } },
     { path: '/storage', component: SectionPage, meta: { titleKey: 'nav.storage' } },
     { path: '/login', component: LoginPage, meta: { titleKey: 'login.title' } },

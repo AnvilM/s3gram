@@ -4,17 +4,18 @@ import { useI18n } from 'vue-i18n'
 import { useRoute } from 'vue-router'
 import { botName, chatName } from '@/entities/pool'
 import { Plus, RefreshCw, Send, ServerOff } from '@/shared/icons'
+import { useDialogFlow } from '@/shared/lib/dialog-flow'
 import { UiButton } from '@/shared/ui/button'
 import { UiSegmented } from '@/shared/ui/segmented'
 import { UiSkeleton } from '@/shared/ui/skeleton'
 import { StatusState } from '@/shared/ui/status-state'
 import { AppShell } from '@/widgets/app-shell'
 import { type BannerAction, buildBanner } from '../model/banner'
+import type { PoolDialog, Target } from '../model/dialogs'
 import { dialogOfHash, SECTIONS, useHashSection } from '../model/hash'
 import { inScheme } from '../model/scheme'
 import { usePoolActions } from '../model/usePoolActions'
 import { usePoolData } from '../model/usePoolData'
-import { type PoolDialog, type Target, usePoolDialogs } from '../model/usePoolDialogs'
 import AddBotDialog from './AddBotDialog.vue'
 import AddChatDialog from './AddChatDialog.vue'
 import BotsSection from './BotsSection.vue'
@@ -25,20 +26,19 @@ import EntityDialog from './EntityDialog.vue'
 import LoadSection from './LoadSection.vue'
 import PoolBanner from './PoolBanner.vue'
 import PoolToast from './PoolToast.vue'
-import RenameDialog from './RenameDialog.vue'
 import TasksDialog from './TasksDialog.vue'
 import TokenDialog from './TokenDialog.vue'
 
 const { t } = useI18n()
 const route = useRoute()
 const section = useHashSection()
-const { dialog, open, close } = usePoolDialogs()
+const { dialog, open, close } = useDialogFlow<PoolDialog>()
 const { mode, data, showSkeleton, retry, queries } = usePoolData(
   section,
   () => dialog.value?.kind === 'entity',
 )
 const actions = usePoolActions(close)
-const { pending, toast, closeToast } = actions
+const { pending, toast, closeToast, copied } = actions
 
 const banner = computed(() => data.value && buildBanner(data.value))
 const tabs = computed(() => SECTIONS.map((value) => ({ value, label: t(`pool.tabs.${value}`) })))
@@ -67,7 +67,6 @@ const subject = computed(() => {
   return {
     target,
     id,
-    label: entity.label,
     name: target === 'bot' ? botName(bot, id) : chatName(chat, id),
     used: !!placement && inScheme(placement, target, id),
   }
@@ -197,24 +196,15 @@ watch(data, (value) => {
       :warnings="queries.warnings"
       :pair-limits="queries.pairLimits"
       :checking="pending.has('check')"
+      :actions="actions"
       @close="close"
       @check="actions.check(dialog.target, dialog.id, 'check')"
-      @rename="openDialog({ kind: 'rename', target: dialog.target, id: dialog.id })"
       @remove="openDialog({ kind: 'delete', target: dialog.target, id: dialog.id })"
       @token="openDialog({ kind: 'token', target: dialog.target, id: dialog.id })"
+      @copied="copied"
     >
       <PoolToast :toast="toast" @close="closeToast" />
     </EntityDialog>
-    <RenameDialog
-      v-else-if="subject && dialog?.kind === 'rename'"
-      :target="subject.target"
-      :id="subject.id"
-      :initial="subject.label"
-      :actions="actions"
-      @close="close"
-    >
-      <PoolToast :toast="toast" @close="closeToast" />
-    </RenameDialog>
     <DeleteDialog
       v-else-if="subject && dialog?.kind === 'delete'"
       :target="subject.target"
@@ -239,8 +229,11 @@ watch(data, (value) => {
       :key="dialog.state"
       :data="data"
       :state="dialog.state"
+      @copied="copied"
       @close="close"
-    />
+    >
+      <PoolToast :toast="toast" @close="closeToast" />
+    </TasksDialog>
     <AddBotDialog v-if="dialog?.kind === 'addBot'" :actions="actions" @close="close">
       <PoolToast :toast="toast" @close="closeToast" />
     </AddBotDialog>

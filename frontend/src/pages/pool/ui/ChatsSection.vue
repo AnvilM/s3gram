@@ -3,9 +3,10 @@ import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { type Chat, chatName } from '@/entities/pool'
 import { MessageSquare } from '@/shared/icons'
+import { UiBadge } from '@/shared/ui/badge'
+import { RowButton } from '@/shared/ui/list-row'
 import { chatBadge } from '../model/entityView'
 import type { PoolData } from '../model/usePoolData'
-import EntityRow from './EntityRow.vue'
 import SectionCard from './SectionCard.vue'
 
 const props = defineProps<{ data: PoolData }>()
@@ -37,16 +38,19 @@ const groups = computed(() =>
     :hint="t(`pool.chats.${group.type}Hint`)"
   >
     <ul v-if="group.rows.length">
-      <EntityRow
+      <RowButton
         v-for="row in group.rows"
         :key="row.id"
         :icon="MessageSquare"
         hue="teal"
         :title="row.title"
         :meta="row.meta"
-        :badge="row.badge"
         @open="$emit('open', row.id)"
-      />
+      >
+        <template v-if="row.badge" #badge>
+          <UiBadge :tone="row.badge.tone">{{ t(`pool.badge.${row.badge.key}`) }}</UiBadge>
+        </template>
+      </RowButton>
     </ul>
     <p v-else class="t-meta">{{ t('pool.chats.none') }}</p>
   </SectionCard>
