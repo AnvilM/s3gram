@@ -22,7 +22,7 @@ Management and S3 handlers do not verify tokens or signatures. The `gateway` aut
 - `X-Owner-Id` is the only trusted identity header.
 - `X-Request-Id` is set by the gateway (`proxy_common.conf`) and written to the logs.
 - A missing or empty identity header on a route that needs it is `401 unauthorized`; the S3 protocol answers `403 AccessDenied` XML instead.
-- The routes under `/internal/v1/auth/` are not published by the gateway and are reachable only inside the compose network.
+- The routes under `/internal/v1/auth/` are not published by the gateway; the application serves them on loopback, inside the container only.
 
 ## Secrets
 - A secret is a bot token, a key, a password, an access key secret, or any URL or string that contains one.

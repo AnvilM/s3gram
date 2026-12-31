@@ -69,25 +69,16 @@ func (r *Reader) String(key string) string { return get(r, key, nil, parseString
 // StringOr returns a string variable or def when unset.
 func (r *Reader) StringOr(key, def string) string { return get(r, key, &def, parseString) }
 
-// Int returns a required integer variable.
-func (r *Reader) Int(key string) int { return get(r, key, nil, parseInt) }
-
 // IntOr returns an integer variable or def when unset.
 func (r *Reader) IntOr(key string, def int) int { return get(r, key, &def, parseInt) }
-
-// Int64 returns a required 64-bit integer variable.
-func (r *Reader) Int64(key string) int64 { return get(r, key, nil, parseInt64) }
 
 // Int64Or returns a 64-bit integer variable or def when unset.
 func (r *Reader) Int64Or(key string, def int64) int64 { return get(r, key, &def, parseInt64) }
 
-// Bool returns a required boolean variable.
-func (r *Reader) Bool(key string) bool { return get(r, key, nil, parseBool) }
+// BoolOr returns a boolean variable or def when unset.
+func (r *Reader) BoolOr(key string, def bool) bool { return get(r, key, &def, parseBool) }
 
-// Duration returns a required duration variable (e.g. "10s", "24h").
-func (r *Reader) Duration(key string) time.Duration { return get(r, key, nil, parseDuration) }
-
-// DurationOr returns a duration variable or def when unset.
+// DurationOr returns a duration variable (e.g. "10s", "24h") or def when unset.
 func (r *Reader) DurationOr(key string, def time.Duration) time.Duration {
 	return get(r, key, &def, parseDuration)
 }
@@ -101,16 +92,14 @@ type Common struct {
 // Common reads LOG_LEVEL and LOG_FORMAT.
 func (r *Reader) Common() Common {
 	c := Common{
-		LogLevel:  r.String("LOG_LEVEL"),
-		LogFormat: strings.ToLower(r.String("LOG_FORMAT")),
+		LogLevel:  r.StringOr("LOG_LEVEL", "info"),
+		LogFormat: strings.ToLower(r.StringOr("LOG_FORMAT", "json")),
 	}
-	if c.LogLevel != "" {
-		var lv slog.Level
-		if err := lv.UnmarshalText([]byte(c.LogLevel)); err != nil {
-			r.fail("LOG_LEVEL: invalid level %q", c.LogLevel)
-		}
+	var lv slog.Level
+	if err := lv.UnmarshalText([]byte(c.LogLevel)); err != nil {
+		r.fail("LOG_LEVEL: invalid level %q", c.LogLevel)
 	}
-	if c.LogFormat != "" && c.LogFormat != "text" && c.LogFormat != "json" {
+	if c.LogFormat != "text" && c.LogFormat != "json" {
 		r.fail("LOG_FORMAT: must be \"text\" or \"json\", got %q", c.LogFormat)
 	}
 	return c

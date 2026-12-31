@@ -1,7 +1,7 @@
 # nginx template: the image renders it with envsubst; NGINX_ENVSUBST_FILTER=GATEWAY_ limits substitution to
 # GATEWAY_* variables, so the nginx variables below stay intact.
-# There is one upstream application, "app": :8080 serves the auth subrequests and the management routes, :8081 the S3
-# protocol. Its host name is resolved once, when nginx starts.
+# The application runs in the same container and listens on loopback: 127.0.0.1:9000 serves the auth subrequests and
+# the management routes, 127.0.0.1:9001 the S3 protocol.
 
 map $http_origin $cors_origin {
     default "";
@@ -111,7 +111,7 @@ server {
     location @e500 { default_type application/json; return 500 '{"error":{"code":"internal","message":"internal error"}}'; }
     location @e502 { default_type application/json; return 502 '{"error":{"code":"upstream_unavailable","message":"upstream unavailable"}}'; }
 
-    # Reachable only from inside the gateway container (container healthcheck); from outside it is 404.
+    # Reachable only from inside the container (container healthcheck); from outside it is 404.
     location = /healthz {
         access_log off;
         if ($remote_addr !~ "^(127\.0\.0\.1|::1)$") {
@@ -131,7 +131,7 @@ server {
     # ---- master caller kind: the application verifies the master token ----
     location = /_auth_master {
         internal;
-        proxy_pass http://app:8080/internal/v1/auth/master;
+        proxy_pass http://127.0.0.1:9000/internal/v1/auth/master;
         proxy_pass_request_body off;
         proxy_set_header Content-Length "";
         client_max_body_size 0;
@@ -144,7 +144,7 @@ server {
         auth_request /_auth_master;
         include snippets/proxy_common.conf;
         include snippets/hdr_master.conf;
-        proxy_pass http://app:8080;
+        proxy_pass http://127.0.0.1:9000;
     }
 
     # ---- pool registry ----
@@ -153,7 +153,7 @@ server {
         auth_request /_auth_master;
         include snippets/proxy_common.conf;
         include snippets/hdr_master.conf;
-        proxy_pass http://app:8080;
+        proxy_pass http://127.0.0.1:9000;
     }
 
     # ---- storage ----
@@ -162,7 +162,7 @@ server {
         auth_request /_auth_master;
         include snippets/proxy_common.conf;
         include snippets/hdr_master.conf;
-        proxy_pass http://app:8080;
+        proxy_pass http://127.0.0.1:9000;
     }
 
     # ---- catalog of buckets and objects ----
@@ -171,7 +171,7 @@ server {
         auth_request /_auth_master;
         include snippets/proxy_common.conf;
         include snippets/hdr_master.conf;
-        proxy_pass http://app:8080;
+        proxy_pass http://127.0.0.1:9000;
     }
 
     # ---- everything else ----
@@ -219,7 +219,7 @@ server {
     # added because the subrequest has its own.
     location = /_auth_s3 {
         internal;
-        proxy_pass http://app:8080/internal/v1/auth/s3;
+        proxy_pass http://127.0.0.1:9000/internal/v1/auth/s3;
         proxy_pass_request_body off;
         proxy_set_header Content-Length "";
         proxy_set_header X-Original-Method $request_method;
@@ -236,6 +236,6 @@ server {
         auth_request_set $s3_account $upstream_http_x_account_id;
         include snippets/proxy_common.conf;
         include snippets/hdr_s3.conf;
-        proxy_pass http://app:8081;
+        proxy_pass http://127.0.0.1:9001;
     }
 }

@@ -1,32 +1,22 @@
 # Run with: docker compose --env-file env/.local/compose.env -f docker-compose.dev.yml up. env/.local/ is a copy of env/.example/.
-# The PostgreSQL server is external; see env/.local/app.env.
+# One container runs nginx and the application with hot reload. The PostgreSQL server is external; see env/.local/app.env.
 name: s3gram-dev
 
 services:
-  app:
-    build: { context: ./backend, dockerfile: Dockerfile.dev }
+  s3gram:
+    build: { context: ., dockerfile: Dockerfile.dev }
     env_file: [./env/.local/app.env]
     extra_hosts: ["host.docker.internal:host-gateway"]
-    volumes: ["./backend:/app", "go_mod_cache:/go/pkg/mod", "go_build_cache:/root/.cache/go-build", "app_data:/data"]
-    healthcheck:
-      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8080/healthz >/dev/null"]
-      interval: 3s
-      timeout: 3s
-      retries: 30
-
-  gateway:
-    build: { context: ./gateway, dockerfile: Dockerfile.dev }
-    env_file: [./env/.local/gateway.env]
-    depends_on: { app: { condition: service_healthy } }
-    ports: ["${GATEWAY_BIND_ADDR:-127.0.0.1}:${GATEWAY_HOST_PORT}:8080", "${GATEWAY_BIND_ADDR:-127.0.0.1}:${GATEWAY_S3_HOST_PORT}:8090"]
+    ports:
+      - "${S3GRAM_BIND_ADDR:-127.0.0.1}:${S3GRAM_HOST_PORT:-8080}:8080"
+      - "${S3GRAM_BIND_ADDR:-127.0.0.1}:${S3GRAM_S3_HOST_PORT:-8090}:8090"
     volumes:
+      - ./backend:/src/backend
       - ./gateway/default.conf.template:/etc/nginx/templates/default.conf.template:ro
       - ./gateway/snippets:/etc/nginx/snippets:ro
-    healthcheck:
-      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8080/healthz >/dev/null"]
-      interval: 3s
-      timeout: 3s
-      retries: 20
+      - go_mod_cache:/go/pkg/mod
+      - go_build_cache:/root/.cache/go-build
+      - app_data:/data
 
 volumes:
   app_data:

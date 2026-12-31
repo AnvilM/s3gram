@@ -54,15 +54,18 @@ not speed: throughput is bounded by Telegram's rate limits.
 
 ```mermaid
 flowchart LR
-    client[S3 client] -->|:8090| gateway
-    ui[Web UI] -->|:8080| gateway
-    gateway --> app[s3gram]
-    app --> db[(PostgreSQL)]
+    client[S3 client] -->|:8090| nginx
+    ui[Web UI container, optional] -->|:8080| nginx
+    subgraph s3gram[s3gram container]
+        nginx[nginx] -->|loopback| app[s3gram binary]
+    end
+    app --> db[(External PostgreSQL)]
     app -->|Bot API| telegram[(Telegram)]
 ```
 
-`gateway` is nginx, the only published service. `s3gram` is one Go binary that runs as a single instance and keeps its
-index in one PostgreSQL database that you provide. Inside it:
+The `s3gram` container runs two processes: nginx, which serves the published ports, and one Go binary, which listens
+on loopback only. The binary runs as a single instance and keeps its index in one PostgreSQL database that you
+provide. The web UI is a separate, optional container. Inside the binary:
 
 | Module      | Role                                                                     |
 |-------------|--------------------------------------------------------------------------|
@@ -74,11 +77,18 @@ index in one PostgreSQL database that you provide. Inside it:
 The full design is described in [docs/project.md](docs/project.md).
 
 ```
-backend/    the Go application
-gateway/    nginx
-frontend/   web UI, deployed separately
-env/        configuration examples
-docs/       design, conventions, decisions
+Dockerfile               image "s3gram": nginx and the Go binary under s6-overlay
+Dockerfile.dev           the same with hot reload
+docker-compose.yml       one service: s3gram
+docker-compose.dev.yml   development stack
+docker/rootfs/           s6 service definitions
+docker/rootfs-dev/       development override of the s3gram service
+env/.example/            app.env, compose.env
+backend/                 the Go application
+gateway/                 nginx template and snippets
+frontend/                web UI, image "s3gram-frontend"
+.github/workflows/       checks and image publishing
+docs/                    design, conventions, decisions
 ```
 
 ### Chats and placement
@@ -91,7 +101,7 @@ docs/       design, conventions, decisions
 ## Requirements
 
 - Docker with Docker Compose
-- A PostgreSQL server that the containers can reach (the project does not run one)
+- A PostgreSQL server that the container can reach (the project does not run one)
 - At least one Telegram bot, created with [@BotFather](https://t.me/BotFather)
 - A private channel or group for the inbox, and at least one more for copies
 - Outbound HTTPS access to `api.telegram.org`
@@ -107,6 +117,44 @@ CREATE DATABASE s3gram OWNER s3gram;
 
 Put the password into `DATABASE_URL` in `env/app.env`. `host.docker.internal` in that URL means the Docker host.
 A server on the host must listen on the Docker bridge address and allow the connection in `pg_hba.conf`.
+
+## Use in your own Compose project
+
+Add the `s3gram` service to your Compose file and point it at your [database](#database). Replace every `CHANGE_ME`.
+
+```yaml
+services:
+  s3gram:
+    image: ghcr.io/anvilm/s3gram:latest
+    restart: unless-stopped
+    stop_grace_period: 60s
+    environment:
+      DATABASE_URL: postgres://s3gram:CHANGE_ME@host.docker.internal:5432/s3gram?sslmode=disable
+      MASTER_KEY: CHANGE_ME # openssl rand -base64 32
+      MASTER_TOKEN: CHANGE_ME
+      ROOT_ACCESS_KEY_ID: TGSROOTKEY0000000001
+      ROOT_SECRET_ACCESS_KEY: CHANGE_ME # 40 characters without whitespace
+    extra_hosts: ["host.docker.internal:host-gateway"]
+    ports:
+      - "127.0.0.1:8080:8080"
+      - "127.0.0.1:8090:8090"
+    volumes:
+      - s3gram_data:/data
+
+  # Optional web UI.
+  s3gram-frontend:
+    image: ghcr.io/anvilm/s3gram-frontend:latest
+    restart: unless-stopped
+    depends_on: [s3gram]
+    ports:
+      - "127.0.0.1:3000:3000"
+
+volumes:
+  s3gram_data:
+```
+
+The web UI reaches the management API at `http://s3gram:8080`; set `FRONTEND_API_UPSTREAM` if the service has another
+name. Then [register the bot and chats](#register-the-bot-and-chats).
 
 ## Quick Start
 
@@ -135,10 +183,10 @@ Replace every `CHANGE_ME` in `env/*.env`; the application refuses to start while
 ### Start the stack
 
 ```bash
-# Backend
+# s3gram
 docker compose --env-file env/compose.env up -d --build
 
-# Web UI (start it after the backend)
+# Web UI (start it after s3gram)
 docker compose --env-file frontend/.env -f frontend/docker-compose.yml up -d --build
 ```
 
@@ -194,11 +242,12 @@ aws --endpoint-url http://localhost:8090 s3 ls s3://demo
 The database is yours to back up, for example with `pg_dump -Fc "$DATABASE_URL" > s3gram.dump`. Keep the master key
 apart from the dumps. The volume `app_data` holds only a cache and temporary files and needs no backup.
 
-Stop the frontend before running `down` on the backend: it is attached to the backend's network.
+Stop the web UI before running `down` on the `s3gram` project: it is attached to the network of that project.
 
 ## Development
 
-The development stack rebuilds the application on every change and serves the web UI with hot reload. Its
+The development stack builds `Dockerfile.dev`, rebuilds the application on every change and serves the web UI with hot
+reload. Restart the `s3gram` service after a change of the nginx template or snippets. Its
 configuration lives in `.local` files, which Git ignores.
 
 ```bash
@@ -215,30 +264,71 @@ docker compose --env-file frontend/.env.local -f frontend/docker-compose.dev.yml
 
 ## Configuration
 
-The files of `env/`, copied from `env/.example/`; every variable is described by a comment in the file itself.
+Two files of `env/`, copied from `env/.example/`; every variable is described by a comment in the file itself.
 
-| File          | Contents                                              |
-|---------------|-------------------------------------------------------|
-| `app.env`     | Everything of the application, see the table below    |
-| `gateway.env` | Proxy timeout and CORS                                |
-| `compose.env` | Published address and host ports                      |
+| File          | Contents                                     |
+|---------------|----------------------------------------------|
+| `app.env`     | Environment of the `s3gram` container        |
+| `compose.env` | Published address and host ports             |
 
-| Variables in `app.env` | Configure |
-|---|---|
-| `LOG_LEVEL`, `LOG_FORMAT` | Logging |
-| `HTTP_LISTEN_ADDR`, `S3_LISTEN_ADDR`, `READ_HEADER_TIMEOUT` | Listeners |
-| `DATABASE_URL`, `DB_MAX_CONNS`, `RUN_MIGRATIONS` | Database |
-| `MASTER_KEY`, `MASTER_TOKEN`, `ROOT_ACCESS_KEY_ID`, `ROOT_SECRET_ACCESS_KEY` | Keys and credentials |
-| `S3_REGION`, `S3_BASE_DOMAIN`, `S3_MAX_CLOCK_SKEW`, `S3_MAX_OBJECT_BYTES` | S3 endpoint |
-| `ADMISSION_MAX_WAIT`, `INTENT_TTL`, `MULTIPART_TTL` | Uploads |
-| `CHUNK_SIZE`, `MAX_STORED_FILE_BYTES`, `PACK_MAX_BLOB_BYTES`, `MAX_CONCURRENT_WRITES` | Storage |
-| `REPLICATE_CONCURRENCY`, `PURGE_BATCH`, `MAX_LIMIT_WAIT` | Background work and send limit waits |
-| `DATA_DIR`, `CACHE_MAX_BYTES` | Download cache |
-| `TELEGRAM_*` | Bot API address, send limits, retries, timeouts, link checks |
+`compose.env` holds `S3GRAM_BIND_ADDR` (`127.0.0.1`), `S3GRAM_HOST_PORT` (`8080`) and `S3GRAM_S3_HOST_PORT` (`8090`).
+
+The required variables of `app.env` are `DATABASE_URL`, `MASTER_KEY`, `MASTER_TOKEN`, `ROOT_ACCESS_KEY_ID` and
+`ROOT_SECRET_ACCESS_KEY`. All others are optional.
+
+### Application variables
+
+| Variable | Default | Configures |
+|---|---|---|
+| `LOG_LEVEL` | `info` | Log level: `debug`, `info`, `warn`, `error` |
+| `LOG_FORMAT` | `json` | Log format: `text` or `json` |
+| `READ_HEADER_TIMEOUT` | `10s` | Longest time to read the headers of a request |
+| `DB_MAX_CONNS` | `30` | Size of the database connection pool |
+| `RUN_MIGRATIONS` | `true` | Apply the embedded migrations at start |
+| `S3_REGION` | `us-east-1` | The one region name |
+| `S3_BASE_DOMAIN` | empty | Domain for virtual-host addressing |
+| `S3_MAX_CLOCK_SKEW` | `15m` | Allowed clock difference of signed requests |
+| `S3_MAX_OBJECT_BYTES` | `5368709120` | Largest object of a single put |
+| `ADMISSION_MAX_WAIT` | `10s` | Longest send limit wait before an upload is refused |
+| `INTENT_TTL` | `24h` | Age at which an upload that never committed is removed |
+| `MULTIPART_TTL` | `168h` | Age at which an unfinished multipart upload is aborted |
+| `CHUNK_SIZE` | `16777216` | Plaintext size of a chunk |
+| `MAX_STORED_FILE_BYTES` | `19990000` | Largest stored file |
+| `MAX_CONCURRENT_WRITES` | `4` | Blobs written at the same time |
+| `PACK_MAX_BLOB_BYTES` | `262144` | Largest blob that is packed; `0` disables packing |
+| `REPLICATE_CONCURRENCY` | `2` | File groups repaired at the same time |
+| `PURGE_BATCH` | `100` | Deleted blobs per purge round |
+| `MAX_LIMIT_WAIT` | `5m` | Longest total wait for send limits |
+| `DATA_DIR` | `/data` | Directory of the cache and temporary files |
+| `CACHE_MAX_BYTES` | `536870912` | Download cache size; `0` disables it |
+| `TELEGRAM_API_BASE` | `https://api.telegram.org` | Base URL of the Bot API |
+| `TELEGRAM_BOT_MESSAGES_PER_SECOND` | `20` | Send limit of one bot |
+| `TELEGRAM_CHAT_MIN_INTERVAL` | `1s` | Spacing of sends into one chat |
+| `TELEGRAM_PAIR_MIN_INTERVAL` | `3s` | Spacing of sends of one (bot, chat) pair; `0` turns it off |
+| `TELEGRAM_PAIR_MESSAGES_PER_MINUTE` | `20` | Messages per minute of one (bot, chat) pair |
+| `TELEGRAM_FORWARD_BOT_SHARE_PERCENT` | `50` | Share of the rate of a bot for forwards |
+| `TELEGRAM_MAX_ATTEMPTS` | `5` | Attempts per Bot API call |
+| `TELEGRAM_RETRY_BASE_DELAY` | `500ms` | Base delay between attempts |
+| `TELEGRAM_API_TIMEOUT` | `30s` | Longest Bot API call |
+| `TELEGRAM_TRANSFER_TIMEOUT` | `10m` | Longest file transfer |
+| `TELEGRAM_RECHECK_MIN_INTERVAL` | `1m` | First delay of the check of a broken link |
+| `TELEGRAM_RECHECK_MAX_INTERVAL` | `6h` | Longest delay of that check |
+
+### nginx variables
+
+| Variable | Default | Configures |
+|---|---|---|
+| `GATEWAY_PROXY_TIMEOUT` | `3600s` | Upstream read and send timeout |
+| `GATEWAY_CORS_ALLOWED_ORIGINS_REGEX` | empty (off) | Origins allowed on port 8080 |
+| `GATEWAY_S3_CORS_ALLOWED_ORIGINS_REGEX` | empty (off) | Origins allowed on port 8090 |
+| `GATEWAY_CORS_ALLOWED_METHODS` | `GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS` | Methods allowed by CORS |
+| `GATEWAY_CORS_ALLOWED_HEADERS` | `*, Authorization` | Request headers allowed by CORS |
+| `GATEWAY_CORS_EXPOSE_HEADERS` | `Content-Length, Content-Range, Accept-Ranges, ETag` | Response headers a browser script may read |
+| `GATEWAY_CORS_MAX_AGE` | `600` | Seconds a preflight answer is cached |
 
 The web UI is configured in `frontend/.env`.
 
-All ports are published on `127.0.0.1` only. To open them to the network, set `GATEWAY_BIND_ADDR` in
+All ports are published on `127.0.0.1` only. To open them to the network, set `S3GRAM_BIND_ADDR` in
 `env/compose.env` and `FRONTEND_BIND_ADDR` in `frontend/.env`.
 
 | Port | What is served        |

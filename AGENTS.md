@@ -1,30 +1,37 @@
 # S3Gram: agent guide
 
-One Go binary `s3gram` (module `s3gram` in `backend/`), one external PostgreSQL database and an nginx `gateway`, which is the only published service.
-The deployment is a single instance (BD-0024). `frontend/` is a separate deployment with its own guide.
+One image `s3gram` runs an nginx (the `gateway` module) and one Go binary `s3gram` (module `s3gram` in `backend/`) under s6-overlay; the database is one external PostgreSQL.
+Only nginx listens outside the container. `frontend/` is a separate image.
+The deployment is a single instance (BD-0024). `frontend/` has its own guide.
 Run, build and env instructions for people: `README.md`.
 
 ```
-S3 client -> gateway:8090 -+- auth_request -> app:8080 (/internal/v1/auth/s3)
-                           +- proxy        -> app:8081 (S3 protocol)
-Web UI    -> gateway:8080 -+- auth_request -> app:8080 (/internal/v1/auth/master)
-                           +- proxy        -> app:8080 (/ctl/v1/{iam,pool,storage,s3})
-app -> external PostgreSQL, Telegram Bot API
+s3gram container
+S3 client -> nginx:8090 -+- auth_request -> 127.0.0.1:9000 (/internal/v1/auth/s3)
+                         +- proxy        -> 127.0.0.1:9001 (S3 protocol)
+Web UI    -> nginx:8080 -+- auth_request -> 127.0.0.1:9000 (/internal/v1/auth/master)
+                         +- proxy        -> 127.0.0.1:9000 (/ctl/v1/{iam,pool,storage,s3})
+binary -> external PostgreSQL, Telegram Bot API
 ```
 
 ## Layout
 
 ```
 AGENTS.md                      this file
+Dockerfile, Dockerfile.dev     image "s3gram"; the second one has hot reload
+docker-compose*.yml            production and development stacks, one service each
+docker/rootfs/                 s6 service definitions
+docker/rootfs-dev/             development override of the s3gram service
+.github/workflows/             checks and image publishing
 backend/cmd/s3gram/            healthcheck sub-command, signal context, app.Run
 backend/internal/app/          construction, HTTP servers, workers, shutdown
 backend/internal/config/       the only config loader
 backend/internal/migrations/   the database schema
-backend/internal/platform/     db, envcfg, health, httpx, wake; imports no module
+backend/internal/platform/     db, envcfg, health, httpx, listen, wake; imports no module
 backend/internal/<module>/MODULE.md      the one document every module has; always read first
 backend/internal/<module>/docs/<topic>.md  deep topics of a complex domain; read on demand
 gateway/                       nginx template, snippets, MODULE.md, docs/
-env/.example/                  app.env, gateway.env, compose.env (copied to the uncommitted env/ and env/.local/)
+env/.example/                  app.env, compose.env (copied to the uncommitted env/ and env/.local/)
 docs/project.md                what the system is for: scope, modules, data flows
 docs/shared.md                 conventions common to all modules
 docs/module-template.md        template of MODULE.md
@@ -40,7 +47,7 @@ tools/docscheck.py             documentation checker; see "Documentation checker
 
 | Module | ID | Imports | Role |
 |---|---|---|---|
-| gateway | GWY | none | the only published service; nginx, routing, S3 endpoint, trusted identity headers |
+| gateway | GWY | none | the only listener reachable from outside the container; nginx, routing, S3 endpoint, trusted identity headers |
 | tgpool | TGP | none | the only module that talks to Telegram; registry of bots and chats |
 | blobstore | BLB | tgpool | blobs: chunking, encryption, stored files and their forwarded copies, placement, replicator, packing |
 | s3 | OBJ | blobstore | S3 protocol and the catalog of buckets and objects |
@@ -50,10 +57,10 @@ tools/docscheck.py             documentation checker; see "Documentation checker
 - `tgpool` reports registry changes through a callback that `app` sets.
 - Each module queries its own tables. The single exception: `s3/repo` may read `blobs.availability`.
 
-| Listener | Variable | Serves |
-|---|---|---|
-| `:8080` | `HTTP_LISTEN_ADDR` | `GET /healthz`, `/internal/v1/auth/*`, `/ctl/v1/{iam,pool,storage,s3}` |
-| `:8081` | `S3_LISTEN_ADDR` | the S3 protocol only |
+| Listener | Serves |
+|---|---|
+| `127.0.0.1:9000` | `GET /healthz`, `/internal/v1/auth/*`, `/ctl/v1/{iam,pool,storage,s3}` |
+| `127.0.0.1:9001` | the S3 protocol only |
 
 ## Reading order
 
@@ -73,7 +80,8 @@ tools/docscheck.py             documentation checker; see "Documentation checker
 | Routes and auth per route | `backend/internal/<module>/api/*.go` (gateway: `default.conf.template`, `snippets/`) |
 | Request and response shapes, field meaning | types in the package that owns them and their Go comments |
 | Validation rules | the service code, with Go comments |
-| Environment variables | `backend/internal/config/config.go`, `env/.example/app.env` |
+| Environment variables | `backend/internal/config/config.go`, `gateway/default.conf.template` (`GATEWAY_*`), `env/.example/app.env` |
+| Processes of the container and their order | `docker/rootfs/` |
 | Database schema | `backend/internal/migrations/*.sql` |
 | What a module is for, boundaries, invariants, failure behavior | its `MODULE.md` |
 | Behavior of a complex domain | `docs/<topic>.md` of the module |
@@ -162,7 +170,7 @@ For a new domain. Start from `docs/project.md` and use `backend/internal/iam` as
 
 1. Create `backend/internal/<name>` with the packages it needs: `api` (with `Register(mux *http.ServeMux)`), `service`, `repo`.
 2. Add its tables to the migration and its variables to `backend/internal/config` and to `env/.example/app.env` with a comment; secrets are `CHANGE_ME` in the example, and the config rejects `CHANGE_ME` for every secret.
-3. Wire it in `backend/internal/app`. A route in the gateway is added only when the module must be reachable from outside.
+3. Wire it in `backend/internal/app`. A location in `gateway/default.conf.template` is added only when the module must be reachable from outside.
 4. Write `MODULE.md` from `docs/module-template.md`, add the row to the table of this file, and add its role to `docs/project.md`.
 
 ## Checks before finishing a task
@@ -170,7 +178,7 @@ For a new domain. Start from `docs/project.md` and use `backend/internal/iam` as
 All of them pass, or the failure is reported with its output; a check that cannot run is reported, never skipped silently.
 - `python3 tools/docscheck.py`.
 - In `backend/`: `gofmt -l .` prints nothing, `go vet ./...`, `go test ./...`.
-- A changed Dockerfile or compose file: with the examples copied to `env/` and `env/.local/` where those files are missing, `docker compose --env-file env/compose.env config` and `docker compose --env-file env/.local/compose.env -f docker-compose.dev.yml config` succeed, and the image builds with `docker build backend`.
+- A changed Dockerfile or compose file: with the examples copied to `env/` and `env/.local/` where those files are missing, `docker compose --env-file env/compose.env config` and `docker compose --env-file env/.local/compose.env -f docker-compose.dev.yml config` succeed, and the image builds with `docker build .`.
 - Nothing in the task may need real Telegram, real S3 clients on the internet or a paid service; tests run offline, with a fake Bot API (an `httptest` server) in place of Telegram.
 
 ## Code conventions

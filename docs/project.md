@@ -39,10 +39,11 @@ The system talks to the cloud Bot API at `https://api.telegram.org`; there is no
 - Telegram does not guarantee retention; the design treats it as a cheap, large, not fully trusted disk.
 
 ## Deployment model
-- One binary `s3gram` in one process, and the `gateway`, in one docker compose project (BD-0024).
+- One image with two processes: the nginx of the `gateway` and the binary `s3gram`, a single application process (BD-0024).
+- The web UI is a separate, optional image.
 - PostgreSQL is external: the project does not run it. One database holds the whole index, the registry of bots and chats with its sealed tokens, and the access keys.
-- One env file configures the application; one master key protects everything.
-- Only the application needs the internet (outbound HTTPS to `api.telegram.org`); it accepts no inbound traffic from outside the compose network.
+- One env file configures the container; one master key protects everything.
+- Only the application needs the internet (outbound HTTPS to `api.telegram.org`); it listens on loopback only, so only the nginx of the same container reaches it.
 - The application keeps a download cache and temporary files in a data directory of its own.
 - Development and production run the same code on the same storage: Telegram. Development uses a test bot and test chats; there is no local storage mode (BD-0006).
 - Tests never use real Telegram; they use a fake Bot API served by `httptest`.
@@ -52,14 +53,14 @@ The invariant ID prefix and the allowed imports of each module are in the table 
 
 | Module | Role |
 |---|---|
-| gateway | the only published service; S3 entry point, management routes |
+| gateway | the only listener reachable from outside; S3 entry point, management routes |
 | iam | access keys, SigV4 verification, master token, coarse permissions |
 | s3 | S3 protocol and the catalog of buckets and objects |
 | blobstore | blobs: chunking, encryption, stored files and their copies, placement, replicator, packing |
 | tgpool | the only module that talks to Telegram; owns the registry of bots and chats |
 
 ### gateway
-- The only published service: an nginx reverse proxy with the S3 entry point and the management routes. Its facts are in [gateway](../gateway/MODULE.md).
+- The only listener reachable from outside the container: an nginx reverse proxy with the S3 entry point and the management routes. Its facts are in [gateway](../gateway/MODULE.md).
 
 ### iam
 - Owns access keys, verifies SigV4 and the master token, and decides the coarse permission of a request. Its facts are in [iam](../backend/internal/iam/MODULE.md).
@@ -170,7 +171,8 @@ Concepts only; columns are defined by migrations.
 - A bot or chat is dead: reads use the files that remain readable and the replicator makes missing copies by forwarding. While files are present but none readable, reads answer `503`; an object with no file in a chat of the placement is hidden and answers `NoSuchKey`.
 - A bot or chat is removed from the registry: it leaves the placement and its stored files stay; registering it again does not put it back into the placement, and adding it back makes its files visible again.
 - The placement has no upload bot or no inbox chat: uploads answer `503` with `Retry-After`.
-- The application is down: the gateway answers `502` on the management routes and `503` on the S3 endpoint; a failed auth subrequest is `500`, never an unauthenticated pass.
+- nginx or the application process dies: the container stops, and its restart policy starts it again.
+- The application does not answer: the gateway answers `502` on the management routes and `503` on the S3 endpoint; a failed auth subrequest is `500`, never an unauthenticated pass.
 - Postgres lost: the index of what is stored where is lost and the data in Telegram cannot be found.
 - Master key lost: all data is unreadable; there is no escrow.
 

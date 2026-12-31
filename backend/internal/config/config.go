@@ -28,10 +28,6 @@ const (
 // Config is the configuration of the application.
 type Config struct {
 	envcfg.Common
-	// HTTPListenAddr serves the health, auth and management routes.
-	HTTPListenAddr string
-	// S3ListenAddr serves the S3 protocol.
-	S3ListenAddr      string
 	ReadHeaderTimeout time.Duration
 	// DatabaseURL is secret: it holds the database password.
 	DatabaseURL string
@@ -125,12 +121,10 @@ func Load() (Config, error) {
 	r := envcfg.New()
 	c := Config{
 		Common:            r.Common(),
-		HTTPListenAddr:    r.String("HTTP_LISTEN_ADDR"),
-		S3ListenAddr:      r.String("S3_LISTEN_ADDR"),
-		ReadHeaderTimeout: r.Duration("READ_HEADER_TIMEOUT"),
+		ReadHeaderTimeout: r.DurationOr("READ_HEADER_TIMEOUT", 10*time.Second),
 		DatabaseURL:       r.String("DATABASE_URL"),
-		DBMaxConns:        r.Int("DB_MAX_CONNS"),
-		RunMigrations:     r.Bool("RUN_MIGRATIONS"),
+		DBMaxConns:        r.IntOr("DB_MAX_CONNS", 30),
+		RunMigrations:     r.BoolOr("RUN_MIGRATIONS", true),
 		Telegram: Telegram{
 			APIBase:                strings.TrimRight(r.StringOr("TELEGRAM_API_BASE", "https://api.telegram.org"), "/"),
 			BotMessagesPerSecond:   r.IntOr("TELEGRAM_BOT_MESSAGES_PER_SECOND", 20),

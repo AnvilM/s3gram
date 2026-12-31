@@ -6,7 +6,8 @@ covers: [gateway/**]
 # gateway
 
 ## Purpose
-The only published service: an nginx reverse proxy in front of the application.
+The only listener reachable from outside the container: an nginx reverse proxy in front of the application.
+It runs in one image with the application (BD-0025).
 It authenticates the caller, sets the trusted identity header, routes to the application and shapes errors that nginx itself produces.
 It has two servers: the main one (management routes, JSON errors) and the S3 endpoint on its own port (S3 XML errors).
 
@@ -24,12 +25,12 @@ It has two servers: the main one (management routes, JSON errors) and the S3 end
 - Errors made by nginx on the main server have no `details` field, unlike the shared envelope; on the S3 endpoint they are S3 XML (GWY-5); errors of the application pass through as they are ([docs/routing-rules.md](docs/routing-rules.md#error-mapping)).
 - `/healthz` answers `200` only for requests from the container's loopback (container healthcheck) and `404` from outside; it does not check the application.
 - `/internal/*` is `404` from outside.
-- Configuration: `GATEWAY_*` variables of `env/gateway.env`, substituted into the template at container start.
+- Configuration: `GATEWAY_*` variables of `env/app.env`, substituted into the template at container start; the image sets their defaults.
 - Path-style addressing works as is; virtual-host style needs `S3_BASE_DOMAIN`.
 - `Host` reaches the application as the client sent it, with its port, because SigV4 signs it.
 
 ## Dependencies
-- Calls: `app:8080` for the auth subrequests and the management routes, `app:8081` for the S3 protocol. Each is one address; there is no balancing.
+- Calls: `127.0.0.1:9000` for the auth subrequests and the management routes, `127.0.0.1:9001` for the S3 protocol. Both are loopback addresses of the same container.
 - Called by: external clients.
 
 ## Invariants
@@ -46,7 +47,6 @@ It has two servers: the main one (management routes, JSON errors) and the S3 end
 - `GATEWAY_PROXY_TIMEOUT` must exceed `MAX_LIMIT_WAIT`, the longest pause of a running transfer.
 - Body over the location limit -> `413 payload_too_large`; the request never reaches the application. The S3 endpoint has no limit.
 - Verdict `401` from `iam` on the S3 endpoint -> `403 SignatureDoesNotMatch`; verdict `403` -> `403 AccessDenied`.
-- The host name of the application does not resolve at nginx start -> nginx does not start; compose starts the gateway after the application is healthy. A recreated application with a new address needs a gateway restart.
 - Preflight `OPTIONS` with `Origin` and `Access-Control-Request-Method` from an allowed origin -> `204` from the gateway, the application is not called.
 
 ## Code map
@@ -54,8 +54,7 @@ It has two servers: the main one (management routes, JSON errors) and the S3 end
 - `snippets/proxy_common.conf`: headers common to every proxied request (`X-Request-Id`, `X-Real-IP`, keepalive).
 - `snippets/hdr_master.conf`: header set of the `master` caller kind.
 - `snippets/hdr_s3.conf`: header set of the S3 access key caller kind.
-- `Dockerfile`, `Dockerfile.dev`: `nginx:1.27-alpine` with the template and snippets copied in.
-- `env/gateway.env`: proxy timeout, CORS values; the published host ports are in `env/compose.env`.
+- `env/app.env`: proxy timeout, CORS values; the published host ports are in `env/compose.env`.
 
 ## Topics
 - [docs/auth-flow.md](docs/auth-flow.md): the auth subrequest contract, variables, how to add a route.

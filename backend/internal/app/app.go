@@ -23,6 +23,7 @@ import (
 	iamservice "s3gram/internal/iam/service"
 	"s3gram/internal/platform/db"
 	"s3gram/internal/platform/httpx"
+	"s3gram/internal/platform/listen"
 	"s3gram/internal/platform/wake"
 	s3api "s3gram/internal/s3/api"
 	s3repo "s3gram/internal/s3/repo"
@@ -174,8 +175,8 @@ func Run(ctx context.Context, cfg config.Config) error {
 	wrap := func(h http.Handler) http.Handler {
 		return httpx.Chain(h, httpx.RequestID, httpx.Logging(logger), httpx.Recover(logger))
 	}
-	httpServer := httpx.NewServer(cfg.HTTPListenAddr, wrap(mux), cfg.ReadHeaderTimeout)
-	s3Server := httpx.NewServer(cfg.S3ListenAddr, wrap(s3api.New(s3Svc, cfg.S3.BaseDomain)), cfg.ReadHeaderTimeout)
+	httpServer := httpx.NewServer(listen.HTTPAddr, wrap(mux), cfg.ReadHeaderTimeout)
+	s3Server := httpx.NewServer(listen.S3Addr, wrap(s3api.New(s3Svc, cfg.S3.BaseDomain)), cfg.ReadHeaderTimeout)
 
 	view := reg.Load()
 	logger.Info("s3gram starting", "bots", len(view.Bots()), "chats", len(view.Chats()), "links", len(view.Links()),
