@@ -22,6 +22,6 @@ Feature-Sliced Design, laid out as in [design-system.en.md](design-system.en.md#
 
 ## Rules
 - Code and docs are in English. User-facing strings live only in `src/shared/i18n/` (Russian and English).
-- API calls go through `src/shared/api/`. The source of truth for shapes is the Go code of the services.
-- Configuration comes from `.env.dev` and `.env.prod` (uncommitted copies of `.env.example`); `docker-compose.dev.yml` and `docker-compose.prod.yml` in this directory read them at container start.
+- API calls go through `src/shared/api/`. The source of truth for shapes is the Go code of the backend.
+- Configuration comes from `.env` and `.env.local` (uncommitted copies of `.env.example`); `docker-compose.yml` reads `.env` and `docker-compose.dev.yml` reads `.env.local` at container start.
 - Check: `npm run build` and `npm run lint:fsd`.

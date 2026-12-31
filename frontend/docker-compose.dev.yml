@@ -1,15 +1,15 @@
-# Run from the repository root after the backend stack is up: docker compose --env-file frontend/.env.dev -f frontend/docker-compose.dev.yml up --build
-name: project-frontend-dev
+# Run from the repository root after the backend stack is up: docker compose --env-file frontend/.env.local -f frontend/docker-compose.dev.yml up --build
+name: s3gram-frontend-dev
 
 services:
   frontend:
     build: { context: ., dockerfile: Dockerfile.dev }
-    env_file: [./.env.dev]
-    ports: ["${FRONTEND_HOST_PORT:-3000}:3000"]
+    env_file: [./.env.local]
+    ports: ["${FRONTEND_BIND_ADDR:-127.0.0.1}:${FRONTEND_HOST_PORT:-3000}:3000"]
     volumes: [".:/app", "/app/node_modules"]
 
-# The network of the backend stack, so that the gateway is reachable by name.
+# The network of the backend stack, so that the s3gram service is reachable by name.
 networks:
   default:
-    name: project-dev_default
+    name: s3gram-dev_default
     external: true

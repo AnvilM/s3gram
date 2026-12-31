@@ -1,0 +1,6 @@
+*
+!backend/
+!gateway/default.conf.template
+!gateway/snippets/
+!docker/
+backend/tmp/

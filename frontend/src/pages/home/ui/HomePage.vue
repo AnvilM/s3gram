@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { useNow } from '@vueuse/core'
+import { useIntervalFn, useNow } from '@vueuse/core'
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
@@ -31,7 +31,7 @@ const { check, checking, toast, closeToast } = useCheckPool(refetchAll)
 const mode = computed(() =>
   pageMode({ unreachable: unreachable.value, loading: loading.value, data: data.value }),
 )
-const now = useNow({ interval: 5000 })
+const now = useNow({ scheduler: (cb) => useIntervalFn(cb, 5000) })
 const notices = computed(() => buildNotices(data.value, now.value.getTime()))
 const slots = computed(() => buildEffects(notices.value))
 

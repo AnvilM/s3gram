@@ -9,10 +9,10 @@ import type { Slots } from '../model/effects'
 import type { StatusData } from '../model/useStatusData'
 
 const TASKS = [
-  { slot: 'copy', label: 'copying', icon: Copy, service: 'blobstore' },
-  { slot: 'repair', label: 'repair', icon: Wrench, service: 'blobstore' },
-  { slot: 'delete', label: 'deletion', icon: Trash2, service: 'tgpool' },
-  { slot: 'write', label: 'writing', icon: Upload, service: 's3' },
+  { slot: 'copy', label: 'copying', icon: Copy },
+  { slot: 'repair', label: 'repair', icon: Wrench },
+  { slot: 'delete', label: 'deletion', icon: Trash2 },
+  { slot: 'write', label: 'writing', icon: Upload },
 ] as const
 
 const props = defineProps<{ data: StatusData; slots: Slots }>()
@@ -21,7 +21,7 @@ const { t } = useI18n()
 const rows = computed(() =>
   TASKS.map((task) => {
     const slot = props.slots[task.slot]
-    const idle = props.data.down[task.service] ? 'home.task.noData' : 'home.task.empty'
+    const idle = props.data.down ? 'home.task.noData' : 'home.task.empty'
     return {
       key: task.slot,
       icon: task.icon,

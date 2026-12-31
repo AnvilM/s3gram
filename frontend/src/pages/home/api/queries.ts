@@ -34,7 +34,6 @@ export function useStatusQueries() {
     pairLimits: list<T.PairLimit>('pairLimits', '/pool/limits/pairs'),
     deleteCounts: list<DeleteCount>('deleteCounts', '/pool/deletes/counts'),
     deleteQueue: get<T.DeleteQueue>('deleteQueue', '/pool/deletes/queue'),
-    poolOutbox: get<T.EventOutbox>('poolOutbox', '/pool/outbox'),
     warnings: list<PlacementWarning>('warnings', '/storage/warnings'),
     bytes: get<ByteTotals>('bytes', '/storage/bytes'),
     copies: list<CopyCount>('copies', '/storage/replication/copies'),
@@ -42,13 +41,11 @@ export function useStatusQueries() {
     repair: get<Repair>('repair', '/storage/repair'),
     purge: get<Purge>('purge', '/storage/purge'),
     history: read('history', writtenHistory),
-    storageOutbox: get<T.EventOutbox>('storageOutbox', '/storage/outbox'),
     buckets: list<Bucket>('buckets', '/s3/buckets'),
     dedup: get<Dedup>('dedup', '/s3/dedup'),
     availability: get<T.Availability>('availability', '/s3/availability'),
     multipart: get<Multipart>('multipart', '/s3/multipart'),
     intents: get<T.Intents>('intents', '/s3/intents'),
-    s3Outbox: get<T.S3Outbox>('s3Outbox', '/s3/outbox'),
     keys: list<AccessKey>('keys', '/iam/access-keys'),
   }
 }

@@ -98,16 +98,12 @@ export function buildEffects(notices: Notice[]): Slots {
       case 'writesDelayed':
         fill('write', { value: counted('records', Number(params.rows)), level: 'warning' })
         break
-      case 'blobstoreDown':
+      case 'backendDown':
         fill('size', noData())
         fill('copies', noData())
         fill('chart', { value: '—' })
-        break
-      case 'tgpoolDown':
         badge('bot:*', 'home.badge.unknown', 'warning')
         badge('chat:*', 'home.badge.unknown', 'warning')
-        break
-      case 's3Down':
         fill('objects', noData())
         fill('dedup', noData())
         fill('buckets', { value: t('home.buckets.noData') })

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { useNow } from '@vueuse/core'
+import { useIntervalFn, useNow } from '@vueuse/core'
 import { shallowRef } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
@@ -23,7 +23,7 @@ const SKELETON_DELAY_MS = 200
 const router = useRouter()
 const { t } = useI18n()
 const { data, mode, updatedAt, refetchAll } = useStorageData()
-const now = useNow({ interval: 5000 })
+const now = useNow({ scheduler: (cb) => useIntervalFn(cb, 5000) })
 const skeletons = useDelayedFlag(() => mode.value === 'load', SKELETON_DELAY_MS)
 
 const retrying = shallowRef(false)

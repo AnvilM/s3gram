@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { useNow } from '@vueuse/core'
+import { useIntervalFn, useNow } from '@vueuse/core'
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { botName, chatName } from '@/entities/pool'
@@ -20,7 +20,7 @@ const props = defineProps<{
   cache: Part<CacheUsage>
 }>()
 const { t } = useI18n()
-const now = useNow({ interval: 1000 })
+const now = useNow({ scheduler: (cb) => useIntervalFn(cb, 1000) })
 
 /** The pairs of registered entities that have sent in the last minute or have to wait. */
 const sends = computed(() => {

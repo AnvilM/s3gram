@@ -4,14 +4,14 @@
     "title": "Sign in",
     "token": "Master token",
     "placeholder": "Paste the token",
-    "hint": "The administrator token from the service configuration.",
+    "hint": "The administrator token from the server configuration.",
     "show": "Show token",
     "hide": "Hide token",
     "submit": "Sign in",
     "submitting": "Signing in",
     "emptyToken": "Paste the token to sign in.",
     "badToken": "The token was rejected. Check it and paste it again.",
-    "serverDown": "The server is not responding. Check that the service is running.",
+    "serverDown": "The server is not responding. Check that the server is running.",
     "retry": "Retry"
   },
   "copy": {
@@ -35,7 +35,6 @@
     "chats": "{n} chat|{n} chats",
     "links": "{n} link|{n} links",
     "records": "{n} record|{n} records",
-    "events": "{n} event|{n} events",
     "messages": "{n} message|{n} messages"
   },
   "wait": {
@@ -151,7 +150,7 @@
     "mode": {
       "down": {
         "title": "Server is not responding",
-        "text": "Check that the services are running."
+        "text": "Check that the server is running."
       },
       "load": {
         "title": "Loading status"
@@ -270,29 +269,9 @@
         "title": "Unfinished writes are delayed",
         "text": "Write intents: {records}. Age of the oldest: {age}."
       },
-      "poolEventsStuck": {
-        "title": "Pool events are not delivered",
-        "text": "tgpool: {rows} queued, the oldest for {age}. Check Redis."
-      },
-      "storageEventsStuck": {
-        "title": "Storage events are not delivered",
-        "text": "blobstore: {rows} queued, the oldest for {age}."
-      },
-      "s3EventsStuck": {
-        "title": "S3 events are not delivered",
-        "text": "s3: {rows} queued, attempts: {attempts}."
-      },
-      "blobstoreDown": {
-        "title": "Service blobstore is not responding",
-        "text": "Data about copies and size is stale. Settings are unavailable."
-      },
-      "tgpoolDown": {
-        "title": "Service tgpool is not responding",
-        "text": "The pool state is unknown. New writes may fail."
-      },
-      "s3Down": {
-        "title": "Service s3 is not responding",
-        "text": "No data about objects and buckets."
+      "backendDown": {
+        "title": "The server is not responding",
+        "text": "Some data is missing or stale. New writes may fail."
       },
       "noActiveKeys": {
         "title": "No active access keys",
@@ -420,7 +399,7 @@
     "loading": "Loading",
     "error": {
       "title": "Server not responding",
-      "text": "Couldn't load the pool. Check that the services are running.",
+      "text": "Couldn't load the pool. Check that the server is running.",
       "retry": "Retry"
     },
     "empty": {
@@ -481,7 +460,7 @@
     "partError": "Couldn't load",
     "load": {
       "sends": "Sends to Telegram",
-      "sendsHint": "How much each bot sent to each chat in the last minute. The count starts over when the service restarts.",
+      "sendsHint": "How much each bot sent to each chat in the last minute. The count starts over when the server restarts.",
       "toChat": "To chat “{chat}”",
       "perMinute": "{sends} of {limit} per minute",
       "meter": "{bot}, chat “{chat}”: {sends} of {limit} sends per minute",
@@ -587,7 +566,7 @@
     },
     "error": {
       "title": "Server is not responding",
-      "text": "Could not load the settings. Check that the services are running.",
+      "text": "Could not load the settings. Check that the server is running.",
       "retry": "Retry"
     },
     "route": {
@@ -656,7 +635,7 @@
     "toast": {
       "removed": "Removed from the scheme",
       "undo": "Undo",
-      "failed": "Could not save the scheme. Check that the services are running and try again.",
+      "failed": "Could not save the scheme. Check that the server is running and try again.",
       "conflict": "The scheme is not saved: the pool has changed. Choose again."
     },
     "reason": {
@@ -740,7 +719,7 @@
       "emptyText": "Create a bucket and upload a file with any S3 client. Connecting needs an access key.",
       "openKeys": "Open keys",
       "errorTitle": "Couldn't load the data",
-      "errorText": "Check that the services are running and try again.",
+      "errorText": "Check that the server is running and try again.",
       "retry": "Try again"
     }
   }

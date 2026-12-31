@@ -7,15 +7,14 @@ import type { Section } from '../model/hash'
 import type { BotLimit, CacheUsage, DeleteError, DeleteQueue, DeleteState, DeleteTaskPage, PairLimit } from './types'
 
 interface ReadOptions {
-  stopOnUnavailable?: boolean
   enabled?: MaybeRefOrGetter<boolean>
 }
 
 const read = <R>(
   name: string,
   queryFn: () => Promise<R>,
-  { stopOnUnavailable = false, enabled }: ReadOptions = {},
-) => usePolledQuery(['pool', name], queryFn, { stopOnUnavailable, enabled })
+  { enabled }: ReadOptions = {},
+) => usePolledQuery(['pool', name], queryFn, { enabled })
 
 const object = <R>(name: string, path: string, options?: ReadOptions) =>
   read(name, () => api<R>(path), options)
@@ -30,15 +29,13 @@ export function usePoolQueries(
   const deletes = computed(() => toValue(section) === 'deletes')
   const load = computed(() => toValue(section) === 'load')
   const pairs = computed(() => load.value || toValue(entityOpen))
-  // Both answer 503 until blobstore has read the pool.
-  const scheme = { stopOnUnavailable: true }
 
   return {
     bots: list<Bot>('bots', '/pool/bots'),
     chats: list<Chat>('chats', '/pool/chats'),
     links: list<Link>('links', '/pool/links'),
-    placement: object<Placement>('placement', '/storage/placement', scheme),
-    warnings: list<PlacementWarning>('warnings', '/storage/warnings', scheme),
+    placement: object<Placement>('placement', '/storage/placement'),
+    warnings: list<PlacementWarning>('warnings', '/storage/warnings'),
     deleteCounts: list<DeleteCount>('deleteCounts', '/pool/deletes/counts', { enabled: deletes }),
     deleteErrors: list<DeleteError>('deleteErrors', '/pool/deletes/errors', { enabled: deletes }),
     deleteQueue: object<DeleteQueue>('deleteQueue', '/pool/deletes/queue', { enabled: deletes }),
