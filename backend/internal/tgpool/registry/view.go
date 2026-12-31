@@ -181,9 +181,9 @@ type PoolLink struct {
 // PoolHealth lists the registry with its health. No list is nil.
 func (s *View) PoolHealth() PoolHealth {
 	out := PoolHealth{
-		Bots:     make([]PoolBot, 0, len(s.botList)),
-		Chats:    make([]PoolChat, 0, len(s.chatList)),
-		Links:    make([]PoolLink, 0, len(s.linkList)),
+		Bots:  make([]PoolBot, 0, len(s.botList)),
+		Chats: make([]PoolChat, 0, len(s.chatList)),
+		Links: make([]PoolLink, 0, len(s.linkList)),
 	}
 	for _, b := range s.botList {
 		out.Bots = append(out.Bots, PoolBot{ID: b.ID, Registration: b.Registration, Health: b.Health})
@@ -334,7 +334,9 @@ func (r *Registry) Block(botID int64, d time.Duration) { r.limiter.Block(botID, 
 func (r *Registry) LimiterSnapshot() pool.Snapshot { return r.limiter.Snapshot(time.Now()) }
 
 // BlockedFor returns how long a block still stops the sends of a bot; 0 when none does.
-func (r *Registry) BlockedFor(botID int64) time.Duration { return r.limiter.BlockedFor(botID, time.Now()) }
+func (r *Registry) BlockedFor(botID int64) time.Duration {
+	return r.limiter.BlockedFor(botID, time.Now())
+}
 
 // SelectUpload chooses the pair of an upload among the bots and chats and reserves its send slot, without
 // waiting. It goes round-robin over the chats, then over the bots of the chosen chat, and skips a pair under a

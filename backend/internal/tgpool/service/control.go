@@ -10,8 +10,8 @@ import (
 	"strings"
 	"time"
 
-	"s3gram/internal/tgpool/driver"
 	"s3gram/internal/platform/httpx"
+	"s3gram/internal/tgpool/driver"
 	"s3gram/internal/tgpool/registry"
 	"s3gram/internal/tgpool/repo"
 )

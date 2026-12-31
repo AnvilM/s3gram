@@ -5,8 +5,8 @@ import (
 	"log/slog"
 	"time"
 
-	"s3gram/internal/tgpool/driver"
 	"s3gram/internal/platform/wake"
+	"s3gram/internal/tgpool/driver"
 	"s3gram/internal/tgpool/registry"
 	"s3gram/internal/tgpool/repo"
 )

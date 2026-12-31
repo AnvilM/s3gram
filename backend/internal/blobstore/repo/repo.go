@@ -42,7 +42,9 @@ type Repo struct {
 }
 
 // New creates a Repo on top of pool.
-func New(pool *pgxpool.Pool) *Repo { return &Repo{pool: pool, dirty: func() {}, due: func() {}, purgeable: func() {}} }
+func New(pool *pgxpool.Pool) *Repo {
+	return &Repo{pool: pool, dirty: func() {}, due: func() {}, purgeable: func() {}}
+}
 
 // OnDirty sets the function that is called after a change of the files of a group. It is set before the Repo is used.
 func (r *Repo) OnDirty(f func()) { r.dirty = f }

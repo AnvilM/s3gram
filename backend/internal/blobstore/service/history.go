@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"time"
 
-	"s3gram/internal/platform/httpx"
 	"s3gram/internal/blobstore/repo"
+	"s3gram/internal/platform/httpx"
 )
 
 // maxHistoryPoints bounds the points of one history.

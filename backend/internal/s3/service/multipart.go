@@ -477,6 +477,7 @@ func (s *Service) expireUploads(ctx context.Context) (time.Duration, error) {
 				slog.WarnContext(ctx, "abort expired upload failed", "upload_id", id, "err", err)
 			}
 			failed++
+		}
 	}
 	// An upload that could not be aborted stays expired; back off instead of spinning on it.
 	if failed > 0 {

@@ -9,8 +9,8 @@ import (
 	"sync"
 	"time"
 
-	"s3gram/internal/platform/wake"
 	"s3gram/internal/blobstore/repo"
+	"s3gram/internal/platform/wake"
 	"s3gram/internal/tgpool/driver"
 	tgservice "s3gram/internal/tgpool/service"
 )

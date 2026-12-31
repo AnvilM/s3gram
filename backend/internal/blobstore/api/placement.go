@@ -3,8 +3,8 @@ package api
 import (
 	"net/http"
 
-	"s3gram/internal/platform/httpx"
 	"s3gram/internal/blobstore/service"
+	"s3gram/internal/platform/httpx"
 )
 
 // maxPlacementBody bounds the body of a placement write.

@@ -52,7 +52,7 @@ type Service struct {
 	writes    chan struct{}
 	// maxLimitWait bounds the waiting for send limits.
 	maxLimitWait time.Duration
-	log      *slog.Logger
+	log          *slog.Logger
 }
 
 // New creates a Service.

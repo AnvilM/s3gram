@@ -7,8 +7,8 @@ import (
 	"sync/atomic"
 	"time"
 
-	"s3gram/internal/platform/wake"
 	"s3gram/internal/blobstore/repo"
+	"s3gram/internal/platform/wake"
 	"s3gram/internal/tgpool/registry"
 )
 
