@@ -39,7 +39,7 @@ export function routeStatus(route: Route, data: PlacementData): RouteStatus {
   const works = (bot: Bot, chat: Chat) =>
     bot.health === 'ok' && chat.health === 'ok' && link(bot, chat)?.health === 'ok'
 
-  // Copying follows the rule of blobstore: a bot writes to the target and reads one of the other chats.
+  // Copying follows the rule of the backend: a bot writes to the target and reads one of the other chats.
   const sources = listed(data.chats, [...placement.inbox_chat_ids, ...placement.storage_chat_ids])
   const copies = (target: Chat) => {
     const others = sources.filter((s) => s.id !== target.id)

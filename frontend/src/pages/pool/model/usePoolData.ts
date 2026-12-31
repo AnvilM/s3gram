@@ -1,7 +1,6 @@
 import { computed, type MaybeRefOrGetter } from 'vue'
 import type { Placement, PlacementWarning } from '@/entities/placement'
 import type { Bot, Chat, Link } from '@/entities/pool'
-import { errorStatus } from '@/shared/api'
 import { useDelayedFlag } from '@/shared/lib/delayed'
 import { usePoolQueries } from '../api/queries'
 import type { Section } from './hash'
@@ -35,18 +34,14 @@ export function usePoolData(
     return bots.data.value?.length === 0 && chats.data.value?.length === 0 ? 'empty' : 'data'
   })
 
-  /** A 503 makes older data of the scheme void. */
-  const known = <T>(q: { data: { value: T | undefined }; error: { value: unknown } }) =>
-    errorStatus(q.error.value) === 503 ? undefined : q.data.value
-
   const data = computed<PoolData | undefined>(() =>
     mode.value === 'data'
       ? {
           bots: byId(bots.data.value!),
           chats: byId(chats.data.value!),
           links: links.data.value!,
-          placement: known<Placement>(placement),
-          warnings: known<PlacementWarning[]>(warnings) ?? [],
+          placement: placement.data.value,
+          warnings: warnings.data.value ?? [],
         }
       : undefined,
   )

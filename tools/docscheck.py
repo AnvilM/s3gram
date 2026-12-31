@@ -1,15 +1,15 @@
 #!/usr/bin/env python3
-"""Documentation checker for the backend. Python 3.9+, standard library only.
+"""Documentation checker of the project. Python 3.9+, standard library only.
 
   python3 tools/docscheck.py                 check all documentation (exit 1 on errors)
   python3 tools/docscheck.py affected [FILE...]
-                                             documents whose `covers` match the files (accepted decisions included);
+                                             documents whose `covers` match the files (decisions included);
                                              without FILE: files changed in git (`git diff HEAD`)
   python3 tools/docscheck.py decisions       regenerate docs/decisions/INDEX.md
   python3 tools/docscheck.py decisions new TITLE
                                              create docs/decisions/BD-nnnn.md with the next free number
 
-Run from anywhere; paths are relative to the backend/ directory. The rules are in AGENTS.md.
+Run from anywhere; paths are relative to the project root. The rules are in AGENTS.md.
 """
 import datetime
 import re
@@ -20,16 +20,27 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 SECTIONS = ["Purpose", "Boundaries", "Interfaces", "Dependencies", "Invariants", "Failure behavior", "Code map", "Topics"]
 BAD_TOPIC_NAMES = {"api.md", "models.md", "overview.md"}
-SERVICE_LIMIT, TOPIC_LIMIT = 150, 300
+MODULE_LIMIT, TOPIC_LIMIT = 150, 300
 DEC_DIR = ROOT / "docs" / "decisions"
 DEC_FILE_RE = re.compile(r"BD-\d{4}\.md")
 DEC_REF_RE = re.compile(r"\bBD-(\d+)\b")
 DEC_FIELDS = ("What", "Why", "Rejected")
-DEC_STATUSES = {"accepted", "superseded"}
 DEC_LIMIT = 30           # lines in one decision file
-DEC_PER_FILE_LIMIT = 3   # accepted decisions that may cover the same file
+DEC_PER_FILE_LIMIT = 3   # decisions that may cover the same file
 
 errors, warnings = [], []
+SKIPPED_DIRS = {".git", "node_modules", "dist", "tmp"}
+CODE_ROOTS = ("backend/", "gateway/")
+
+
+def module_dirs():
+    """The folders that have a MODULE.md."""
+    found = sorted((ROOT / "backend" / "internal").glob("*/MODULE.md"))
+    return [p.parent for p in [*found, ROOT / "gateway" / "MODULE.md"] if p.is_file()]
+
+
+def module_docs():
+    return [doc for d in module_dirs() for doc in (d / "MODULE.md", *sorted((d / "docs").glob("*.md")))]
 
 
 def err(path, msg):
@@ -45,7 +56,7 @@ def rel(p):
 
 
 def all_files():
-    return sorted(rel(p) for p in ROOT.rglob("*") if p.is_file() and ".git" not in p.parts)
+    return sorted(rel(p) for p in ROOT.rglob("*") if p.is_file() and not SKIPPED_DIRS.intersection(p.parts))
 
 
 def glob_match(pattern, path):
@@ -115,35 +126,32 @@ def check_covers(path, fm, files):
 def agents_table():
     text = (ROOT / "AGENTS.md").read_text(encoding="utf-8")
     rows = {}
-    for m in re.finditer(r"^\| (\w+) \| (\d+) \| (yes|none) \| ([A-Z]{3}) \|", text, re.M):
-        rows[m.group(1)] = {"port": m.group(2), "db": m.group(3), "id": m.group(4)}
+    for m in re.finditer(r"^\| (\w+) \| ([A-Z]{3}) \|", text, re.M):
+        rows[m.group(1)] = m.group(2)
     return rows
 
 
-def check_service(sdir, table, files, defined):
-    name = sdir.name
-    path = sdir / "SERVICE.md"
+def check_module(mdir, table, files, defined):
+    name = mdir.name
+    path = mdir / "MODULE.md"
     p = rel(path)
     text = path.read_text(encoding="utf-8")
     fm = front_matter(text)
     if not fm:
         return err(p, "no front matter")
-    for key in ("service", "id", "port", "db", "covers"):
+    for key in ("module", "id", "covers"):
         if key not in fm:
             err(p, f"front matter has no `{key}`")
-    if fm.get("service") != name:
-        err(p, f"`service` is {fm.get('service')!r}, directory is {name!r}")
-    row = table.get(name)
-    if not row:
-        err(p, "service is not in the table of AGENTS.md")
-    else:
-        for key in ("id", "port", "db"):
-            if str(fm.get(key)) != row[key]:
-                err(p, f"`{key}` is {fm.get(key)!r}, AGENTS.md says {row[key]!r}")
+    if fm.get("module") != name:
+        err(p, f"`module` is {fm.get('module')!r}, directory is {name!r}")
+    if name not in table:
+        err(p, "module is not in the table of AGENTS.md")
+    elif fm.get("id") != table[name]:
+        err(p, f"`id` is {fm.get('id')!r}, AGENTS.md says {table[name]!r}")
     check_covers(p, fm, files)
     n_lines = len(text.splitlines())
-    if n_lines > SERVICE_LIMIT:
-        err(p, f"{n_lines} lines, limit {SERVICE_LIMIT}")
+    if n_lines > MODULE_LIMIT:
+        err(p, f"{n_lines} lines, limit {MODULE_LIMIT}")
 
     secs = sections(text)
     names = [s for s, _ in secs]
@@ -160,21 +168,21 @@ def check_service(sdir, table, files, defined):
         if inv in seen:
             err(p, f"invariant {inv} is defined twice")
         seen.add(inv)
-    defined[prefix] = (name, seen)
+    defined[prefix] = (mdir, seen)
 
     for token in re.findall(r"`([\w./*-]+/[\w./*-]+)`", body.get("Code map", "")):
-        if re.search(r"\.(go|sql|conf|template|sh|toml)$|/\*$", token) and not list(sdir.glob(token)):
+        if re.search(r"\.(go|sql|conf|template|sh|toml)$|/\*$", token) and not list(mdir.glob(token)):
             err(p, f"Code map path `{token}` does not exist")
 
     listed = set(re.findall(r"(?<![\w/.])(docs/[\w.-]+\.md)", body.get("Topics", "")))
-    existing = {f"docs/{f.name}" for f in (sdir / "docs").glob("*.md")} if (sdir / "docs").is_dir() else set()
+    existing = {f"docs/{f.name}" for f in (mdir / "docs").glob("*.md")} if (mdir / "docs").is_dir() else set()
     for t in sorted(listed - existing):
         err(p, f"Topics lists `{t}`, file does not exist")
     for t in sorted(existing - listed):
         err(p, f"`{t}` is not listed in Topics")
 
     for t in sorted(existing):
-        tp = sdir / t
+        tp = mdir / t
         tt = tp.read_text(encoding="utf-8")
         if tp.name in BAD_TOPIC_NAMES:
             err(rel(tp), "forbidden topic file name")
@@ -184,32 +192,37 @@ def check_service(sdir, table, files, defined):
 
 
 def check_inv_refs(files, defined):
-    owner = {pfx: (svc, ids) for pfx, (svc, ids) in defined.items()}
+    owner = {pfx: (mdir, ids) for pfx, (mdir, ids) in defined.items()}
     used = set()
     for f in files:
-        if not f.startswith("services/") or f.endswith(".md"):
+        if not f.startswith(CODE_ROOTS) or f.endswith(".md"):
             continue
         try:
             text = (ROOT / f).read_text(encoding="utf-8")
         except (UnicodeDecodeError, OSError):
             continue
-        for m in re.finditer(r"INV ([A-Z]{3})-(\d+)", text):
-            inv = f"{m.group(1)}-{m.group(2)}"
-            used.add(inv)
-            if m.group(1) not in owner:
-                err(f, f"`INV {inv}`: unknown invariant prefix")
-            elif owner[m.group(1)][0] != f.split("/")[1]:
-                err(f, f"`INV {inv}` belongs to service {owner[m.group(1)][0]}")
-            elif inv not in owner[m.group(1)][1]:
-                err(f, f"`INV {inv}` is not defined in SERVICE.md")
-    for pfx, (svc, ids) in owner.items():
+        # One comment may name several invariants: "INV TGP-2, BLB-1".
+        for comment in re.finditer(r"INV ([A-Z]{3}-\d+(?:, (?:INV )?[A-Z]{3}-\d+)*)", text):
+            for m in re.finditer(r"([A-Z]{3})-(\d+)", comment.group(1)):
+                inv, prefix = m.group(0), m.group(1)
+                used.add(inv)
+                if prefix not in owner:
+                    err(f, f"`INV {inv}`: unknown invariant prefix")
+                    continue
+                mdir, ids = owner[prefix]
+                # The shared packages enforce invariants of several modules.
+                shared = f.startswith(("backend/internal/app/", "backend/internal/config/", "backend/internal/migrations/"))
+                if not shared and not f.startswith(rel(mdir) + "/"):
+                    err(f, f"`INV {inv}` belongs to module {mdir.name}")
+                elif inv not in ids:
+                    err(f, f"`INV {inv}` is not defined in MODULE.md")
+    for pfx, (mdir, ids) in owner.items():
         for inv in sorted(ids - used, key=lambda s: int(s.split("-")[1])):
-            warn(f"services/{svc}/SERVICE.md", f"invariant {inv} has no `INV {inv}` comment in code")
+            warn(rel(mdir / "MODULE.md"), f"invariant {inv} has no `INV {inv}` comment in code")
 
 
 def doc_files():
-    services = ROOT / "services"
-    return [ROOT / "AGENTS.md", ROOT / "README.md", *sorted(ROOT.glob("docs/**/*.md")), *sorted(services.glob("*/SERVICE.md")), *sorted(services.glob("*/docs/*.md"))]
+    return [ROOT / "AGENTS.md", ROOT / "README.md", *sorted(ROOT.glob("docs/**/*.md")), *module_docs()]
 
 
 def load_decisions():
@@ -229,16 +242,13 @@ def decision_title(text):
 
 def render_index(decisions):
     rows = []
-    for did, (_, fm, text) in sorted(decisions.items()):
-        status = fm.get("status", "?")
-        if status == "superseded" and fm.get("superseded-by"):
-            status = f"superseded by {fm['superseded-by']}"
-        rows.append(f"| [{did}]({did}.md) | {decision_title(text).replace('|', '/')} | {status} |")
+    for did, (_, _, text) in sorted(decisions.items()):
+        rows.append(f"| [{did}]({did}.md) | {decision_title(text).replace('|', '/')} |")
     head = (
         "# Decisions index\n\n"
         "Generated by `python3 tools/docscheck.py decisions`. Do not edit by hand and do not read it to find decisions: "
         "`python3 tools/docscheck.py affected` lists the ones that matter for a change.\n\n"
-        "| ID | Title | Status |\n|---|---|---|\n"
+        "| ID | Title |\n|---|---|\n"
     )
     return head + "".join(r + "\n" for r in rows)
 
@@ -259,9 +269,6 @@ def check_decisions(files):
         n_lines = len(text.splitlines())
         if n_lines > DEC_LIMIT:
             err(r, f"{n_lines} lines, limit {DEC_LIMIT}")
-        status = fm.get("status")
-        if status not in DEC_STATUSES:
-            err(r, f"`status` is {status!r}, expected one of {sorted(DEC_STATUSES)}")
         try:
             datetime.datetime.strptime(fm.get("date", ""), "%Y-%m-%d")
         except ValueError:
@@ -275,19 +282,10 @@ def check_decisions(files):
                 err(r, f"no `{field}:` line")
             elif re.fullmatch(r"<.*>", m.group(1).strip()) or re.search(r"\bTODO\b", m.group(1)):
                 err(r, f"`{field}:` is still a placeholder")
-        if status == "accepted":
-            check_covers(r, fm, files)
-            if "superseded-by" in fm:
-                err(r, "accepted decision has `superseded-by`")
-            for pat in fm.get("covers", []):
-                if re.fullmatch(r"services/[^/]+/\*\*", pat):
-                    warn(r, f"`covers` {pat} is a whole service: narrow it to the files the decision is about")
-        elif status == "superseded":
-            sb = fm.get("superseded-by", "")
-            if not re.fullmatch(r"BD-\d{4}", sb) or sb not in decisions:
-                err(r, f"`superseded-by` {sb!r} is not an existing decision")
-            elif sb == did:
-                err(r, "decision is superseded by itself")
+        check_covers(r, fm, files)
+        for pat in fm.get("covers", []):
+            if re.fullmatch(r"backend/internal/[^/]+/\*\*|gateway/\*\*", pat):
+                warn(r, f"`covers` {pat} is a whole module: narrow it to the files the decision is about")
 
     for md in doc_files():
         in_decisions = md.parent == DEC_DIR
@@ -299,17 +297,15 @@ def check_decisions(files):
                 err(rel(md), f"decision reference {ref} must have 4 digits")
             elif ref not in decisions:
                 err(rel(md), f"decision {ref} is cited but docs/decisions/{ref}.md does not exist")
-            elif not in_decisions and decisions[ref][1].get("status") == "superseded":
-                warn(rel(md), f"cites {ref}, which is superseded by {decisions[ref][1].get('superseded-by', '?')}")
 
-    active = {d: fm.get("covers", []) for d, (_, fm, _) in decisions.items() if fm.get("status") == "accepted"}
+    covered = {d: fm.get("covers", []) for d, (_, fm, _) in decisions.items()}
     groups = {}
     for f in files:
-        ids = tuple(d for d, pats in sorted(active.items()) if any(glob_match(x, f) for x in pats))
+        ids = tuple(d for d, pats in sorted(covered.items()) if any(glob_match(x, f) for x in pats))
         if len(ids) > DEC_PER_FILE_LIMIT:
             groups.setdefault(ids, []).append(f)
     for ids, group in groups.items():
-        warn("docs/decisions", f"{len(ids)} accepted decisions cover the same files ({', '.join(ids)}), for example {group[0]}: narrow `covers` or merge them")
+        warn("docs/decisions", f"{len(ids)} decisions cover the same files ({', '.join(ids)}), for example {group[0]}: narrow `covers` or merge them")
 
     index = DEC_DIR / "INDEX.md"
     if not index.is_file():
@@ -319,7 +315,6 @@ def check_decisions(files):
 
 
 DEC_SKELETON = """---
-status: accepted
 date: {date}
 covers: [<path>]
 ---
@@ -350,13 +345,12 @@ def decisions_cmd(args):
 def check_all():
     files = all_files()
     table = agents_table()
-    services = ROOT / "services"
     defined = {}
-    dirs = sorted(d for d in services.iterdir() if (d / "SERVICE.md").is_file())
+    dirs = module_dirs()
     for d in dirs:
-        check_service(d, table, files, defined)
+        check_module(d, table, files, defined)
     for name in sorted(set(table) - {d.name for d in dirs}):
-        err("AGENTS.md", f"table lists `{name}`, services/{name}/SERVICE.md does not exist")
+        err("AGENTS.md", f"table lists `{name}`, its MODULE.md does not exist")
     check_inv_refs(files, defined)
     for md in doc_files():
         check_markdown(md, md.read_text(encoding="utf-8"))
@@ -375,11 +369,9 @@ def affected(args):
             sys.exit("git failed; pass the changed files as arguments")
         args = (out.stdout + new.stdout).split()
     changed = [Path(a).as_posix().removeprefix("./") for a in args]
-    docs = [ROOT / "AGENTS.md", *ROOT.glob("docs/**/*.md"), *(ROOT / "services").glob("*/SERVICE.md"), *(ROOT / "services").glob("*/docs/*.md")]
+    docs = [ROOT / "AGENTS.md", *ROOT.glob("docs/**/*.md"), *module_docs()]
     for doc in sorted(docs):
         fm = front_matter(doc.read_text(encoding="utf-8")) or {}
-        if fm.get("status") == "superseded":
-            continue
         hits = [f for f in changed if any(glob_match(c, f) for c in fm.get("covers", []))]
         if hits:
             print(f"{rel(doc)}  <- {', '.join(hits[:3])}{' ...' if len(hits) > 3 else ''}")

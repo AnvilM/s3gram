@@ -21,7 +21,7 @@ import UnassignedCard from './UnassignedCard.vue'
 
 const { t } = useI18n()
 const router = useRouter()
-const { mode, data, showSkeleton, retry, markUnread } = usePlacementData()
+const { mode, data, showSkeleton, retry } = usePlacementData()
 
 const ROUTES: [Route, Role, Role][] = [
   ['upload', 'uploadBot', 'inboxChat'],
@@ -79,8 +79,6 @@ watch(mode, (value) => {
 })
 
 const { save, pendingKey } = useSavePlacement({
-  markUnread,
-  onUnread: closeAll,
   onFail: (key) => show('error', t(`settings.toast.${key}`)),
 })
 

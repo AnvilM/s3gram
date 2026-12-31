@@ -3,7 +3,7 @@ import type { Bot, Chat, Link } from '@/entities/pool'
 import { api, usePolledQuery } from '@/shared/api'
 
 const read = <R>(name: string, queryFn: () => Promise<R>) =>
-  usePolledQuery(['settings', name], queryFn, { stopOnUnavailable: true })
+  usePolledQuery(['settings', name], queryFn)
 
 const list = <R>(name: string, path: string) =>
   read(name, async () => (await api<{ items: R[] }>(path)).items)

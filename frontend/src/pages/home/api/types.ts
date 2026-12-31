@@ -22,11 +22,6 @@ export interface DeleteQueue {
   oldest_age_seconds: number | null
 }
 
-export interface EventOutbox {
-  rows: number
-  oldest_age_seconds: number | null
-}
-
 export interface PoolCheck {
   checked: boolean
   links: Link[]
@@ -41,11 +36,5 @@ export interface Availability {
 
 export interface Intents {
   rows: number
-  oldest_age_seconds: number | null
-}
-
-export interface S3Outbox {
-  rows: number
-  attempts: number
   oldest_age_seconds: number | null
 }

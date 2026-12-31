@@ -29,7 +29,7 @@ const rows = computed(() => {
 
 /** The line of a card without rows. */
 const empty = computed(() =>
-  props.data.buckets && !props.data.down.s3 ? t('home.buckets.empty') : t('home.buckets.noData'),
+  props.data.buckets && !props.data.down ? t('home.buckets.empty') : t('home.buckets.noData'),
 )
 </script>
 
