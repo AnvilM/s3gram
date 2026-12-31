@@ -8,6 +8,12 @@ map $http_origin $cors_origin {
     "~^(${GATEWAY_CORS_ALLOWED_ORIGINS_REGEX})$" $http_origin;
 }
 
+# CORS of the S3 endpoint has its own list of origins; an empty list turns it off.
+map $http_origin $s3_cors_origin {
+    default "";
+    "~^(${GATEWAY_S3_CORS_ALLOWED_ORIGINS_REGEX})$" $http_origin;
+}
+
 # The Host header that the application sees: the original one with its port, because SigV4 signs it.
 map $http_host $proxy_host_header {
     default $http_host;
@@ -19,18 +25,71 @@ map "$request_method:$http_origin:$http_access_control_request_method" $cors_pre
     "~^OPTIONS:.+:.+$" 1;
 }
 
+# nginx omits a header whose value is empty, so a refused origin gets no CORS header at all.
+map $cors_origin $cors_methods {
+    ""      "";
+    default "${GATEWAY_CORS_ALLOWED_METHODS}";
+}
+map $cors_origin $cors_headers {
+    ""      "";
+    default "${GATEWAY_CORS_ALLOWED_HEADERS}";
+}
+map $cors_origin $cors_expose {
+    ""      "";
+    default "${GATEWAY_CORS_EXPOSE_HEADERS}";
+}
+map $cors_origin $cors_max_age {
+    ""      "";
+    default "${GATEWAY_CORS_MAX_AGE}";
+}
+map $cors_origin $cors_vary {
+    ""      "";
+    default "Origin";
+}
+# A preflight is answered by the gateway only for an allowed origin.
+map "$cors_preflight$cors_origin" $cors_answer_preflight {
+    default 0;
+    "~^1."  1;
+}
+
+map $s3_cors_origin $s3_cors_methods {
+    ""      "";
+    default "${GATEWAY_CORS_ALLOWED_METHODS}";
+}
+map $s3_cors_origin $s3_cors_headers {
+    ""      "";
+    default "${GATEWAY_CORS_ALLOWED_HEADERS}";
+}
+map $s3_cors_origin $s3_cors_expose {
+    ""      "";
+    default "ETag, ${GATEWAY_CORS_EXPOSE_HEADERS}";
+}
+map $s3_cors_origin $s3_cors_max_age {
+    ""      "";
+    default "${GATEWAY_CORS_MAX_AGE}";
+}
+map $s3_cors_origin $s3_cors_vary {
+    ""      "";
+    default "Origin";
+}
+# A preflight is answered by the gateway only for an allowed origin.
+map "$cors_preflight$s3_cors_origin" $s3_cors_answer_preflight {
+    default 0;
+    "~^1."  1;
+}
+
 server {
     listen 8080;
     server_name _;
 
     add_header Access-Control-Allow-Origin   $cors_origin always;
-    add_header Access-Control-Allow-Methods  "${GATEWAY_CORS_ALLOWED_METHODS}" always;
-    add_header Access-Control-Allow-Headers  "${GATEWAY_CORS_ALLOWED_HEADERS}" always;
-    add_header Access-Control-Expose-Headers "${GATEWAY_CORS_EXPOSE_HEADERS}" always;
-    add_header Access-Control-Max-Age        "${GATEWAY_CORS_MAX_AGE}" always;
-    add_header Vary                          Origin always;
+    add_header Access-Control-Allow-Methods  $cors_methods always;
+    add_header Access-Control-Allow-Headers  $cors_headers always;
+    add_header Access-Control-Expose-Headers $cors_expose always;
+    add_header Access-Control-Max-Age        $cors_max_age always;
+    add_header Vary                          $cors_vary always;
 
-    if ($cors_preflight) {
+    if ($cors_answer_preflight) {
         return 204;
     }
 
@@ -125,7 +184,18 @@ server {
     listen 8090;
     server_name _;
 
-    # No CORS headers. Bodies are streamed to the application, which enforces its own size limit.
+    add_header Access-Control-Allow-Origin   $s3_cors_origin always;
+    add_header Access-Control-Allow-Methods  $s3_cors_methods always;
+    add_header Access-Control-Allow-Headers  $s3_cors_headers always;
+    add_header Access-Control-Expose-Headers $s3_cors_expose always;
+    add_header Access-Control-Max-Age        $s3_cors_max_age always;
+    add_header Vary                          $s3_cors_vary always;
+
+    if ($s3_cors_answer_preflight) {
+        return 204;
+    }
+
+    # Bodies are streamed to the application, which enforces its own size limit.
     client_max_body_size 0;
     proxy_request_buffering off;
     proxy_buffering off;

@@ -8,3 +8,4 @@ RUN npm run build
 FROM nginx:1-alpine
 COPY nginx.conf.template /etc/nginx/templates/default.conf.template
 COPY --from=build /app/dist /usr/share/nginx/html
+EXPOSE 3000

@@ -19,13 +19,16 @@ How `default.conf.template` behaves where nginx rules are not obvious. The route
 - `GATEWAY_PROXY_TIMEOUT` is both `proxy_read_timeout` and `proxy_send_timeout`; it is large because uploads and downloads of big files run through the gateway.
 
 ## CORS
-- A preflight (`OPTIONS` with `Origin` and `Access-Control-Request-Method`) is answered `204` by a server-level `if` before location matching, so it works for any path and never reaches authentication.
-- `Access-Control-Allow-Origin` is the request's `Origin` only when it matches `GATEWAY_CORS_ALLOWED_ORIGINS_REGEX`, otherwise empty.
+- Each server has its own list of origins: `GATEWAY_CORS_ALLOWED_ORIGINS_REGEX` for the main one, `GATEWAY_S3_CORS_ALLOWED_ORIGINS_REGEX` for the S3 one. An empty list turns CORS off.
+- CORS headers are sent only for an allowed origin, on errors too.
+- A preflight (`OPTIONS` with `Origin` and `Access-Control-Request-Method`) from an allowed origin is answered `204` by a server-level `if` before location matching, so it never reaches authentication.
+- A preflight from any other origin is handled like every other request.
+- The S3 server always exposes `ETag`, which browser multipart uploads read.
 
 ## S3 server
 - It listens on its own port, so S3 paths never collide with the routes of the main server.
 - It has one proxied location, `/`, plus the internal `/_auth_s3`; every path is passed to the S3 listener unchanged, with its query, after `iam` allowed it.
-- It sends no CORS headers and has no body limit and no buffering.
+- It has no body limit and no buffering.
 - It uses the same proxy timeout as the main server.
 
 ## Error mapping

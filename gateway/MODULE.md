@@ -47,7 +47,7 @@ It has two servers: the main one (management routes, JSON errors) and the S3 end
 - Body over the location limit -> `413 payload_too_large`; the request never reaches the application. The S3 endpoint has no limit.
 - Verdict `401` from `iam` on the S3 endpoint -> `403 SignatureDoesNotMatch`; verdict `403` -> `403 AccessDenied`.
 - The host name of the application does not resolve at nginx start -> nginx does not start; compose starts the gateway after the application is healthy. A recreated application with a new address needs a gateway restart.
-- Preflight `OPTIONS` with `Origin` and `Access-Control-Request-Method` -> `204` from the gateway, the application is not called.
+- Preflight `OPTIONS` with `Origin` and `Access-Control-Request-Method` from an allowed origin -> `204` from the gateway, the application is not called.
 
 ## Code map
 - `default.conf.template`: CORS, error pages, healthcheck, internal and fallback locations, the management routes, the S3 server.

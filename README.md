@@ -130,7 +130,7 @@ Replace every `CHANGE_ME` in `env/*.env`; the application refuses to start while
 - `MASTER_TOKEN` signs you in to the web UI and the management API.
 - `ROOT_SECRET_ACCESS_KEY` is the secret of the first S3 key: 40 characters without spaces.
 - `DATABASE_URL` points to your [database](#database).
-- Set `GATEWAY_CORS_ALLOWED_ORIGINS_REGEX` to your own origin.
+- CORS is off. To let a web page use presigned S3 URLs, set `GATEWAY_S3_CORS_ALLOWED_ORIGINS_REGEX` to its origin.
 
 ### Start the stack
 
