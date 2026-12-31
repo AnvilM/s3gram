@@ -1,6 +1,6 @@
 # Run with: docker compose --env-file env/.local/compose.env -f docker-compose.dev.yml up. env/.local/ is a copy of env/.example/.
 # The PostgreSQL server is external; see env/.local/app.env.
-name: project-dev
+name: s3gram-dev
 
 services:
   app:
@@ -18,7 +18,7 @@ services:
     build: { context: ./gateway, dockerfile: Dockerfile.dev }
     env_file: [./env/.local/gateway.env]
     depends_on: { app: { condition: service_healthy } }
-    ports: ["${GATEWAY_HOST_PORT}:8080", "${GATEWAY_S3_HOST_PORT}:8090"]
+    ports: ["${GATEWAY_BIND_ADDR:-127.0.0.1}:${GATEWAY_HOST_PORT}:8080", "${GATEWAY_BIND_ADDR:-127.0.0.1}:${GATEWAY_S3_HOST_PORT}:8090"]
     volumes:
       - ./gateway/default.conf.template:/etc/nginx/templates/default.conf.template:ro
       - ./gateway/snippets:/etc/nginx/snippets:ro

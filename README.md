@@ -221,7 +221,7 @@ The files of `env/`, copied from `env/.example/`; every variable is described by
 |---------------|-------------------------------------------------------|
 | `app.env`     | Everything of the application, see the table below    |
 | `gateway.env` | Proxy timeout and CORS                                |
-| `compose.env` | Published host ports                                  |
+| `compose.env` | Published address and host ports                      |
 
 | Variables in `app.env` | Configure |
 |---|---|
@@ -237,6 +237,9 @@ The files of `env/`, copied from `env/.example/`; every variable is described by
 | `TELEGRAM_*` | Bot API address, send limits, retries, timeouts, link checks |
 
 The web UI is configured in `frontend/.env`.
+
+All ports are published on `127.0.0.1` only. To open them to the network, set `GATEWAY_BIND_ADDR` in
+`env/compose.env` and `FRONTEND_BIND_ADDR` in `frontend/.env`.
 
 | Port | What is served        |
 |------|-----------------------|

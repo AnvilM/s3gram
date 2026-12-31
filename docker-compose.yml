@@ -1,6 +1,6 @@
 # Run with: docker compose --env-file env/compose.env up. The env/*.env files are copies of env/.example/.
 # The PostgreSQL server is external; see env/app.env.
-name: project
+name: s3gram
 
 services:
   app:
@@ -20,7 +20,7 @@ services:
     restart: unless-stopped
     env_file: [./env/gateway.env]
     depends_on: { app: { condition: service_healthy } }
-    ports: ["${GATEWAY_HOST_PORT}:8080", "${GATEWAY_S3_HOST_PORT}:8090"]
+    ports: ["${GATEWAY_BIND_ADDR:-127.0.0.1}:${GATEWAY_HOST_PORT}:8080", "${GATEWAY_BIND_ADDR:-127.0.0.1}:${GATEWAY_S3_HOST_PORT}:8090"]
     healthcheck:
       test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8080/healthz >/dev/null"]
       interval: 5s
