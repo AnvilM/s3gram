@@ -1,0 +1,12 @@
+root = "."
+tmp_dir = "tmp"
+
+[build]
+  # The old binary is deleted first, so a failed build can never leave one to run.
+  cmd = "rm -f ./tmp/s3gram && go build -o ./tmp/s3gram ./cmd/s3gram"
+  entrypoint = ["./tmp/s3gram"]
+  # A failed build stops the running process instead of keeping the previous one.
+  stop_on_error = true
+  include_ext = ["go", "sql", "mod", "sum"]
+  exclude_dir = ["tmp"]
+  delay = 300

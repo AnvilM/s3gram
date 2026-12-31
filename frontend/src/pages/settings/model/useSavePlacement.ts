@@ -12,14 +12,11 @@ export interface SaveVariables {
 }
 
 interface SaveHandlers {
-  markUnread: () => void
-  /** The page turns into the error state: the dialog and the toast are closed. */
-  onUnread: () => void
   /** The key of the toast that reports the failure. */
   onFail: (toast: 'conflict' | 'failed') => void
 }
 
-export function useSavePlacement({ markUnread, onUnread, onFail }: SaveHandlers) {
+export function useSavePlacement({ onFail }: SaveHandlers) {
   const queryClient = useQueryClient()
   const pendingKey = shallowRef<string>()
   const queryKey = ['settings']
@@ -39,10 +36,7 @@ export function useSavePlacement({ markUnread, onUnread, onFail }: SaveHandlers)
       const status = errorStatus(error)
       // A rejected token is handled by the API client.
       if (status === 401) return
-      if (status === 503) {
-        markUnread()
-        onUnread()
-      } else if (status === 422) {
+      if (status === 422) {
         onFail('conflict')
         void queryClient.invalidateQueries({ queryKey })
       } else {

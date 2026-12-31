@@ -1,0 +1,19 @@
+# Run with: docker compose --env-file env/compose.env up. The env/*.env files are copies of env/.example/.
+# One container runs nginx and the application. The PostgreSQL server is external; see env/app.env.
+name: s3gram
+
+services:
+  s3gram:
+    image: ghcr.io/anvilm/s3gram:latest
+    build: { context: ., dockerfile: Dockerfile }
+    restart: unless-stopped
+    stop_grace_period: 60s
+    env_file: [./env/app.env]
+    extra_hosts: ["host.docker.internal:host-gateway"]
+    ports:
+      - "${S3GRAM_BIND_ADDR:-127.0.0.1}:${S3GRAM_HOST_PORT:-8080}:8080"
+      - "${S3GRAM_BIND_ADDR:-127.0.0.1}:${S3GRAM_S3_HOST_PORT:-8090}:8090"
+    volumes: ["app_data:/data"]
+
+volumes:
+  app_data:

@@ -10,8 +10,7 @@ interface PageState {
 
 /** Nothing is added to the installation yet: no bot, no chat, no object. */
 const isEmpty = ({ bots, chats, buckets, down }: StatusData) =>
-  !down.tgpool &&
-  !down.s3 &&
+  !down &&
   bots?.length === 0 &&
   chats?.length === 0 &&
   buckets?.every((bucket) => bucket.objects === 0) === true

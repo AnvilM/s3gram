@@ -2,38 +2,11 @@ import { computed } from 'vue'
 import { useLastFailure } from '@/shared/api'
 import { type StatusKey, type StatusQueries, useStatusQueries } from '../api/queries'
 
-export type Service = 'tgpool' | 'blobstore' | 's3' | 'iam'
-
-const SERVICE_OF: Record<StatusKey, Service> = {
-  bots: 'tgpool',
-  chats: 'tgpool',
-  links: 'tgpool',
-  botLimits: 'tgpool',
-  pairLimits: 'tgpool',
-  deleteCounts: 'tgpool',
-  deleteQueue: 'tgpool',
-  poolOutbox: 'tgpool',
-  warnings: 'blobstore',
-  bytes: 'blobstore',
-  copies: 'blobstore',
-  missing: 'blobstore',
-  repair: 'blobstore',
-  purge: 'blobstore',
-  history: 'blobstore',
-  storageOutbox: 'blobstore',
-  buckets: 's3',
-  dedup: 's3',
-  availability: 's3',
-  multipart: 's3',
-  intents: 's3',
-  s3Outbox: 's3',
-  keys: 'iam',
-}
-
 /** What is known about each route; undefined until it has answered. */
 export type StatusValues = { [K in StatusKey]?: StatusQueries[K]['data']['value'] }
 
-export type StatusData = StatusValues & { down: Record<Service, boolean> }
+/** `down`: some request ended in a connection failure, so the backend is not responding. */
+export type StatusData = StatusValues & { down: boolean }
 
 /** No answer, or an answer of a server that cannot serve. */
 const isConnectionFailure = (status: number | undefined) => status === undefined || status >= 500
@@ -46,22 +19,16 @@ export function useStatusData() {
     ReturnType<typeof useLastFailure>
   >
 
-  // The warnings answer 503 while blobstore has not read the pool health yet; the service is up.
-  const unread = (key: StatusKey) => key === 'warnings' && failures[key].value?.status === 503
-
   const connectionFailed = (key: StatusKey) => {
     const failure = failures[key].value
-    return !!failure && !unread(key) && isConnectionFailure(failure.status)
+    return !!failure && isConnectionFailure(failure.status)
   }
 
   const data = computed<StatusData>(() => {
     const values = Object.fromEntries(
-      keys.map((key) => [key, unread(key) ? [] : queries[key].data.value]),
+      keys.map((key) => [key, queries[key].data.value]),
     ) as StatusValues
-    const down: Record<Service, boolean> = { tgpool: false, blobstore: false, s3: false, iam: false }
-    for (const key of keys) {
-      if (connectionFailed(key)) down[SERVICE_OF[key]] = true
-    }
+    const down = keys.some(connectionFailed)
     return { ...values, down }
   })
 

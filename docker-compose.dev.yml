@@ -1,91 +1,24 @@
-# Run with: docker compose --env-file env/dev/compose.env -f docker-compose.dev.yml up. env/dev/ is a copy of env/dev.example/.
-name: project-dev
+# Run with: docker compose --env-file env/.local/compose.env -f docker-compose.dev.yml up. env/.local/ is a copy of env/.example/.
+# One container runs nginx and the application with hot reload. The PostgreSQL server is external; see env/.local/app.env.
+name: s3gram-dev
 
 services:
-  postgres:
-    image: postgres:17-alpine
-    env_file: [./env/dev/postgres.env]
-    ports: ["127.0.0.1:${POSTGRES_HOST_PORT}:5432"]
+  s3gram:
+    build: { context: ., dockerfile: Dockerfile.dev }
+    env_file: [./env/.local/app.env]
+    extra_hosts: ["host.docker.internal:host-gateway"]
+    ports:
+      - "${S3GRAM_BIND_ADDR:-127.0.0.1}:${S3GRAM_HOST_PORT:-8080}:8080"
+      - "${S3GRAM_BIND_ADDR:-127.0.0.1}:${S3GRAM_S3_HOST_PORT:-8090}:8090"
     volumes:
-      - pg_data:/var/lib/postgresql/data
-      - ./services/postgres/init-databases.sh:/docker-entrypoint-initdb.d/init-databases.sh:ro
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
-      interval: 3s
-      timeout: 3s
-      retries: 20
-
-  redis:
-    image: redis:8-alpine
-    command: ["redis-server", "--appendonly", "yes"]
-    volumes: ["redis_data:/data"]
-    healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
-      interval: 3s
-      timeout: 3s
-      retries: 20
-
-  tgpool:
-    build: { context: ./services/tgpool, dockerfile: Dockerfile.dev }
-    env_file: [./env/dev/tgpool.env]
-    depends_on: { postgres: { condition: service_healthy }, redis: { condition: service_started } }
-    volumes: ["./services/tgpool:/app", "go_mod_cache:/go/pkg/mod", "go_build_cache:/root/.cache/go-build", "tgpool_data:/data"]
-    healthcheck:
-      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8082/healthz >/dev/null"]
-      interval: 3s
-      timeout: 3s
-      retries: 30
-
-  blobstore:
-    build: { context: ./services/blobstore, dockerfile: Dockerfile.dev }
-    env_file: [./env/dev/blobstore.env]
-    depends_on: { postgres: { condition: service_healthy }, tgpool: { condition: service_healthy }, redis: { condition: service_started } }
-    volumes: ["./services/blobstore:/app", "go_mod_cache:/go/pkg/mod", "go_build_cache:/root/.cache/go-build"]
-    healthcheck:
-      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8083/healthz >/dev/null"]
-      interval: 3s
-      timeout: 3s
-      retries: 30
-
-  s3:
-    build: { context: ./services/s3, dockerfile: Dockerfile.dev }
-    env_file: [./env/dev/s3.env]
-    depends_on: { postgres: { condition: service_healthy }, blobstore: { condition: service_healthy }, redis: { condition: service_started } }
-    volumes: ["./services/s3:/app", "go_mod_cache:/go/pkg/mod", "go_build_cache:/root/.cache/go-build"]
-    healthcheck:
-      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8084/healthz >/dev/null"]
-      interval: 3s
-      timeout: 3s
-      retries: 30
-
-  iam:
-    build: { context: ./services/iam, dockerfile: Dockerfile.dev }
-    env_file: [./env/dev/iam.env]
-    depends_on: { postgres: { condition: service_healthy } }
-    volumes: ["./services/iam:/app", "go_mod_cache:/go/pkg/mod", "go_build_cache:/root/.cache/go-build"]
-    healthcheck:
-      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8085/healthz >/dev/null"]
-      interval: 3s
-      timeout: 3s
-      retries: 30
-
-  gateway:
-    build: { context: ./services/gateway, dockerfile: Dockerfile.dev }
-    env_file: [./env/dev/gateway.env]
-    depends_on: { iam: { condition: service_healthy }, s3: { condition: service_healthy }, tgpool: { condition: service_healthy }, blobstore: { condition: service_healthy } }
-    ports: ["${GATEWAY_HOST_PORT}:8080", "${GATEWAY_S3_HOST_PORT}:8090"]
-    volumes:
-      - ./services/gateway/default.conf.template:/etc/nginx/templates/default.conf.template:ro
-      - ./services/gateway/snippets:/etc/nginx/snippets:ro
-    healthcheck:
-      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8080/healthz >/dev/null"]
-      interval: 3s
-      timeout: 3s
-      retries: 20
+      - ./backend:/src/backend
+      - ./gateway/default.conf.template:/etc/nginx/templates/default.conf.template:ro
+      - ./gateway/snippets:/etc/nginx/snippets:ro
+      - go_mod_cache:/go/pkg/mod
+      - go_build_cache:/root/.cache/go-build
+      - app_data:/data
 
 volumes:
-  pg_data:
-  redis_data:
-  tgpool_data:
+  app_data:
   go_mod_cache:
   go_build_cache:

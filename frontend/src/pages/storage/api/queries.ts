@@ -13,7 +13,7 @@ import { api, usePolledQuery } from '@/shared/api'
 import { writtenHistory } from '@/widgets/written-chart'
 
 const read = <R>(name: string, queryFn: () => Promise<R>) =>
-  usePolledQuery(['storage', name], queryFn, { stopOnUnavailable: false })
+  usePolledQuery(['storage', name], queryFn)
 
 const get = <R>(name: string, path: string) => read(name, () => api<R>(path))
 

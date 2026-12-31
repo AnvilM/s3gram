@@ -1,0 +1,106 @@
+// Package envcfg reads configuration from environment variables.
+//
+// A Reader accumulates errors instead of failing on the first one, so the process
+// can report every missing or malformed variable in a single start-up error.
+package envcfg
+
+import (
+	"errors"
+	"fmt"
+	"log/slog"
+	"os"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// Reader reads typed values from the environment and collects errors.
+// An empty variable is treated as unset.
+type Reader struct {
+	errs []error
+}
+
+// New returns an empty Reader.
+func New() *Reader { return &Reader{} }
+
+// Err returns all accumulated errors joined into one, or nil.
+func (r *Reader) Err() error { return errors.Join(r.errs...) }
+
+func (r *Reader) fail(format string, args ...any) {
+	r.errs = append(r.errs, fmt.Errorf(format, args...))
+}
+
+// get reads key. If the variable is unset and def is nil, the variable is required.
+func get[T any](r *Reader, key string, def *T, parse func(string) (T, error)) T {
+	var zero T
+	raw, ok := os.LookupEnv(key)
+	if !ok || raw == "" {
+		if def == nil {
+			r.fail("%s is required", key)
+			return zero
+		}
+		return *def
+	}
+	v, err := parse(raw)
+	if err != nil {
+		r.fail("%s: %v", key, err)
+		return zero
+	}
+	return v
+}
+
+func parseString(s string) (string, error) { return s, nil }
+
+func parseInt(s string) (int, error) { return strconv.Atoi(strings.TrimSpace(s)) }
+
+func parseInt64(s string) (int64, error) {
+	return strconv.ParseInt(strings.TrimSpace(s), 10, 64)
+}
+
+func parseBool(s string) (bool, error) { return strconv.ParseBool(strings.TrimSpace(s)) }
+
+func parseDuration(s string) (time.Duration, error) {
+	return time.ParseDuration(strings.TrimSpace(s))
+}
+
+// String returns a required string variable.
+func (r *Reader) String(key string) string { return get(r, key, nil, parseString) }
+
+// StringOr returns a string variable or def when unset.
+func (r *Reader) StringOr(key, def string) string { return get(r, key, &def, parseString) }
+
+// IntOr returns an integer variable or def when unset.
+func (r *Reader) IntOr(key string, def int) int { return get(r, key, &def, parseInt) }
+
+// Int64Or returns a 64-bit integer variable or def when unset.
+func (r *Reader) Int64Or(key string, def int64) int64 { return get(r, key, &def, parseInt64) }
+
+// BoolOr returns a boolean variable or def when unset.
+func (r *Reader) BoolOr(key string, def bool) bool { return get(r, key, &def, parseBool) }
+
+// DurationOr returns a duration variable (e.g. "10s", "24h") or def when unset.
+func (r *Reader) DurationOr(key string, def time.Duration) time.Duration {
+	return get(r, key, &def, parseDuration)
+}
+
+// Common holds the logging variables.
+type Common struct {
+	LogLevel  string
+	LogFormat string
+}
+
+// Common reads LOG_LEVEL and LOG_FORMAT.
+func (r *Reader) Common() Common {
+	c := Common{
+		LogLevel:  r.StringOr("LOG_LEVEL", "info"),
+		LogFormat: strings.ToLower(r.StringOr("LOG_FORMAT", "json")),
+	}
+	var lv slog.Level
+	if err := lv.UnmarshalText([]byte(c.LogLevel)); err != nil {
+		r.fail("LOG_LEVEL: invalid level %q", c.LogLevel)
+	}
+	if c.LogFormat != "text" && c.LogFormat != "json" {
+		r.fail("LOG_FORMAT: must be \"text\" or \"json\", got %q", c.LogFormat)
+	}
+	return c
+}

@@ -1,0 +1,16 @@
+# Run from the repository root after the backend stack is up: docker compose --env-file frontend/.env -f frontend/docker-compose.yml up --build
+name: s3gram-frontend
+
+services:
+  frontend:
+    image: ghcr.io/anvilm/s3gram-frontend:latest
+    build: { context: ., dockerfile: Dockerfile }
+    env_file: [./.env]
+    ports: ["${FRONTEND_BIND_ADDR:-127.0.0.1}:${FRONTEND_HOST_PORT:-3000}:3000"]
+    restart: unless-stopped
+
+# The network of the backend stack, so that the s3gram service is reachable by name.
+networks:
+  default:
+    name: s3gram_default
+    external: true

@@ -1,8 +1,8 @@
 # Project: s3gram
 
 Product-level design of the system built in this repository.
-Read it before adding or reshaping a service.
-The facts about a service live in its `services/<name>/SERVICE.md`; this document keeps only the role.
+Read it before adding or reshaping a module.
+The facts about a module live in its `MODULE.md`; this document keeps only the role.
 
 ## Purpose
 - A self-hosted object storage with an Amazon S3 compatible API.
@@ -11,12 +11,12 @@ The facts about a service live in its `services/<name>/SERVICE.md`; this documen
 - Postgres holds the only index of what is stored where; Telegram holds the data.
 
 ## Status
-- All services exist: `gateway`, `tgpool`, `blobstore`, `s3` and `iam`.
-- The split into services is fixed; the internals of each service are in its `SERVICE.md`.
+- All modules exist: `gateway`, `tgpool`, `blobstore`, `s3` and `iam`.
+- The split into modules is fixed; the internals of each one are in its `MODULE.md`.
 
 ## Scope and non-goals
 - One deployment serves one owner (or a small trusted group); there is no multi-tenancy, billing or quotas.
-- One host, one replica of each service; no high availability.
+- One host, a single instance; no high availability.
 - No bucket versioning, lifecycle rules, object lock, events, website hosting or SSE-KMS.
 - Bucket policies and ACLs are not implemented; access is scoped per access key (see `iam`).
 - Data is always encrypted by the system before it leaves the host; S3 server-side-encryption headers are accepted and ignored.
@@ -39,42 +39,43 @@ The system talks to the cloud Bot API at `https://api.telegram.org`; there is no
 - Telegram does not guarantee retention; the design treats it as a cheap, large, not fully trusted disk.
 
 ## Deployment model
-- One docker compose project: `postgres`, `redis`, `gateway` and the Go services; nothing else.
-- Each Go service follows the rules of `AGENTS.md`: own module, own database and role (if it has a database), own env file; services talk over HTTP and the Redis streams of [events](shared.md#events).
-- `tgpool` has a database of its own: the registry of bots and chats and the health of their links, and the bot tokens sealed by the master key.
-- Only `tgpool` needs the internet (outbound HTTPS to `api.telegram.org`); it accepts no inbound traffic from outside the compose network.
-- No volume is shared between services. `tgpool` keeps a cache and temporary files in a directory of its own.
+- One image with two processes: the nginx of the `gateway` and the binary `s3gram`, a single application process (BD-0024).
+- The web UI is a separate, optional image.
+- PostgreSQL is external: the project does not run it. One database holds the whole index, the registry of bots and chats with its sealed tokens, and the access keys.
+- One env file configures the container; one master key protects everything.
+- Only the application needs the internet (outbound HTTPS to `api.telegram.org`); it listens on loopback only, so only the nginx of the same container reaches it.
+- The application keeps a download cache and temporary files in a data directory of its own.
 - Development and production run the same code on the same storage: Telegram. Development uses a test bot and test chats; there is no local storage mode (BD-0006).
 - Tests never use real Telegram; they use a fake Bot API served by `httptest`.
 
-## Services
-The port, the database and the invariant ID prefix of each service are in the table of [AGENTS.md](../AGENTS.md#services).
+## Modules
+The invariant ID prefix and the allowed imports of each module are in the table of [AGENTS.md](../AGENTS.md#modules).
 
-| Service | Role |
+| Module | Role |
 |---|---|
-| gateway | the only published service; S3 entry point, management routes |
+| gateway | the only listener reachable from outside; S3 entry point, management routes |
 | iam | access keys, SigV4 verification, master token, coarse permissions |
 | s3 | S3 protocol and the catalog of buckets and objects |
 | blobstore | blobs: chunking, encryption, stored files and their copies, placement, replicator, packing |
-| tgpool | the only service that talks to Telegram; owns the registry of bots and chats |
+| tgpool | the only module that talks to Telegram; owns the registry of bots and chats |
 
 ### gateway
-- The only published service: an nginx reverse proxy with the S3 entry point and the management routes. Its facts are in [gateway](../services/gateway/SERVICE.md).
+- The only listener reachable from outside the container: an nginx reverse proxy with the S3 entry point and the management routes. Its facts are in [gateway](../gateway/MODULE.md).
 
 ### iam
-- Owns access keys, verifies SigV4 and the master token, and decides the coarse permission of a request. Its facts are in [iam](../services/iam/SERVICE.md).
+- Owns access keys, verifies SigV4 and the master token, and decides the coarse permission of a request. Its facts are in [iam](../backend/internal/iam/MODULE.md).
 
 ### s3
-- Terminates the S3 protocol and owns the catalog of buckets and objects, and the liveness of every blob. Its facts are in [s3](../services/s3/SERVICE.md).
+- Terminates the S3 protocol and owns the catalog of buckets and objects, and the liveness of every blob. Its facts are in [s3](../backend/internal/s3/MODULE.md).
 
 ### blobstore
 - Stores blobs: opaque byte streams under an id chosen by the caller, as sealed chunks kept in `tgpool`, with forwarded copies, a replicator and packing of small blobs.
-- Owns the placement and tells `tgpool` which bots and chats each send may use. Its facts are in [blobstore](../services/blobstore/SERVICE.md).
+- Owns the placement and tells `tgpool` which bots and chats each send may use. Its facts are in [blobstore](../backend/internal/blobstore/MODULE.md).
 
 ### tgpool
-- The only service that talks to Telegram; everything else sees "put, get range, delete a file".
+- The only module that talks to Telegram; everything else sees "put, get range, delete a file".
 - Owns the registry of bots and chats that mirrors Telegram and that the owner manages at runtime through `/ctl/v1/pool`.
-- Knows no placement and no buckets: every send names the bots and chats it may use, and `tgpool` picks the pair among them (BD-0023). Its facts are in [tgpool](../services/tgpool/SERVICE.md); the registry is described in [pool registry](../services/tgpool/docs/pool-registry.md).
+- Knows no placement and no buckets: every send names the bots and chats it may use, and `tgpool` picks the pair among them (BD-0023). Its facts are in [tgpool](../backend/internal/tgpool/MODULE.md); the registry is described in [pool registry](../backend/internal/tgpool/docs/pool-registry.md).
 
 ## Chats and placement
 - A bot and a chat mirror a real Telegram bot and chat. They have no role and no operational state; one is registered or not, and its health is observed from Telegram.
@@ -85,7 +86,7 @@ The port, the database and the invariant ID prefix of each service are in the ta
 - A file in a chat that is not in the placement does not count, even if the chat is reachable.
 - Rows of stored files never go away because a chat or bot left the placement or the registry; putting the chat back makes its files visible again.
 - Ownership: `tgpool` knows bots, chats and links; `blobstore` knows the placement and stored files; `s3` knows buckets and objects.
-- Details: [placement](../services/blobstore/docs/placement.md).
+- Details: [placement](../backend/internal/blobstore/docs/placement.md).
 
 ## Data model
 Concepts only; columns are defined by migrations.
@@ -107,35 +108,35 @@ Concepts only; columns are defined by migrations.
 ## Data flows
 
 ### Put object
-1. `gateway` authenticates through `iam` and streams the body to `s3`.
+1. `gateway` authenticates through `iam` and streams the body to the S3 listener.
 2. `s3` validates bucket and key, generates a blob id, records an upload intent.
-3. `s3` streams the body to `blobstore` under that id and, when the client sent a payload hash, hashes the stream.
-4. `blobstore` takes the upload bots and inbox chats of the placement; either list empty answers `503 no_target`.
-5. `blobstore` seals chunks ([chunk format](../services/blobstore/docs/chunk-format.md)), `tgpool` uploads each once into an inbox chat through one of the named bots, `blobstore` stores locations and returns size and MD5 (BD-0012).
+3. `s3` streams the body to `blobstore` under that id.
+4. `blobstore` takes the upload bots and inbox chats of the placement; either list empty refuses the write.
+5. `blobstore` seals chunks ([chunk format](../backend/internal/blobstore/docs/chunk-format.md)), `tgpool` uploads each once into an inbox chat through one of the named bots, `blobstore` stores locations and returns size, MD5 and SHA-256 (BD-0012).
 6. `s3` checks the payload hash and `Content-MD5`; on mismatch it abandons the blob and answers an error.
-7. `s3` commits in one transaction: new manifest, reference counts, intent removed, outbox rows for a replaced blob.
+7. `s3` commits in one transaction: new manifest, reference counts, intent removed, replaced blobs deleted.
 8. `s3` answers `200` with the ETag.
 - A failure before the commit leaves the intent; the intent cleaner deletes the blob when the intent expires.
 
 ### Replication
 1. A new stored file is committed as due for repair; the replicator picks it up in the background.
 2. For every storage chat of the placement, in order of chat id, that holds no readable file of the group, the replicator asks `tgpool` to forward a source file into that chat with the copy bots of the placement (BD-0010).
-3. The sources are the present files in chats that are not dead: inbox chats first, then storage chats. A file whose bot is gone is forwarded by another copy bot.
+3. The sources are the present files in chats that are not dead: files with a usable bot first, inbox chats before storage chats. A file whose bot is gone is forwarded by another copy bot.
 4. A read that meets a bad file, a change of the pool, the registry or the placement makes groups due again; the replicator is the only code that adds a copy.
 - A group that cannot be repaired (no copy bot, no target or no source) waits until the next change.
-- Details: [placement](../services/blobstore/docs/placement.md).
+- Details: [placement](../backend/internal/blobstore/docs/placement.md).
 
 ### Get object
-1. `gateway` authenticates through `iam` and forwards to `s3`.
+1. `gateway` authenticates through `iam` and forwards to the S3 listener.
 2. `s3` reads the manifest, evaluates conditional headers, maps the requested range to blobs; a hidden object is `NoSuchKey` and an unavailable one `503`.
-3. For each blob in order, `s3` asks `blobstore` for the plaintext range and streams it to the client.
+3. For each blob in order, `s3` reads the plaintext range from `blobstore` and streams it to the client.
 4. `blobstore` picks a readable file of the group, inbox chats first, and asks `tgpool` for the frame range of each chunk; `tgpool` streams it from Telegram, or from its cache. No readable file answers `503`.
 - A tag mismatch while decrypting aborts the response; the client sees a broken stream, never wrong bytes.
 
 ### Multipart upload
 - Each part is its own blob, written like a put with its own intent.
 - Completing the upload builds the manifest from the part blobs in order; no data is copied or re-uploaded.
-- Aborting or expiring an upload sends its part blobs to the outbox.
+- Aborting or expiring an upload deletes its part blobs.
 - Part size is not constrained by the chunk size; `blobstore` chunks each part independently.
 
 ### Copy object
@@ -144,14 +145,13 @@ Concepts only; columns are defined by migrations.
 - Copying a byte range of an object into a part (`UploadPartCopy`) is not supported.
 
 ### Delete object
-1. `s3` drops the manifest, lowers reference counts, writes outbox rows for blobs that reach zero.
-2. The outbox worker tells `blobstore` to delete the blob; `blobstore` marks it `deleted` and drops its wrapped key.
-3. The purge of `blobstore` hands the files to `tgpool`, which records every deletion and carries it out until Telegram confirms it or refuses for good; the rows of `blobstore` stay until `tgpool` has accepted the deletion.
+1. `s3` drops the manifest and lowers reference counts; in the same transaction `blobstore` marks the blobs that reach zero `deleted` and drops their wrapped keys.
+2. The purge of `blobstore` hands the files to `tgpool`, which records every deletion and carries it out until Telegram confirms it or refuses for good; the rows of `blobstore` stay until `tgpool` has accepted the deletion.
 
 ### Availability of data
-1. `tgpool` announces a change of bots, chats or link health, and `blobstore` reads the pool health; a change of the placement has the same effect.
-2. `blobstore` derives the availability of its blobs from the files, the placement and the pool health, and announces the differences.
-3. `s3` records them.
+1. After a change of bots, chats or link health `blobstore` reads the pool health; a change of the placement has the same effect.
+2. `blobstore` derives the availability of its blobs from the files, the placement and the pool health, and saves the differences.
+3. `s3` reads them.
 - A group is `ok` when some file of it is readable (present in a chat of the placement, in a healthy chat, through a registered healthy bot).
 - A group with files present but none readable is `unavailable`: the object is listed and a download answers `503`.
 - A group with no file in a chat of the placement is `hidden`: the object is not listed and answers `NoSuchKey`. This is reversible: it is visible again when a chat holding its files is back in the placement.
@@ -160,20 +160,19 @@ Concepts only; columns are defined by migrations.
 ## One-time Telegram setup
 1. Create the bots with BotFather and private channels or groups: inbox chats and storage chats.
 2. Make every upload bot an administrator of its inbox chats, and every copy bot an administrator of its storage chats and of the inbox chats it forwards from; every bot needs the rights to post and to delete messages.
-3. Register the bots and chats through `/ctl/v1/pool` with the master token, as described in [pool registry](../services/tgpool/docs/pool-registry.md), the links are checked on registration.
-4. Fill the placement through `/ctl/v1/storage/placement`, as described in [placement](../services/blobstore/docs/placement.md). It is empty at first, and uploads answer `503` until it names an upload bot and an inbox chat.
+3. Register the bots and chats through `/ctl/v1/pool` with the master token, as described in [pool registry](../backend/internal/tgpool/docs/pool-registry.md), the links are checked on registration.
+4. Fill the placement through `/ctl/v1/storage/placement`, as described in [placement](../backend/internal/blobstore/docs/placement.md). It is empty at first, and uploads answer `503` until it names an upload bot and an inbox chat.
 - Nothing else: no server, no `api_id`, no `logOut`.
 
-## Failure behavior across services
-- `tgpool` cannot reach Telegram: puts and gets fail with `503 upstream_unavailable` to the S3 client; the catalog is untouched.
+## Failure behavior of the system
+- Telegram cannot be reached: puts and gets fail with `503` to the S3 client; the catalog is untouched, and listing and head requests keep working.
 - A send limit is reported upwards, never slept on in `tgpool` (BD-0015): `blobstore` waits, `s3` refuses a new upload that would wait long with `503 SlowDown`.
 - A chunk download fails or a hash mismatches: the get request aborts; a repeated request retries from Telegram.
-- `blobstore` unavailable: `s3` answers `503`; listing and head requests, which need only the catalog, keep working.
 - A bot or chat is dead: reads use the files that remain readable and the replicator makes missing copies by forwarding. While files are present but none readable, reads answer `503`; an object with no file in a chat of the placement is hidden and answers `NoSuchKey`.
 - A bot or chat is removed from the registry: it leaves the placement and its stored files stay; registering it again does not put it back into the placement, and adding it back makes its files visible again.
 - The placement has no upload bot or no inbox chat: uploads answer `503` with `Retry-After`.
-- Redis is down: uploads and downloads go on; background work, such as deletions, repairs and changes of availability, is delayed until it is back.
-- `iam` unavailable: the gateway answers `500`; there is no unauthenticated fallback.
+- nginx or the application process dies: the container stops, and its restart policy starts it again.
+- The application does not answer: the gateway answers `502` on the management routes and `503` on the S3 endpoint; a failed auth subrequest is `500`, never an unauthenticated pass.
 - Postgres lost: the index of what is stored where is lost and the data in Telegram cannot be found.
 - Master key lost: all data is unreadable; there is no escrow.
 

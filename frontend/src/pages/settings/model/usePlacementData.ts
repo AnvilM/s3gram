@@ -1,7 +1,6 @@
-import { computed, shallowRef } from 'vue'
+import { computed } from 'vue'
 import type { Placement, PlacementWarning } from '@/entities/placement'
 import type { Bot, Chat, Link } from '@/entities/pool'
-import { errorStatus } from '@/shared/api'
 import { useDelayedFlag } from '@/shared/lib/delayed'
 import { useSettingsQueries } from '../api/queries'
 
@@ -21,14 +20,9 @@ export function usePlacementData() {
   const queries = useSettingsQueries()
   const { placement, warnings, bots, chats } = queries
   const all = Object.values(queries)
-  /** A save was answered 503: blobstore has not read the pool state. */
-  const unread = shallowRef(false)
 
   const mode = computed<PageMode>(() => {
-    const failed =
-      all.some((q) => q.error.value && q.data.value === undefined) ||
-      [placement, warnings].some((q) => errorStatus(q.error.value) === 503)
-    if (unread.value || failed) return 'error'
+    if (all.some((q) => q.error.value && q.data.value === undefined)) return 'error'
     if (all.some((q) => q.data.value === undefined)) return 'load'
     return bots.data.value?.length === 0 && chats.data.value?.length === 0 ? 'empty' : 'data'
   })
@@ -48,13 +42,8 @@ export function usePlacementData() {
   const showSkeleton = useDelayedFlag(() => mode.value === 'load', SKELETON_DELAY_MS)
 
   function retry() {
-    unread.value = false
     return Promise.all(all.map((q) => q.refetch()))
   }
 
-  function markUnread() {
-    unread.value = true
-  }
-
-  return { mode, data, showSkeleton, retry, markUnread }
+  return { mode, data, showSkeleton, retry }
 }

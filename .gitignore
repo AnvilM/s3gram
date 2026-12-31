@@ -1,3 +1,9 @@
 tmp/
-env/dev
-env/prod/
+
+# Configuration: only the examples are committed
+env/*
+!env/.example/
+
+# Local files
+*.local
+*.local.*
