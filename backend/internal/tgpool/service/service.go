@@ -12,8 +12,8 @@ import (
 	"os"
 	"time"
 
-	"s3gram/internal/tgpool/driver"
 	"s3gram/internal/platform/httpx"
+	"s3gram/internal/tgpool/driver"
 	"s3gram/internal/tgpool/registry"
 )
 

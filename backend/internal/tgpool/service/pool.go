@@ -26,7 +26,9 @@ func (l *Local) Put(ctx context.Context, body io.Reader, size int64, to driver.L
 }
 
 // Copy is Service.Copy.
-func (l *Local) Copy(ctx context.Context, req CopyRequest) (Stored, error) { return l.svc.Copy(ctx, req) }
+func (l *Local) Copy(ctx context.Context, req CopyRequest) (Stored, error) {
+	return l.svc.Copy(ctx, req)
+}
 
 // ReadRange returns length bytes of the file starting at offset, or the rest of the file when length is -1. The
 // caller closes the body. A stream that is shorter or longer than that ends in ErrLength, never in io.EOF.

@@ -22,7 +22,9 @@ var (
 // LimitError reports that a send limit stands in the way for RetryAfter; nothing was stored.
 type LimitError struct{ RetryAfter time.Duration }
 
-func (e *LimitError) Error() string { return "tgpool: send limit, retry after " + e.RetryAfter.String() }
+func (e *LimitError) Error() string {
+	return "tgpool: send limit, retry after " + e.RetryAfter.String()
+}
 
 // NoTargetError is ErrNoTarget with the wait after which a send may be tried again.
 type NoTargetError struct{ RetryAfter time.Duration }

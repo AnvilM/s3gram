@@ -6,8 +6,8 @@ import (
 	"log/slog"
 	"time"
 
-	"s3gram/internal/platform/wake"
 	"s3gram/internal/blobstore/repo"
+	"s3gram/internal/platform/wake"
 )
 
 // Purger physically deletes the stored files of deleted blobs.

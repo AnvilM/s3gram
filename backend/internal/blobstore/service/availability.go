@@ -7,8 +7,8 @@ import (
 	"slices"
 	"time"
 
-	"s3gram/internal/platform/wake"
 	"s3gram/internal/blobstore/repo"
+	"s3gram/internal/platform/wake"
 )
 
 // Availability derives the availability of stored blobs from the stored files, the placement and the pool health.

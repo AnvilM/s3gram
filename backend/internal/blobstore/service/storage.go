@@ -56,7 +56,7 @@ type Repair struct {
 	DueNow    int64 `json:"due_now"`
 	Scheduled int64 `json:"scheduled"`
 	// Parked counts the groups that miss a copy and wait for a change of the pool.
-	Parked           int64   `json:"parked"`
+	Parked           int64    `json:"parked"`
 	OldestDueSeconds *float64 `json:"oldest_due_age_seconds"`
 }
 

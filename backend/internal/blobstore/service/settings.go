@@ -4,8 +4,8 @@ import (
 	"context"
 	"slices"
 
-	"s3gram/internal/platform/httpx"
 	"s3gram/internal/blobstore/repo"
+	"s3gram/internal/platform/httpx"
 	"s3gram/internal/tgpool/registry"
 )
 

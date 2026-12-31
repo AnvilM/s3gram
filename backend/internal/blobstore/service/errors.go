@@ -30,7 +30,9 @@ var errBodyRead = errors.New("read blob stream")
 // LimitError reports that a send limit stands in the way for RetryAfter.
 type LimitError struct{ RetryAfter time.Duration }
 
-func (e *LimitError) Error() string { return "blobstore: send limit, retry after " + e.RetryAfter.String() }
+func (e *LimitError) Error() string {
+	return "blobstore: send limit, retry after " + e.RetryAfter.String()
+}
 
 // NoTargetError reports that no bot and chat can take a write.
 type NoTargetError struct{ RetryAfter time.Duration }
